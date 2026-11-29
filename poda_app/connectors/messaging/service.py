@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import re
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from typing import Any
 
 from ...runtime.db import get_setting, set_setting
@@ -22,7 +24,7 @@ def config() -> dict:
 
 
 def set_access(provider: str, chats: list[str], *, read: bool, write: bool, all_chats: bool = False) -> dict:
-    if provider not in {'apple', 'groupme'} or len(chats) > 500 or any(not isinstance(x, str) or not x or len(x) > 300 for x in chats):
+    if provider not in CHANNELS or len(chats) > 500 or any(not isinstance(x, str) or not x or len(x) > 300 for x in chats):
         raise ValueError('Choose up to 500 valid conversations.')
     available_rows = list_chats(provider) if (read or write) and not all_chats else []
     available = {row['id'] for row in available_rows} if (read or write) and not all_chats else set(chats)
@@ -31,7 +33,7 @@ def set_access(provider: str, chats: list[str], *, read: bool, write: bool, all_
     data = config()
     # Cache display labels at the time of an explicit grant. Daily Automation
     # can show these selected conversations without an expensive full inbox scan.
-    labels = {row['id']: row['name'] for row in available_rows if row['id'] in chats}
+    labels = {row['id']: row.get('name') or row['id'] for row in available_rows if row['id'] in chats}
     data[provider] = {'chats': sorted(set(chats)), 'read': bool(read), 'write': bool(write),
                       'all_chats': bool(all_chats), 'labels': labels}
     set_setting(_KEY, json.dumps(data))
@@ -62,24 +64,124 @@ def normalize_identity(value: str) -> str:
     return '+' + digits if 7 <= len(digits) <= 15 else value
 
 
-def list_chats(provider: str, query: str = '', limit: int = 10000) -> list[dict]:
-    if provider == 'apple':
+@dataclass(frozen=True)
+class Delivery:
+    submitted: bool
+    verified: bool
+    message_id: str = ""
+    note: str = ""
+
+    def as_dict(self):
+        return {"submitted": self.submitted, "verified": self.verified,
+                "message_id": self.message_id, "note": self.note}
+
+
+class Channel(ABC):
+    """Transport-independent adapter. Only the service below grants access."""
+    id: str
+    label: str
+    max_message: int
+
+    @abstractmethod
+    def status(self) -> str: ...
+
+    @abstractmethod
+    def conversations(self, query: str, limit: int) -> list[dict]: ...
+
+    @abstractmethod
+    def read(self, chat_id: str, limit: int) -> list[dict]: ...
+
+    @abstractmethod
+    def send(self, chat_id: str, text: str) -> Delivery: ...
+
+
+class AppleChannel(Channel):
+    id, label, max_message = "apple", "Apple Messages", 4000
+
+    def status(self):
+        import sys
+        return "local_permission_required" if sys.platform == "darwin" else "unsupported_platform"
+
+    def conversations(self, query, limit):
         names = {normalize_identity(k): v for k, v in apple.contact_names().items()}
-        rows = []
+        result = []
         for row in apple.chats(limit=10000):
-            participants = row.get('participants') or row.get('chat_identifier') or ''
-            resolved = ', '.join(names.get(normalize_identity(p), p) for p in participants.split(', ') if p)
-            name = row.get('display_name') or resolved or 'Conversation'
-            if query and query.casefold() not in (name + ' ' + participants).casefold():
-                continue
-            rows.append({'id': row['guid'], 'name': name, 'service': row.get('service_name'),
-                         'participants': participants, 'participant_count': row.get('participant_count', 0)})
-        return rows[:max(1, min(limit, 10000))]
-    if provider == 'groupme':
-        groups = _groupme_request('GET', 'groups?per_page=100&omit=memberships')
-        return [{'id': str(row['id']), 'name': str(row.get('name') or 'Group')[:120], 'service': 'GroupMe'}
-                for row in groups if re.fullmatch(r'[0-9]+', str(row.get('id') or '')) and (not query or query.casefold() in str(row.get('name') or '').casefold())][:max(1, min(limit, 10000))]
-    raise ValueError('Unsupported messaging provider.')
+            participants = row.get("participants") or row.get("chat_identifier") or ""
+            resolved = ", ".join(names.get(normalize_identity(p), p) for p in participants.split(", ") if p)
+            name = row.get("display_name") or resolved or "Conversation"
+            if not query or query.casefold() in (name + " " + participants).casefold():
+                result.append({"id": row["guid"], "name": name, "service": row.get("service_name"),
+                               "participants": participants, "participant_count": row.get("participant_count", 0)})
+        return result[:limit]
+
+    def read(self, chat_id, limit):
+        return apple.messages(chat_id, newest=True, limit=limit)
+
+    def send(self, chat_id, text):
+        apple.send(chat_id, text)
+        return Delivery(True, False, note="Messages.app accepted the send; delivery was not independently verified.")
+
+
+class GroupMeChannel(Channel):
+    id, label, max_message = "groupme", "GroupMe", 1000
+
+    def status(self):
+        return "configured" if keychain.keychain_exists(_GROUPME_SERVICE, "token") else "disconnected"
+
+    def conversations(self, query, limit):
+        groups = _groupme_request("GET", "groups?per_page=100&omit=memberships")
+        return [{"id": str(row["id"]), "name": str(row.get("name") or "Group")[:120], "service": self.label}
+                for row in groups if re.fullmatch(r"[0-9]+", str(row.get("id") or ""))
+                and (not query or query.casefold() in str(row.get("name") or "").casefold())][:limit]
+
+    def read(self, chat_id, limit):
+        if not re.fullmatch(r"[0-9]+", chat_id):
+            raise ValueError("Invalid conversation.")
+        data = _groupme_request("GET", f"groups/{chat_id}/messages?limit={max(1,min(limit,100))}")
+        return [{"id": str(m.get("id") or ""), "sender": str(m.get("name") or ""),
+                 "text": str(m.get("text") or "")[:10000], "date": m.get("created_at"),
+                 "sender_id": str(m.get("user_id") or ""), "sender_type": str(m.get("sender_type") or "")}
+                for m in data.get("messages", [])]
+
+    def send(self, chat_id, text):
+        import uuid
+        if not re.fullmatch(r"[0-9]+", chat_id):
+            raise ValueError("Invalid conversation.")
+        response = _groupme_request("POST", f"groups/{chat_id}/messages",
+                                    {"message": {"source_guid": str(uuid.uuid4()), "text": text}})
+        message = response.get("message") or {}
+        if not message.get("id"):
+            raise RuntimeError("GroupMe accepted the request but did not return a message ID; check the conversation before retrying.")
+        return Delivery(True, True, str(message["id"]))
+
+
+CHANNELS = {channel.id: channel for channel in (AppleChannel(), GroupMeChannel())}
+
+
+def channel_for(provider):
+    if provider not in CHANNELS:
+        raise ValueError("Unsupported messaging provider.")
+    return CHANNELS[provider]
+
+
+def channel_catalog():
+    access = config()
+    result = []
+    for channel in CHANNELS.values():
+        grant = access.get(channel.id) or {}
+        try:
+            status = channel.status()
+        except Exception:
+            status = "error"
+        result.append({"id": channel.id, "label": channel.label, "status": status,
+                       "max_message": channel.max_message, "read": bool(grant.get("read")),
+                       "write": bool(grant.get("write")), "all_chats": bool(grant.get("all_chats")),
+                       "selected_count": len(grant.get("chats") or [])})
+    return result
+
+
+def list_chats(provider: str, query: str = "", limit: int = 10000) -> list[dict]:
+    return channel_for(provider).conversations(query, max(1,min(limit,10000)))
 
 
 def allowed(provider: str, chat_id: str, action: str) -> bool:
@@ -104,32 +206,17 @@ def _redact_key(items: list[dict]) -> list[dict]:
 
 
 def read(provider: str, chat_id: str, limit: int = 30) -> list[dict]:
-    if not allowed(provider, chat_id, 'read'):
-        raise PermissionError('Reading this conversation is not enabled in Messages settings.')
-    if provider == 'apple':
-        return _redact_key(apple.messages(chat_id, newest=True, limit=limit))
-    if provider == 'groupme' and re.fullmatch(r'[0-9]+', chat_id):
-        data = _groupme_request('GET', f'groups/{chat_id}/messages?limit={max(1, min(limit, 100))}')
-        return _redact_key([{'id': str(m.get('id') or ''), 'sender': str(m.get('name') or ''), 'text': str(m.get('text') or '')[:10000],
-                 'date': m.get('created_at'), 'sender_id': str(m.get('user_id') or ''), 'sender_type': str(m.get('sender_type') or '')} for m in data.get('messages', [])])
-    raise ValueError('Invalid provider or conversation.')
+    if not allowed(provider, chat_id, "read"):
+        raise PermissionError("Reading this conversation is not enabled in Messages settings.")
+    return _redact_key(channel_for(provider).read(chat_id, limit))
 
 
 def send(provider: str, chat_id: str, text: str) -> dict:
     if egress.offline_mode():
-        raise PermissionError('PODA is in Offline Mode; message sending is disabled.')
-    if not allowed(provider, chat_id, 'write'):
-        raise PermissionError('Sending to this conversation is not enabled in Messages settings.')
-    if provider == 'apple':
-        apple.send(chat_id, text)
-        return {'submitted': True, 'verified': False, 'note': 'Messages.app accepted the send; delivery was not independently verified.'}
-    if provider == 'groupme' and re.fullmatch(r'[0-9]+', chat_id):
-        import uuid
-        if not text or len(text) > 1000:
-            raise ValueError('GroupMe messages must contain 1 to 1000 characters.')
-        response = _groupme_request('POST', f'groups/{chat_id}/messages', {'message': {'source_guid': str(uuid.uuid4()), 'text': text}})
-        message = response.get('message') or {}
-        if not message.get('id'):
-            raise RuntimeError('GroupMe accepted the request but did not return a message ID; check the conversation before retrying.')
-        return {'submitted': True, 'verified': True, 'message_id': str(message['id'])}
-    raise ValueError('Invalid provider or conversation.')
+        raise PermissionError("PODA is in Offline Mode; message sending is disabled.")
+    if not allowed(provider, chat_id, "write"):
+        raise PermissionError("Sending to this conversation is not enabled in Messages settings.")
+    channel = channel_for(provider)
+    if not text or len(text) > channel.max_message:
+        raise ValueError(f"Message must contain 1 to {channel.max_message} characters.")
+    return channel.send(chat_id, text).as_dict()
