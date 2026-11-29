@@ -325,7 +325,10 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
     markdown_export = bool(attachment and attachment.lower().endswith((".md", ".mmd")))
     mermaid_export = markdown_export and artifacts.is_mermaid_request(task_message)
     archive_export = bool(attachment and attachment.lower().endswith(".zip"))
-    separate_tools = bool(selected_plugin) or inputs.needs_separate_tools(
+    from ..connectors import research
+    auto_web = bool(not selected_plugin and not exact_reexport and
+                    research.should_plan(task_message, explicit_plugin=discussion_mode=="research"))
+    separate_tools = bool(selected_plugin) or auto_web or inputs.needs_separate_tools(
         task_message, gate.requested_action_intents(task_message), uploaded=bool(input_files))
     direct = (not ephemeral and not previous_proposal and not separate_tools
               and (bool(input_files) or bool(archive_export and not sandbox_target)))
@@ -546,7 +549,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
         if previous_proposal:
             receipts_block = "\n" + await asyncio.to_thread(orchestrator.receipts_block, req.continuation_of, lineage or None) + "\n"
         if req.resume_workflow or (not direct and not previous_proposal and orchestrator.tool_prerequisites_exist(snapshot)
-                                   and (selected_plugin or discussion_mode in {"build", "research"} or sandbox_target or orchestrator.looks_like_tool_task(task_message)
+                                   and (selected_plugin or auto_web or discussion_mode in {"build", "research"} or sandbox_target or orchestrator.looks_like_tool_task(task_message)
                                         or (folder_context and folder_context["task_id"] and re.search(r"\b(finished|completed|progress|check off|mark done|mark complete|out of)\b", task_message, re.I)))):
             yield frame("status", {"message": "planning_tools", "model": model})
             recalled_ctx = retrieval.context_block(recalled) if recalled else ""
@@ -732,6 +735,8 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                 system += "\nAttached images in order: " + json.dumps(prepared.image_names)
             if prepared.warnings:
                 system += "\nUnreadable inputs: " + json.dumps(prepared.warnings)
+        if auto_web or (selected_plugin and selected_plugin.name == "web"):
+            system += "\nPublic research may be used when needed. Only claim a search or source was accessed if a successful tool receipt is present. If web access is unavailable or search failed, distinguish unverified knowledge from live evidence."
         system += daily_context + folder_prompt
         if schedule_report:
             system += (preflight_mail + "\nFor the requested email review, daily calendar and project overview, use the verified data. "
