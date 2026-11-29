@@ -278,6 +278,11 @@
         const details=el('details',{class:'daily-result'},el('summary',{},
           el('span',{},r.title||'Daily update'),el('span',{class:'chip'},r.status),
           el('span',{class:'small muted'},new Date(r.scheduled_for).toLocaleString())));
+        if(r.status==='running')details.querySelector('summary').append(el('span',{class:'small muted'},
+          (r.phase||'Starting').replace(/_/g,' ')+' · '+
+          Math.max(0,Math.floor((Date.now()-new Date(r.started_at||r.scheduled_for).getTime())/1000))+'s elapsed'));
+        else if(r.started_at&&r.finished_at)details.querySelector('summary').append(el('span',{class:'small muted'},
+          Math.max(0,Math.round((new Date(r.finished_at)-new Date(r.started_at))/1000))+'s runtime'));
         details.append(el('div',{class:'daily-result-body'},r.response?
           el('div',{class:'markdown'},el('div',{html:md.render(r.response)})):
           r.error?el('div',{class:'stack-sm'},note('The run could not finish.'),el('pre',{class:'json dev-only'},r.error)):note('Still processing…'),
