@@ -179,6 +179,20 @@ def prepare(files: tuple[InputFile, ...], message: str, limit: int, editing: Inp
             if not editing:
                 before = len(result.sources)
                 content = source_excerpts.label_text(content, file.name, result.sources, pdf=file.suffix == ".pdf")
+                if file.suffix == ".pdf":
+                    # Store a few page thumbnails outside the model prompt so
+                    # citations can show the actual geometry/figure as rendered.
+                    # This fixes empty text-layer rectangles where a vector
+                    # diagram ought to be. Metadata is never interpreted as a tool.
+                    pages = {item["page"] for item in result.sources[before:]
+                             if item.get("page") is not None}
+                    if pages:
+                        for page, image in document_ocr.pdf_page_previews(
+                                file.data, max_pages=min(max(pages), 4)).items():
+                            if page in pages:
+                                result.sources.append({"id": f"visual-{len(result.sources)}",
+                                                       "file": file.name, "page": page,
+                                                       "image": image, "visual_only": True})
                 if file.suffix in IMAGE_SUFFIXES:
                     for item in result.sources[before:]:
                         item["ocr"] = True
