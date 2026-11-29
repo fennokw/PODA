@@ -20,7 +20,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..runtime.db import connect, now_iso, one, rows, add_column
 
-MAX_GRACE_SECONDS = 600
+# On wake, recover the latest missed slot without replaying old digests.
+MAX_GRACE_SECONDS = 24 * 3600
 _RUNNING: set[str] = set()
 _ACTIVE_SCHEDULES: set[str] = set()
 
@@ -171,13 +172,18 @@ def claim_due(now:datetime|None=None) -> list[dict[str,Any]]:
     try:
         ensure_tables(db)
         for task in rows(db,"SELECT * FROM daily_prompts WHERE enabled=1"):
-            for slot,utc in _slots(task,now):
-                id=str(uuid.uuid4())
-                rc=db.execute("""INSERT OR IGNORE INTO daily_prompt_runs
-                      (id,prompt_id,slot_key,scheduled_for,status)
-                      VALUES (?,?,?,?,'queued')""",(id,task["id"],slot,utc.isoformat()))
-                if rc.rowcount:
-                    new.append({"run_id":id,"task":task,"slot":slot})
+            # Recover at most the most recent due slot. Never flood the user
+            # with yesterday's missed notifications after a laptop wake.
+            slots = sorted(_slots(task, now), key=lambda item: item[1], reverse=True)
+            if not slots:
+                continue
+            slot, utc = slots[0]
+            id=str(uuid.uuid4())
+            rc=db.execute("""INSERT OR IGNORE INTO daily_prompt_runs
+                  (id,prompt_id,slot_key,scheduled_for,status)
+                  VALUES (?,?,?,?,'queued')""",(id,task["id"],slot,utc.isoformat()))
+            if rc.rowcount:
+                new.append({"run_id":id,"task":task,"slot":slot})
         db.commit()
         return new
     finally:db.close()
