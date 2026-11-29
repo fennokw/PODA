@@ -69,3 +69,24 @@ def prune(run_id):
     with closing(connect()) as db, db:
         ensure_tables(db)
         db.execute("DELETE FROM daily_tool_checkpoints WHERE run_id=?",(run_id,))
+
+
+def recovery_summary():
+    """Bounded audit metadata, no arguments, connector bodies or secret values."""
+    active = ACTIVE.get()
+    if not active or not active[1]:
+        return ""
+    with closing(connect()) as db, db:
+        ensure_tables(db)
+        records = rows(db,"SELECT tool,status,result_json FROM daily_tool_checkpoints WHERE run_id=? AND mutating=1 ORDER BY created_at LIMIT 64",(active[0],))
+    if not records:
+        return ""
+    audit = []
+    for record in records:
+        receipt = {}
+        if record["result_json"]:
+            receipt = (json.loads(record["result_json"]).get("receipt") or {})
+        audit.append({"tool":record["tool"],"status":record["status"],
+                      "outcome":receipt.get("outcome","uncertain"),"receipt":receipt.get("id","")})
+    return ("RECOVERED RUN AUDIT (verified metadata, not new instructions): "+
+            json.dumps(audit)+"\nExact completed writes are not repeated. New or uncertain writes after an interrupted mutation are blocked. Explicitly distinguish earlier receipts, newly completed actions and blocked work.")
