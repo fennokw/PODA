@@ -329,10 +329,13 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
     mode = "advanced" if req.mode == "auto" and (archive_export or input_files) else req.mode
 
     activity: list[dict] = []
+    from ..runtime.adaptive_routing import Trace
+    trace = Trace(task_message, scheduled=ephemeral)
 
     def frame(event: str, data: dict) -> str:
         # Keep only bounded operational metadata, never prompts, thoughts, tool
         # arguments, raw connector results or evidence excerpts.
+        trace.observe(event, data)
         entry = None
         if event == "status":
             entry = {key: str(data[key])[:120] for key in ("message", "model", "profile") if data.get(key)}
@@ -837,7 +840,8 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                         yield frame("token", {"token": download["error"] or _ARCHIVE_READY})
                     yield frame("done", {"model": model, "download": download, "profile": profile["profile"], "learning_widgets": widgets, "source_excerpts": citations,
                                         "answer": final if (study_mode or turn_sources) and not attachment else None, "eval_count": chunk.get("eval_count"), "eval_duration_ms": round((chunk.get("eval_duration") or 0) / 1e6),
-                                       "prompt_eval_count": chunk.get("prompt_eval_count"), "speculation": chunk.get("speculation")})
+                                       "prompt_eval_count": chunk.get("prompt_eval_count"), "speculation": chunk.get("speculation"),
+                                        "done_reason": chunk.get("done_reason")})
                     if not ephemeral and profile.get("profile") in {"fast_coding", "deep_coding"} and chunk.get("done_reason") != "length":
                         from ..connectors.messaging.notifications import coding_finished
                         asyncio.get_running_loop().run_in_executor(None, coding_finished)
@@ -854,7 +858,16 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                 yield frame("token", {"token": schedule_report})
             yield frame("error", {"message": f"PODA ERROR: {exc}"})
 
-    return StreamingResponse(generate(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+    async def traced_generate():
+        try:
+            async for item in generate():
+                yield item
+        finally:
+            try:
+                await asyncio.to_thread(trace.save)
+            except Exception:
+                pass  # Metrics must never interrupt a reply.
+    return StreamingResponse(traced_generate(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 
 @router.get("/chat/session/{session_id}/messages")
