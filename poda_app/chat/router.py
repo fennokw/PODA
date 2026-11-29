@@ -314,11 +314,11 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
     attachment = artifacts.requested_name(task_message) if not req.practice and not ephemeral and not blocked and (not previous_proposal or resume_archive) else None
     editing = (inputs.edit_target(task_message, new_files or input_files)
                if not req.practice and not blocked and not artifacts.external_destination(task_message) else None)
-    exact_reexport = bool(not ephemeral and not previous_proposal and not input_files and
-                          artifacts.previous_reply_export(task_message))
+    exact_reexport = bool(req.session_id and not ephemeral and not previous_proposal and not input_files and not req.practice
+                          and artifacts.previous_reply_export(task_message))
     if sandbox_target and not input_files and not artifacts.creates_attachment(task_message) and not exact_reexport:
         attachment = None
-    if exact_reexport and not attachment:
+    if exact_reexport and (not attachment or not attachment.lower().endswith((".md",".txt"))):
         attachment = "poda-output.txt" if re.search(r"\.txt\b|\btext file\b",task_message,re.I) else "poda-output.md"
     if editing and (not attachment or attachment == "poda-output.md"):
         attachment = inputs.edited_name(editing)
@@ -402,7 +402,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
 
     async def generate() -> AsyncIterator[str]:
         yield frame("session", {"session_id": session_id, "user_message_id": user_message_id, "build_id": config.BUILD_ID, "work_discussion": is_work, "discussion_mode": discussion_mode})
-        if exact_reexport and attachment and not blocked:
+        if exact_reexport and attachment:
             def previous_full_reply():
                 with closing(connect()) as db:
                     return one(db, """SELECT content,metadata_json FROM messages
