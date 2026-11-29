@@ -90,9 +90,9 @@ async def run_now(id:str):
     db=connect()
     try:
         service.ensure_tables(db)
-        db.execute("""INSERT INTO daily_prompt_runs (id,prompt_id,slot_key,scheduled_for,status)
-                      VALUES (?,?,?,?, 'queued')""",
-                   (run_id,id,"manual:"+run_id,datetime.now(timezone.utc).isoformat()))
+        db.execute("""INSERT INTO daily_prompt_runs (id,prompt_id,slot_key,scheduled_for,status,schedule_revision)
+                      VALUES (?,?,?,?, 'queued',?)""",
+                   (run_id,id,"manual:"+run_id,datetime.now(timezone.utc).isoformat(),task["updated_at"]))
         db.commit()
     finally:db.close()
     asyncio.create_task(service.execute(run_id,task),name="poda-daily-"+run_id[:8])
