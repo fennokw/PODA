@@ -63,7 +63,7 @@ def permission_catalog():
 @router.get("")
 def list_updates():
     return {"schedules":service.tasks(),"runs":service.history(60),
-            "scheduler":"runs while PODA is open; missed times more than 10 minutes ago are not replayed",
+            "scheduler":"runs while PODA is open; the latest missed slot is recovered on wake within 24 hours; actual sleep/quit cannot run jobs",
             "notifications":"macOS notifications require permissions for the local PODA process"}
 
 @router.post("")
