@@ -40,7 +40,8 @@ def permission_catalog():
     conversations = []
     messages_status = []
     access = messaging.config()
-    for provider in ('apple', 'groupme'):
+    for channel in messaging.channel_catalog():
+        provider = channel["id"]
         cfg = access.get(provider) or {}
         writable = bool(cfg.get('write'))
         for chat_id in cfg.get('chats') or []:
