@@ -35,7 +35,7 @@ def permits_web(message, *, explicit_plugin=False):
         return False
     state = status()
     return bool(state["enabled"] and not egress.offline_mode() and
-                (explicit_plugin or _EXPLICIT_WEB.search(message or "") or state["automatic"]))
+                (explicit_plugin or _EXPLICIT_WEB.search(message or "") or state.get("automatic", True)))
 
 
 def should_plan(message, *, explicit_plugin=False):
@@ -45,7 +45,9 @@ def should_plan(message, *, explicit_plugin=False):
         return True
     if _PRIVATE_ONLY.search(message or "") and not re.search(r"\b(?:research|web|online|public|weather|github|brainstorm)\b",message,re.I):
         return False
-    return bool(_AUTO_WEB.search(message or ""))
+    return bool(_AUTO_WEB.search(message or "") or
+                re.match(r"^\s*(?:who|where|when|which|what|how much|how many)\b",message or "",re.I)
+                and len((message or "").split())>=4)
 
 
 def public_query(query):
@@ -73,7 +75,7 @@ def search(query, limit=5):
         "https://api.search.brave.com/res/v1/web/search?" + urlencode({"q": query, "count": limit}),
         headers={"Accept": "application/json", "X-Subscription-Token": key}, timeout=12,
         purpose="User-requested public web search")
-    if not response.is_success:
+    if not response.ok:
         raise RuntimeError(f"The search provider returned HTTP {response.status_code}.")
     items = response.json().get("web", {}).get("results") or []
     return _ok({"query": query, "results": [{"title": e.get("title", "")[:180], "url": e.get("url", ""),
