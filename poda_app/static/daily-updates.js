@@ -293,6 +293,18 @@
           r.error?el('div',{class:'stack-sm'},note('The run could not finish.'),el('pre',{class:'json dev-only'},r.error)):note('Still processing…'),
           r.message_delivery_status && r.message_delivery_status!=='not_requested'?note('Message delivery: '+r.message_delivery_status+(r.message_delivery_detail?' · '+r.message_delivery_detail:'')):null,
           el('p',{class:'small muted dev-only'},r.notified?'Desktop notification requested':'Notification not confirmed')));
+        if(r.recovery_count)details.querySelector('summary').append(el('span',{class:'small muted'},'Recovery '+r.recovery_count));
+        const savedSchedule=(data.schedules||[]).find(s=>s.id===r.prompt_id);
+        if(['failed','interrupted'].includes(r.status)&&savedSchedule?.enabled&&
+            r.schedule_revision&&r.schedule_revision===savedSchedule.updated_at){
+          details.append(el('div',{class:'daily-result-body stack-sm'},
+            note('Resume this same run. Completed writes are not repeated; uncertain writes and message sends require review.'),
+            button('Resume safely',async()=>{try{
+              await api('/daily-updates/runs/'+encodeURIComponent(r.id)+'/resume',{method:'POST'});
+              toast('Recovery started','ok');await render();
+            }catch(err){toast(errorDetail(err).message,'danger');}})));
+        }
+        if(r.error&&r.response)details.append(el('div',{class:'daily-result-body'},note(r.error)));
         history.append(details);
       }
       historyCol.append(history);
