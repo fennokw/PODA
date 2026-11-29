@@ -184,6 +184,8 @@ def _load_extensions() -> None:
     register_extension({
         "web_read": {"description": "Open an explicitly requested or relevant public HTTPS source. Returns the final URL and exact text excerpts. Use for evidence and versioned docs.", "mutating": False, "requires_confirmation": False, "needs": "public_web",
             "handler": research.read, "schema": _schema({"url": _str("Public HTTPS source URL"), "topic": _str("Question or relevant terms to select passages")}, ["url"])},
+        "web_weather": {"description": "Get a real public forecast for a city the user names; specify the requested city, not private coordinates or an address. Returns location and dated forecast. No search key required.", "mutating": False, "requires_confirmation": False, "needs": "public_web",
+            "handler": research.weather, "schema": _schema({"city": _str("Public city name, e.g. Boston"), "days": _int("Forecast days starting today", 1, 7)}, ["city"])},
         "web_search": {"description": "Search the public internet when requested. Use a minimal public query and never include private content or credentials. Open the main results for evidence.", "mutating": False, "requires_confirmation": False, "needs": "public_search",
             "handler": research.search, "schema": _schema({"query": _str("Public search terms"), "limit": _int("Results to return", 1, 8)}, ["query"])},
     }, {
