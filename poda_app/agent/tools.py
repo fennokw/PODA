@@ -359,6 +359,18 @@ def execute(name: str, args: Any, approved: bool = False, session_id: str | None
     if not avail["available"]:
         receipt = receipts.close_receipt(rid, "blocked", "prerequisite missing", error=avail["reason"])
         return {"receipt": receipt, "result": {"ok": False, "result": None, "error": avail["reason"], "verification": "not executed"}}
+    from ..daily_updates import checkpoints
+    active = checkpoints.ACTIVE.get()
+    if active and session_id == "daily-" + active[0]:
+        # Checkpoint the full receipt/result, not just the external handler.
+        # The original receipt is closed in the invoke helper below.
+        return checkpoints.execute(active, name, clean, spec["mutating"],
+                                   lambda: _invoke_handler(name, clean, spec, rid),
+                                   unused_receipt=rid)
+    return _invoke_handler(name, clean, spec, rid)
+
+
+def _invoke_handler(name, clean, spec, rid):
     try:
         result = spec["handler"](**clean)
     except PermissionError as exc:
