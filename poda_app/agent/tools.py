@@ -192,6 +192,15 @@ def _load_extensions() -> None:
         "public_web": (lambda _: research.status()["enabled"] and not egress.offline_mode(), "Enable public web in Files & access and turn off offline mode."),
         "public_search": (lambda _: research.status()["enabled"] and research.status()["search"] and not egress.offline_mode(), "Enable public web and configure an online search key in Files & access."),
     })
+    from ..connectors import desktop_access
+    register_extension({
+        "desktop_inspect":{"description":"Read window names or named accessible elements of an explicitly granted macOS app. Only for user-requested UI interaction.","mutating":False,"requires_confirmation":False,"needs":"native_desktop",
+            "handler":desktop_access.inspect,"schema":_schema({"app":_str("Exact granted app name"),"window":_str("Exact window title; omit to list windows")},["app"])},
+        "desktop_open":{"description":"Open an explicitly granted application. Always needs interactive approval.","mutating":True,"requires_confirmation":True,"needs":"native_desktop",
+            "handler":desktop_access.open_app,"schema":_schema({"app":_str("Exact granted app name")},["app"])},
+        "desktop_action":{"description":"Click a uniquely named accessible button, replace a uniquely named non-secure text field, or minimize a specific foreground window. Inspect first. Always requires interactive approval.","mutating":True,"requires_confirmation":True,"needs":"native_desktop",
+            "handler":desktop_access.act,"schema":_schema({"app":_str("Exact granted app name"),"window":_str("Exact foreground window title"),"action":{"type":"string","enum":["click","type","minimize"]},"element":_str("Exact accessibility name, except minimize"),"text":_str("Exact text for field replacement")},["app","window","action"])}
+    },{"native_desktop":(lambda _:desktop_access.available(),"Enable named apps in Files & access → Desktop interaction (macOS only).")})
     from ..connectors.messaging import tools as messaging_tools
     register_extension(messaging_tools.TOOLS, messaging_tools.NEEDS)
     from ..workload import tools as workload_tools
