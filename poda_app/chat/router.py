@@ -758,6 +758,9 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
         show_archive = archive_export and not sandbox_write_proposed
         think_flag = False if prepared and prepared.images else profile.get("think", False)
         options = dict(profile["options"])
+        if study_mode and not attachment:
+            # A guided step must not become a several-thousand-token answer key.
+            options["num_predict"] = min(int(options.get("num_predict") or 1200), 750)
         stream_options = {}
         progress_at = 0
         if show_archive:
