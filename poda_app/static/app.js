@@ -1049,6 +1049,18 @@
       el('div', { class: 'stack-sm' }, el('h3', {}, 'Supported exports'),
         el('p', { class: 'small muted' }, 'Official ChatGPT exports with conversations.json and Claude exports containing conversations/chat_messages. Nested JSON exports are detected heuristically. Attachments are ignored.')));
     await refreshHistory();
+    const maintenanceBox = el('div',{class:'stack-sm'});
+    view.querySelector('.screen')?.append(section('Memory freshness','Second Brain maintenance',maintenanceBox));
+    async function refreshMaintenance(){
+      await load(maintenanceBox,async()=>{
+        const state=await api('/memory/surfaces/status');
+        const toggle=el('input',{type:'checkbox',checked:state.enabled});
+        toggle.onchange=async()=>{try{await api('/memory/surfaces/maintenance',{method:'PUT',body:{enabled:toggle.checked}});await refreshMaintenance();}catch(e){toast(errorDetail(e).message,'danger');}};
+        const refresh=el('button',{class:'btn btn-sm',type:'button',onclick:async()=>{refresh.disabled=true;try{const result=await api('/memory/surfaces/maintenance',{method:'POST'});toast('Memory maintenance: '+result.state,'ok');}catch(e){toast(errorDetail(e).message,'danger');}finally{await refreshMaintenance();}}},'Refresh one stale memory now');
+        return el('div',{class:'stack-sm'},el('label',{class:'check'},toggle,'Refresh stale surface memories automatically during idle time'),kv([['Stale surfaces',String(state.stale)],['Total surfaces',String(state.surfaces)],['Last attempt',state.last_attempt?fmtTime(state.last_attempt):'Not run yet'],['Latest result',state.last_result?.state||'—']]),refresh,el('p',{class:'small muted'},'Uses the local model in bounded batches, preserves user-edited surfaces and source exchanges, and does not run a full graph rebuild.'));
+      });
+    }
+    refreshMaintenance();
     if (window.PODAPace?.mount) await window.PODAPace.mount(view, inspector);
   });
 
