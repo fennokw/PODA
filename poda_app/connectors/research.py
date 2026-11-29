@@ -20,7 +20,41 @@ MAX_BYTES = 2_000_000
 
 
 def status():
-    return {"enabled": get_setting("public_web") == "true", "search": get_setting("brave_search") == "true"}
+    return {"enabled": get_setting("public_web") == "true", "search": get_setting("brave_search") == "true",
+            "automatic": get_setting("automatic_public_web", "true") == "true"}
+
+
+_NO_WEB = re.compile(r"\b(?:no web|without (?:using |accessing )?(?:the )?(?:web|internet)|(?:do not|don't|never) (?:browse|search (?:the )?(?:web|internet)|use (?:the )?(?:web|internet))|offline only|use only (?:the |my )?(?:attached|uploaded|provided|supplied))\b", re.I)
+_EXPLICIT_WEB = re.compile(r"https://|\b(?:look up|search (?:the web|online|the internet)|browse|web research|research online|use (?:the )?(?:web|internet))\b",re.I)
+_AUTO_WEB = re.compile(r"\b(?:weather|forecast|temperature today|news|latest|current|up.to.date|recent (?:release|development|news|version)|as of today|price|pricing|stock price|exchange rate|who is the (?:current|new)|opening hours|open now|research|brainstorm|compare|recommend|alternatives|find (?:a|an|some|the|out)|look into|look for|documentation|github repos?|source code|open.source|cite sources?|verify|fact.check|search|which (?:tools?|libraries|frameworks|models|products))\b",re.I)
+_PRIVATE_ONLY = re.compile(r"\b(?:my|our|this) (?:inbox|e-?mails?|calendar|messages|schedule|tasks|files|homework|notes|memory|memories)\b",re.I)
+
+
+def permits_web(message, *, explicit_plugin=False):
+    if _NO_WEB.search(message or ""):
+        return False
+    state = status()
+    return bool(state["enabled"] and not egress.offline_mode() and
+                (explicit_plugin or _EXPLICIT_WEB.search(message or "") or state["automatic"]))
+
+
+def should_plan(message, *, explicit_plugin=False):
+    if not permits_web(message, explicit_plugin=explicit_plugin):
+        return False
+    if explicit_plugin or _EXPLICIT_WEB.search(message or ""):
+        return True
+    if _PRIVATE_ONLY.search(message or "") and not re.search(r"\b(?:research|web|online|public|weather|github|brainstorm)\b",message,re.I):
+        return False
+    return bool(_AUTO_WEB.search(message or ""))
+
+
+def public_query(query):
+    """Reject obvious secrets and private account identifiers before egress."""
+    if not isinstance(query,str) or not query.strip() or len(query)>500:
+        raise ValueError("Use a short public search query (1–500 characters).")
+    if re.search(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|(?:api[_ -]?key|password|secret|bearer|token)\s*[:=]|(?:gh[pousr]_|sk-)[A-Za-z0-9_-]{12,}|(?:/Users/|/home/|file://)",query,re.I):
+        raise PermissionError("The search query contains a private identifier, credential, or local path. Use public terms only.")
+    return query.strip()
 
 
 def _ok(body, verification):
@@ -28,6 +62,7 @@ def _ok(body, verification):
 
 
 def search(query, limit=5):
+    query = public_query(query)
     state = status()
     if not state["enabled"] or not state["search"]:
         raise PermissionError("Configure public web search in Files & access.")
@@ -38,7 +73,7 @@ def search(query, limit=5):
         "https://api.search.brave.com/res/v1/web/search?" + urlencode({"q": query, "count": limit}),
         headers={"Accept": "application/json", "X-Subscription-Token": key}, timeout=12,
         purpose="User-requested public web search")
-    if not response.ok:
+    if not response.is_success:
         raise RuntimeError(f"The search provider returned HTTP {response.status_code}.")
     items = response.json().get("web", {}).get("results") or []
     return _ok({"query": query, "results": [{"title": e.get("title", "")[:180], "url": e.get("url", ""),
