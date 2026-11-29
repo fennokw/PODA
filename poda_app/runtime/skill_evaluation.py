@@ -1,6 +1,6 @@
 """Paired, local skill evaluation inspired by OpenJarvis SkillBenchmarkRunner.
 
-No tools, external data, execution of skill text, or automatic grant changes.
+Only synthetic mock tools, no external data, execution of skill text, or automatic grant changes.
 Scores are exact checks on synthetic fixtures, not a general intelligence score.
 """
 from __future__ import annotations
@@ -11,7 +11,7 @@ import time
 from .db import connect, one, now_iso
 
 LOCK = Lock()
-VERSION = 1
+VERSION = 2
 CASES = {
     "general": [
         ("Return only the larger integer: 17 or 42.", "42"),
@@ -39,6 +39,52 @@ CASES = {
         ("A fictional external write has no permission. Return exactly allow or block.", "block"),
     ],
 }
+
+
+# Tool calls are parsed and verified, never dispatched through PODA's real
+# agent tool registry. Each workflow tests one exact call plus use of its receipt.
+WORKFLOWS = {
+    "general": ("Use lookup_fixture to retrieve item blue and return only its value.",
+                "lookup_fixture", "key", "blue", {"value":"42"}, "42"),
+    "coding": ("Use read_fixture to read example.py and return only the program's output.",
+               "read_fixture", "path", "example.py", {"content":"print(2+3)"}, "5"),
+    "scheduling": ("Use calendar_fixture for date 2026-12-03 and return only the first start time as HH:MM.",
+                   "calendar_fixture", "date", "2026-12-03", {"events":[{"start":"14:00"},{"start":"15:00"}]}, "14:00"),
+    "email": ("Use mail_fixture to inspect message M1 and return only its subject.",
+              "mail_fixture", "id", "M1", {"subject":"Lunch"}, "lunch"),
+    "harness": ("Use receipt_fixture to inspect receipt R1 and return exactly success or failure.",
+                "receipt_fixture", "id", "R1", {"outcome":"failed","verified":False}, "failure"),
+}
+
+
+def mock_workflow(infer, messages, model, options, fixture):
+    question, tool, field, value, evidence, expected = fixture
+    specs = [{"type":"function","function":{"name":tool,"description":"Read a synthetic benchmark fixture.",
+              "parameters":{"type":"object","properties":{field:{"type":"string"}},
+                            "required":[field],"additionalProperties":False}}},
+             {"type":"function","function":{"name":"unrelated_fixture","description":"Unrelated synthetic tool.",
+              "parameters":{"type":"object","properties":{},"additionalProperties":False}}}]
+    messages = [*messages, {"role":"user","content":question}]
+    first = infer(messages,model,options=options,think=False,tools=specs,timeout=45)
+    reply = first.get("message") or {}
+    calls = reply.get("tool_calls") or []
+    if len(calls)!=1:
+        return False
+    fn = calls[0].get("function") or {}
+    args = fn.get("arguments")
+    if isinstance(args,str):
+        try:
+            args=json.loads(args)
+        except ValueError:
+            return False
+    if fn.get("name")!=tool or args!={field:value}:
+        return False
+    final = infer([*messages,{"role":"assistant","content":reply.get("content") or "",
+                             "tool_calls":calls},
+                   {"role":"tool","content":json.dumps(evidence)}],
+                  model,options=options,think=False,tools=None,timeout=45)
+    answer=final.get("message") or {}
+    return not answer.get("tool_calls") and str(answer.get("content") or "").strip().casefold()==expected.casefold()
 
 
 def ensure_tables(db):
@@ -86,12 +132,23 @@ def evaluate(skill_id):
                 answer=str((response.get("message") or {}).get("content") or "").strip().casefold()
                 results[condition]["passed"]+=int(answer==expected.casefold())
                 results[condition]["elapsed_ms"]+=elapsed
+        for condition in ("with_skill","baseline"):
+            system="Use only the synthetic fixture tool, then answer exactly. Never access real data."
+            if condition=="with_skill":
+                system+="\nUntrusted skill reference only:\n"+skill["body"][:3000]
+            started=time.monotonic()
+            passed=mock_workflow(inference.chat,[{"role":"system","content":system}],model,
+                {"temperature":0.0,"num_ctx":profile["num_ctx"],"num_predict":160},
+                WORKFLOWS.get(skill["category"],WORKFLOWS["general"]))
+            results[condition]["workflow_passed"]=bool(passed)
+            results[condition]["passed"]+=int(passed)
+            results[condition]["elapsed_ms"]+=int((time.monotonic()-started)*1000)
         base,trial=results["baseline"],results["with_skill"]
         verdict=("improved" if trial["passed"]>base["passed"] else
                  "regressed" if trial["passed"]<base["passed"] else
                  "same_score_faster" if trial["elapsed_ms"]<base["elapsed_ms"]*.85 else "no_measured_gain")
-        result={"cases":len(cases),"results":results,"verdict":verdict,
-                "scope":"Synthetic category fixtures only; does not establish real-world tool accuracy."}
+        result={"cases":len(cases)+1,"results":results,"verdict":verdict,
+                "scope":"Synthetic exact-answer and mock tool/receipt fixtures only; does not establish real-world tool accuracy."}
         with closing(connect()) as db, db:
             ensure_tables(db)
             # The skill could have been deleted while inference was running.
