@@ -46,7 +46,7 @@
     for (const excerpt of excerpts) {
       const trace = [excerpt.file, excerpt.page ? 'page ' + excerpt.page : '', excerpt.ocr ? 'OCR' : ''].filter(Boolean).join(' · ');
       const card = el('figure', {class:'chat-source-card'}, el('figcaption', {}, trace));
-      if (excerpt.text) card.append(el('blockquote', {}, excerpt.text));
+      if (excerpt.text) card.append(el('blockquote', {}, excerpt.text.replace(/\n[\t ]*\n(?:[\t ]*\n)+/g,'\n\n').trim().slice(0,900)));
       if (excerpt.image && /^[A-Za-z0-9+/]+=*$/.test(excerpt.image)) {
         card.append(el('img', {src:'data:image/png;base64,' + excerpt.image, alt:'Excerpt from ' + excerpt.file}));
       }
