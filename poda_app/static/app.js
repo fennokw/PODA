@@ -2017,10 +2017,31 @@
   // =====================================================================
   route('system', async ({ view, inspector, setTitle, setInspectorTitle }) => {
     setTitle('System'); setInspectorTitle('System details'); $('#viewCrumb').textContent = 'Models and this computer';
-    const hwBox = el('div'); const modelsBox = el('div'); const benchBox = el('div'); const ledgerBox = el('div'); const managerBox = el('div');
-    view.appendChild(el('div', { class: 'screen stack' }, section('Model installer and profile selection', 'local llama.cpp', managerBox), section('This computer', null, hwBox), section('Model profiles', 'selected only from installed models', modelsBox), section('Benchmarks', 'measured on this hardware', benchBox), section('Capability ledger', 'live and persisted', ledgerBox)));
+    const hwBox = el('div'); const modelsBox = el('div'); const benchBox = el('div'); const ledgerBox = el('div'); const managerBox = el('div'); const adaptiveBox = el('div');
+    view.appendChild(el('div', { class: 'screen stack' }, section('Adaptive model routing', 'local performance feedback', adaptiveBox), section('Model installer and profile selection', 'local llama.cpp', managerBox), section('This computer', null, hwBox), section('Model profiles', 'selected only from installed models', modelsBox), section('Benchmarks', 'measured on this hardware', benchBox), section('Capability ledger', 'live and persisted', ledgerBox)));
     const read = (path) => api(path, { signal: AbortSignal.timeout(20000) });
     const modelReport = read('/system/models');
+    async function drawAdaptive() {
+      await load(adaptiveBox, async () => {
+        const state = await api('/system/adaptive-routing');
+        const toggle = el('input',{type:'checkbox',checked:state.enabled});
+        toggle.onchange=async()=>{try{await api('/system/adaptive-routing',{method:'PUT',body:{enabled:toggle.checked}});}catch(e){toggle.checked=!toggle.checked;toast(errorDetail(e).message,'danger');}};
+        const list = el('div',{class:'stack-sm'});
+        for(const t of state.traces||[]){
+          const rate=async helpful=>{try{await api('/system/adaptive-routing/'+encodeURIComponent(t.id)+'/feedback',{method:'PUT',body:{helpful}});drawAdaptive();}catch(e){toast(errorDetail(e).message,'danger');}};
+          list.append(el('div',{class:'row',style:{flexWrap:'wrap'}},
+            el('span',{class:'small'},fmtTime(t.created_at)+' · '+t.category+' · '+t.profile+' · '+t.model+' · '+(t.elapsed_ms/1000).toFixed(1)+'s · '+t.tool_count+' tools · '+(t.completed?'completed':'incomplete')),
+            el('button',{type:'button',class:'btn btn-sm',onclick:()=>rate(true),'aria-pressed':String(t.rating===1)},'Helpful'),
+            el('button',{type:'button',class:'btn btn-sm',onclick:()=>rate(false),'aria-pressed':String(t.rating===0)},'Not helpful')));
+        }
+        return el('div',{class:'stack-sm'},el('label',{class:'check'},toggle,'Use feedback-based routing for ordinary Auto/Balanced chat'),
+          el('p',{class:'small muted'},'At least five rated runs per candidate model, high observed helpfulness and a meaningful speed advantage are required. Coding, vision, connected data and explicit modes are not downgraded. Traces contain no conversation text.'),
+          el('div',{class:'row'},el('button',{class:'btn btn-sm',onclick:drawAdaptive},'Refresh'),
+            el('button',{class:'btn btn-sm',onclick:async()=>{if(await confirmDialog({title:'Clear routing history?',body:'Remove local performance observations and feedback.'})){await api('/system/adaptive-routing',{method:'DELETE'});drawAdaptive();}}},'Clear traces')),
+          list);
+      });
+    }
+    drawAdaptive();
     load(hwBox, async () => {
       const h = await read('/system/hardware');
       return el('div', { class: 'stack-sm' }, el('div', { class: 'stats' }, ...[[h.chip || 'unknown', 'chip'], [`${h.unified_memory_gb ?? h.ram_total_gb} GB`, h.unified_memory_gb == null ? 'physical RAM' : 'unified memory'], [h.gpu_memory_dedicated_gb==null ? 'shared / unavailable' : h.gpu_memory_dedicated_gb+' GB','dedicated VRAM'], [`${h.disk_free_gb} GB`, 'disk free'], [h.gpu || h.metal || 'unavailable', 'graphics'], [h.inference?.version || (h.inference?.reachable ? 'reachable' : 'unreachable'), 'llama.cpp']].map(([v, k]) => el('div', { class: 'stat' }, el('span', { class: 'v' }, v), el('span', { class: 'k' }, k)))),
