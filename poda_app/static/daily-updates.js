@@ -22,20 +22,26 @@
         button('Refresh results',render)));
       const columns=el('div',{class:'daily-columns'}),scheduleCol=el('div',{class:'stack'}),historyCol=el('div',{class:'stack'});
       columns.append(scheduleCol,historyCol);root.append(columns);
-      const form=el('form',{class:'card stack'});
+      const form=el('form',{class:'daily-editor-form'});
+      const editor=el('div',{class:'daily-editor-overlay',hidden:true,role:'presentation'});
+      const closeEditor=()=>{editor.hidden=true;editing=null;};
+      const openEditor=(tab='Schedule')=>{editor.hidden=false;switchTab(tab);};
+      editor.addEventListener('click',event=>{if(event.target===editor)closeEditor();});
       const title=input('title','','text',{required:true,maxlength:120,placeholder:'Morning overview'});
       const prompt=el('textarea',{class:'input',rows:5,placeholder:'Example: Review important emails since yesterday, summarize meetings, and tell me what needs attention.'});
       const times=input('times','08:00','text',{required:true,placeholder:'08:00, 17:00'});
       const tz=input('timezone',Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC','text',{required:true});
       const enabled=el('input',{type:'checkbox',checked:true});
       const permissionArea=el('div',{class:'stack-sm'});
+      const messagePermissionArea=el('div',{class:'stack-sm'});
       const configuredPermissions=[];
-      let permissionCatalog=[],mailAccounts=[],messageConversations=[];
+      let permissionCatalog=[],mailAccounts=[],messageConversations=[],messagesStatus=[];
       try {
         const grants=await api('/daily-updates/permissions/catalog');
         permissionCatalog=grants.permissions||[];
         mailAccounts=grants.mail_accounts||[];
         messageConversations=grants.messaging_conversations||[];
+        messagesStatus=grants.messaging_status||[];
       } catch(e) { permissionArea.append(note(errorDetail(e).message)); }
       const selectedAccounts=new Set();
       const mailAccountArea=el('div',{class:'stack-sm'});
@@ -49,15 +55,15 @@
         if(!mailAccounts.length)mailAccountArea.append(el('a',{class:'btn text-link',href:'#/mail'},'Connect a mail account'));
       };
       const redrawPermissions=()=>{
-        permissionArea.replaceChildren(el('h4',{},'What can this automation change?'),
-          note('Choose the changes PODA may make while you’re away. Reading emails and calendar entries does not need an extra approval.'));
+        permissionArea.replaceChildren(note('Authorize only the specific changes this automation needs. Reading an already-connected inbox or calendar requires no additional unattended write permission.'));
+        messagePermissionArea.replaceChildren(note('Choose one conversation that already has Send permission in Messages. PODA sends the completed summary, not every intermediate step.'));
         for(const entry of permissionCatalog){
           if(entry.tool==='messages_send'){
             const grant=configuredPermissions.find(p=>p.tool==='messages_send');
-            const enabledGrant=el('input',{type:'checkbox',checked:!!grant,disabled:!entry.available && !grant});
+            const enabledGrant=el('input',{type:'checkbox',checked:!!grant});
             const choice=el('select',{class:'input','aria-label':'Daily update message destination'},el('option',{value:''},'Choose a conversation'));
             for(const [index,c] of messageConversations.entries()){
-              const option=el('option',{value:String(index)},`${c.provider==='apple'?'Apple Messages':'GroupMe'} · ${c.name}`);
+              const option=el('option',{value:String(index),disabled:!c.writable},`${c.provider==='apple'?'Apple Messages':'GroupMe'} · ${c.name}${c.writable?'':' (enable Send in Messages)'}`);
               choice.append(option);
               if(grant?.scope?.provider===c.provider && grant?.scope?.conversation_id===c.id)choice.value=String(index);
             }
@@ -70,10 +76,13 @@
               }
             };
             enabledGrant.onchange=syncMessage;choice.onchange=syncMessage;
-            permissionArea.append(el('div',{class:'stack-sm'},el('strong',{},entry.label),
+            messagePermissionArea.append(el('div',{class:'stack-sm'},el('strong',{},entry.label),
               el('label',{class:'check'},enabledGrant,'Send the completed update'),choice,
               note('Each completed run sends its response to this conversation. Participants and the provider can see it; long updates may be shortened. Set up conversation sending in Messages first.'),
               !entry.available?note(entry.reason):null));
+            if(!messageConversations.some(c=>c.writable)){
+              messagePermissionArea.append(el('div',{class:'notice notice-warn'},'No writable conversations are selected. Open Messages → Apple Messages or GroupMe → enable Send for a conversation. Return here and reopen the editor. The recipient picker does not search your private message history.'));
+            }
             continue;
           }
           const isMail=entry.tool.startsWith('mail_');
@@ -116,14 +125,48 @@
       };
       renderMailAccounts();
       redrawPermissions();
+
       const save=el('button',{class:'btn btn-primary',type:'submit'},'Save automation');
-      form.append(el('h3',{},'Create daily automation'),
+      const cancel=button('Cancel',closeEditor);
+      const scheduleFields=el('section',{class:'daily-editor-panel'},
         field('Name',title),field('Automation prompt',prompt),
-        field('Run times (for example, 08:00, 17:00)',times),field('Time zone',tz),
-        field('Connected inboxes',mailAccountArea),
-        note('Leave the inbox selection empty to use the connected inboxes.'),
-        el('label',{class:'check'},enabled,'Active'),
-        permissionArea,save);
+        field('Run times (24-hour, comma-separated)',times),field('Time zone',tz),
+        el('label',{class:'check'},enabled,'Active'));
+      const inboxFields=el('section',{class:'daily-editor-panel'},
+        note('Select the accounts PODA should inspect. Use multiple selections for multi-inbox briefings.'),
+        mailAccountArea);
+      const alertsFields=el('section',{class:'daily-editor-panel'},messagePermissionArea);
+      const actionFields=el('section',{class:'daily-editor-panel'},permissionArea);
+      const tabs=[
+        ['Schedule',scheduleFields,'Prompt and run times'],
+        ['Inboxes',inboxFields,'Accounts to inspect'],
+        ['Alerts',alertsFields,'Text delivery'],
+        ['Actions',actionFields,'Unattended write access']
+      ];
+      const tabbar=el('div',{class:'daily-editor-tabs',role:'tablist','aria-label':'Automation settings'});
+      const panels=el('div',{class:'daily-editor-content'});
+      function switchTab(name){
+        for(const [title,panel] of tabs){
+          panel.hidden=title!==name;
+          const tab=tabbar.querySelector('[data-tab="'+title+'"]');
+          if(tab)tab.setAttribute('aria-selected',String(title===name));
+        }
+      }
+      for(const [name,panel,description] of tabs){
+        const tab=el('button',{type:'button',class:'daily-editor-tab',role:'tab','data-tab':name,
+          'aria-selected':'false',onclick:()=>switchTab(name)},name,el('small',{},description));
+        tabbar.append(tab);panels.append(panel);
+      }
+      const header=el('div',{class:'daily-editor-header'},
+        el('div',{},el('h2',{},'Automation settings'),note('Edit one category at a time without scrolling through unrelated permissions.')),
+        button('Close',closeEditor));
+      form.append(tabbar,panels,el('div',{class:'daily-editor-footer'},cancel,save));
+      editor.append(el('div',{class:'daily-editor-dialog',role:'dialog','aria-modal':'true','aria-label':'Automation settings'},header,form));
+      root.append(editor);
+      switchTab('Schedule');
+      scheduleCol.append(el('div',{class:'card daily-create'},
+        el('div',{},el('h3',{},'Scheduled prompts'),note('Automations run with your saved instructions and explicitly approved access.')),
+        button('New automation',()=>{editing=null;openEditor();},true)));
       form.onsubmit=async e=>{
         e.preventDefault();save.disabled=true;
         const messageGrant=configuredPermissions.find(g=>g.tool==='messages_send');
@@ -134,10 +177,9 @@
         try{
           await api(editing?'/daily-updates/'+encodeURIComponent(editing):'/daily-updates',
             {method:editing?'PUT':'POST',body:payload});
-          editing=null;toast('Daily prompt saved locally','ok');await render();
+          editing=null;editor.hidden=true;toast('Daily prompt saved locally','ok');await render();
         }catch(err){toast(errorDetail(err).message,'danger');}finally{save.disabled=false;}
       };
-      scheduleCol.append(form);
       const schedules=el('section',{class:'card stack'},el('h3',{},'Your schedules'));
       if(!data.schedules?.length)schedules.append(note('No daily prompts yet. Create one to start.'));
       for(const s of data.schedules||[]){
@@ -156,7 +198,7 @@
               tz.value=s.timezone;enabled.checked=s.enabled;selectedAccounts.clear();for(const id of (s.mail_account_ids|| (s.mail_account_id?[s.mail_account_id]:[]))) selectedAccounts.add(id);
               renderMailAccounts();
               configuredPermissions.splice(0,configuredPermissions.length,...(JSON.parse(s.permissions_json||'[]')));
-              redrawPermissions();save.textContent='Save changes';title.focus();
+              redrawPermissions();save.textContent='Save changes';openEditor('Schedule');title.focus();
             }),
             button(s.enabled?'Pause':'Resume',async()=>{
               try{
