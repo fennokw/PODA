@@ -550,6 +550,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
             receipts_block = "\n" + await asyncio.to_thread(orchestrator.receipts_block, req.continuation_of, lineage or None) + "\n"
         if req.resume_workflow or (not direct and not previous_proposal and orchestrator.tool_prerequisites_exist(snapshot)
                                    and (selected_plugin or auto_web or discussion_mode in {"build", "research"} or sandbox_target or orchestrator.looks_like_tool_task(task_message)
+                                        or re.search(r"\b(?:click|window|type into|minimi[sz]e|accessibility)\b",task_message,re.I)
                                         or (folder_context and folder_context["task_id"] and re.search(r"\b(finished|completed|progress|check off|mark done|mark complete|out of)\b", task_message, re.I)))):
             yield frame("status", {"message": "planning_tools", "model": model})
             recalled_ctx = retrieval.context_block(recalled) if recalled else ""
