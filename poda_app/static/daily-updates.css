@@ -48,3 +48,7 @@
 .daily-action-tabs .daily-editor-tab{font-size:12px;padding:9px 7px}
 .daily-editor-panel [data-group][hidden]{display:none}
 @media(max-width:640px){.daily-action-tabs{grid-template-columns:repeat(2,minmax(0,1fr));top:-14px}}
+
+.messages-settings-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;position:sticky;top:0;padding:10px 0;background:var(--bg-0);z-index:2}
+.messages-settings-tabs .daily-editor-tab{font-size:12px}
+@container(max-width:630px){.messages-settings-tabs{grid-template-columns:repeat(2,minmax(0,1fr))}}
