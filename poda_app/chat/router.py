@@ -446,7 +446,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
         if input_files:
             yield frame("status", {"message": "reading_attachments", "model": model})
             input_budget = max(3000, min(40_000, (profile["num_ctx"] - (5000 if archive_export else 2500)) * 2))
-            prepared = await asyncio.to_thread(inputs.prepare, input_files, task_message, input_budget, editing)
+            prepared = await asyncio.to_thread(inputs.prepare, input_files, task_message, input_budget, editing, studying=study_mode)
             if prepared.images:
                 try:
                     vision = await asyncio.to_thread(inference.vision_model, model)
