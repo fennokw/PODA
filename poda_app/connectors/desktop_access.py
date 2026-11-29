@@ -101,10 +101,12 @@ on run argv
     set typedText to item 5 of argv
     tell application "System Events"
         tell application process appName
-            if not frontmost then error "Bring the approved app to the foreground first"
             set matches to every window whose name is windowName
             if (count of matches) is not 1 then error "Window not uniquely identified"
             set targetWindow to item 1 of matches
+            set frontmost to true
+            delay 0.3
+            if not frontmost then error "Approved application could not be brought to the foreground"
             if name of front window is not windowName then error "The approved window is no longer in front"
             if actionName is "minimize" then
                 set value of attribute "AXMinimized" of targetWindow to true
