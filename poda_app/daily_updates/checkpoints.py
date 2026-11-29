@@ -33,22 +33,29 @@ def blocked(reason):
             "result":{"ok":False,"result":None,"error":reason,"verification":"not executed"}}
 
 
-def execute(run, name, clean, mutating, invoke):
+def execute(run, name, clean, mutating, invoke, *, unused_receipt):
+    from ..agent.receipts import close_receipt
     run_id, recovering = run
     key = fingerprint(name, clean)
     with closing(connect()) as db, db:
         ensure_tables(db)
         old = one(db,"SELECT * FROM daily_tool_checkpoints WHERE run_id=? AND fingerprint=?",(run_id,key))
-        if old and old["status"] == "complete" and old["result_json"]:
+        if old and old["status"] == "complete" and old["result_json"] and mutating:
+            close_receipt(unused_receipt, "blocked", "reused original checkpoint receipt; no action performed")
             return json.loads(old["result_json"])
         if mutating:
             previous = one(db,"SELECT 1 AS present FROM daily_tool_checkpoints WHERE run_id=? AND mutating=1 LIMIT 1",(run_id,))
             if old or (recovering and previous):
-                return blocked("Recovery cannot safely repeat or infer a new write after previous mutation attempts. Review the original receipts in PODA.")
+                reason = "Recovery cannot safely repeat or infer a new write after previous mutation attempts. Review the original receipts in PODA."
+                result = blocked(reason)
+                result["receipt"] = close_receipt(unused_receipt, "blocked", reason, error=reason)
+                return result
         db.execute("""INSERT OR REPLACE INTO daily_tool_checkpoints
             VALUES (?,?,?,?, 'started', NULL,?)""",(run_id,key,name,int(mutating),now_iso()))
     result = invoke()
-    encoded = json.dumps(result,default=str,ensure_ascii=False)
+    # Read results may contain private mail or file bodies and must be fresh
+    # after restart/revocation. Only persist actual mutation receipts/results.
+    encoded = json.dumps(result,default=str,ensure_ascii=False) if mutating else ""
     with closing(connect()) as db, db:
         ensure_tables(db)
         db.execute("UPDATE daily_tool_checkpoints SET status='complete',result_json=? WHERE run_id=? AND fingerprint=?",
