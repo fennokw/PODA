@@ -121,7 +121,8 @@ class Prepared:
     sources: list[dict] = field(default_factory=list)
 
 
-def prepare(files: tuple[InputFile, ...], message: str, limit: int, editing: InputFile | None) -> Prepared:
+def prepare(files: tuple[InputFile, ...], message: str, limit: int, editing: InputFile | None,
+            *, studying: bool = False) -> Prepared:
     result = Prepared("", [], [], [], None, set())
     blocks = []
     per_file = max(800, limit // max(1, len(files)))
@@ -179,6 +180,27 @@ def prepare(files: tuple[InputFile, ...], message: str, limit: int, editing: Inp
             if not editing:
                 before = len(result.sources)
                 content = source_excerpts.label_text(content, file.name, result.sources, pdf=file.suffix == ".pdf")
+                if file.suffix == ".pdf":
+                    # Store a few page thumbnails outside the model prompt so
+                    # citations can show the actual geometry/figure as rendered.
+                    # This fixes empty text-layer rectangles where a vector
+                    # diagram ought to be. Metadata is never interpreted as a tool.
+                    pages = {item["page"] for item in result.sources[before:]
+                             if item.get("page") is not None}
+                    if pages:
+                        rendered = document_ocr.pdf_page_previews(
+                            file.data, max_pages=min(max(pages), 4))
+                        for page, image in rendered.items():
+                            if page in pages:
+                                result.sources.append({"id": f"visual-{len(result.sources)}",
+                                                       "file": file.name, "page": page,
+                                                       "image": image, "visual_only": True})
+                                # Two bounded PDF page images reach the vision
+                                # model in guided study. Text extraction alone
+                                # cannot interpret vector drawings or axes.
+                                if studying and len(result.images) < 2:
+                                    result.images.append(image)
+                                    result.image_names.append(f"{file.name}, page {page}")
                 if file.suffix in IMAGE_SUFFIXES:
                     for item in result.sources[before:]:
                         item["ocr"] = True

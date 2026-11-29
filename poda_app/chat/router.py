@@ -329,10 +329,21 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
     mode = "advanced" if req.mode == "auto" and (archive_export or input_files) else req.mode
 
     activity: list[dict] = []
+    from ..runtime.adaptive_routing import Trace
+    trace = Trace(task_message, scheduled=ephemeral)
+    if input_files:
+        trace.category = "attachment"
+    elif study_mode:
+        trace.category = "teaching"
+    elif selected_plugin or previous_proposal:
+        trace.category = "workflow"
 
     def frame(event: str, data: dict) -> str:
         # Keep only bounded operational metadata, never prompts, thoughts, tool
         # arguments, raw connector results or evidence excerpts.
+        trace.observe(event, data)
+        if event == "done" and not ephemeral:
+            data = {**data, "trace_id": trace.id}
         entry = None
         if event == "status":
             entry = {key: str(data[key])[:120] for key in ("message", "model", "profile") if data.get(key)}
@@ -368,7 +379,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                 if sandbox_file:
                     break
         filename = sandbox_file or "poda-response.md"
-        metadata = {"workflow_activity": activity, "download_name": "poda-response.md"}
+        metadata = {"workflow_activity": activity, "download_name": "poda-response.md", "trace_id": trace.id}
         if widgets:
             metadata["learning_widgets"] = widgets
         if citations:
@@ -446,7 +457,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
         if input_files:
             yield frame("status", {"message": "reading_attachments", "model": model})
             input_budget = max(3000, min(40_000, (profile["num_ctx"] - (5000 if archive_export else 2500)) * 2))
-            prepared = await asyncio.to_thread(inputs.prepare, input_files, task_message, input_budget, editing)
+            prepared = await asyncio.to_thread(inputs.prepare, input_files, task_message, input_budget, editing, studying=study_mode)
             if prepared.images:
                 try:
                     vision = await asyncio.to_thread(inference.vision_model, model)
@@ -502,6 +513,11 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
         sandbox_write_proposed = False
         schedule_report = ""
         daily_context = f"\nThis Daily Automation is running at {schedule_now.isoformat()} in {unattended_timezone}." if schedule_now else ""
+        if ephemeral and unattended_target:
+            from ..daily_updates.checkpoints import recovery_summary
+            recovered = await asyncio.to_thread(recovery_summary)
+            if recovered:
+                daily_context += "\n" + recovered
         if previous_proposal:
             receipts_block = "\n" + await asyncio.to_thread(orchestrator.receipts_block, req.continuation_of, lineage or None) + "\n"
         if req.resume_workflow or (not direct and not previous_proposal and orchestrator.tool_prerequisites_exist(snapshot)
@@ -758,6 +774,9 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
         show_archive = archive_export and not sandbox_write_proposed
         think_flag = False if prepared and prepared.images else profile.get("think", False)
         options = dict(profile["options"])
+        if study_mode and not attachment:
+            # A guided step must not become a several-thousand-token answer key.
+            options["num_predict"] = min(int(options.get("num_predict") or 1200), 750)
         stream_options = {}
         progress_at = 0
         if show_archive:
@@ -834,7 +853,8 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                         yield frame("token", {"token": download["error"] or _ARCHIVE_READY})
                     yield frame("done", {"model": model, "download": download, "profile": profile["profile"], "learning_widgets": widgets, "source_excerpts": citations,
                                         "answer": final if (study_mode or turn_sources) and not attachment else None, "eval_count": chunk.get("eval_count"), "eval_duration_ms": round((chunk.get("eval_duration") or 0) / 1e6),
-                                       "prompt_eval_count": chunk.get("prompt_eval_count"), "speculation": chunk.get("speculation")})
+                                       "prompt_eval_count": chunk.get("prompt_eval_count"), "speculation": chunk.get("speculation"),
+                                        "done_reason": chunk.get("done_reason")})
                     if not ephemeral and profile.get("profile") in {"fast_coding", "deep_coding"} and chunk.get("done_reason") != "length":
                         from ..connectors.messaging.notifications import coding_finished
                         asyncio.get_running_loop().run_in_executor(None, coding_finished)
@@ -851,7 +871,21 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                 yield frame("token", {"token": schedule_report})
             yield frame("error", {"message": f"PODA ERROR: {exc}"})
 
-    return StreamingResponse(generate(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+    async def traced_generate():
+        try:
+            async for item in generate():
+                if item.startswith("event: done\n"):
+                    try:
+                        await asyncio.to_thread(trace.save)
+                    except Exception:
+                        pass
+                yield item
+        finally:
+            try:
+                await asyncio.to_thread(trace.save)
+            except Exception:
+                pass  # Metrics must never interrupt a reply.
+    return StreamingResponse(traced_generate(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 
 @router.get("/chat/session/{session_id}/messages")
@@ -884,7 +918,7 @@ def session_messages(session_id: str, limit: int = 100, before: int | None = Non
         except ValueError:
             metadata = {}
         if isinstance(metadata, dict):
-            for key in ("learning_widgets", "source_excerpts", "practice"):
+            for key in ("learning_widgets", "source_excerpts", "practice", "trace_id"):
                 if metadata.get(key):
                     record[key] = metadata[key]
         if isinstance(metadata, dict) and "workflow_activity" in metadata:

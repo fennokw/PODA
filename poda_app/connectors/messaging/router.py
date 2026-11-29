@@ -79,7 +79,7 @@ def notification_config(body: Notifications):
 def status():
     saved = service.config()
     remote_config = remote.config()
-    return {'access': saved, 'notifications': notifications.config(), 'groupme_connected': keychain.keychain_exists(service._GROUPME_SERVICE, 'token'),
+    return {'access': saved, 'channels': service.channel_catalog(), 'notifications': notifications.config(), 'groupme_connected': keychain.keychain_exists(service._GROUPME_SERVICE, 'token'),
             'remote': {'enabled': bool(remote_config.get('enabled')), 'provider': remote_config.get('provider', 'apple'), 'chat_id': remote_config.get('chat_id'),
                        'calendar_create': bool(remote_config.get('calendar_create'))},
             'supported': {'apple': 'Mac Messages (local database and Messages.app)', 'groupme': 'GroupMe group API',

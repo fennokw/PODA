@@ -1,8 +1,7 @@
 """Encrypted SQLite-backed local scheduled prompts.
 
-Run only while the PODA process is alive. Exactly-once slot claims survive
-restart; a 10-minute grace window permits delayed wakeups without replaying
-all missed days. No network scheduler or cloud push service.
+Run only while PODA is alive. Durable slot claims and bounded recovery
+survive restart without replaying uncertain writes. No cloud scheduler.
 """
 from __future__ import annotations
 
@@ -20,13 +19,16 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..runtime.db import connect, now_iso, one, rows, add_column
 
-MAX_GRACE_SECONDS = 600
+# On wake, recover the latest missed slot without replaying old digests.
+MAX_GRACE_SECONDS = 24 * 3600
 _RUNNING: set[str] = set()
 _ACTIVE_SCHEDULES: set[str] = set()
+_WORKERS: set[asyncio.Task] = set()
+_PENDING_SCHEDULES: set[str] = set()
 
 
 def is_running(schedule_id: str) -> bool:
-    return schedule_id in _ACTIVE_SCHEDULES
+    return schedule_id in _ACTIVE_SCHEDULES or schedule_id in _PENDING_SCHEDULES
 _TIME = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 
 
@@ -43,6 +45,10 @@ def ensure_tables(conn):
         UNIQUE(prompt_id, slot_key))""")
     add_column(conn, "daily_prompt_runs", "message_delivery_status", "TEXT NOT NULL DEFAULT 'not_requested'")
     add_column(conn, "daily_prompt_runs", "message_delivery_detail", "TEXT")
+    add_column(conn, "daily_prompt_runs", "phase", "TEXT NOT NULL DEFAULT ''")
+    add_column(conn, "daily_prompt_runs", "schedule_revision", "TEXT")
+    add_column(conn, "daily_prompt_runs", "recovery_count", "INTEGER NOT NULL DEFAULT 0")
+    add_column(conn, "daily_prompt_runs", "generation_complete", "INTEGER NOT NULL DEFAULT 0")
     add_column(conn, "daily_prompts", "calendar_write_target", "TEXT")
     add_column(conn, "daily_prompts", "permissions_json", "TEXT NOT NULL DEFAULT '[]'")
     add_column(conn, "daily_prompts", "mail_account_id", "TEXT")
@@ -171,13 +177,20 @@ def claim_due(now:datetime|None=None) -> list[dict[str,Any]]:
     try:
         ensure_tables(db)
         for task in rows(db,"SELECT * FROM daily_prompts WHERE enabled=1"):
-            for slot,utc in _slots(task,now):
-                id=str(uuid.uuid4())
-                rc=db.execute("""INSERT OR IGNORE INTO daily_prompt_runs
-                      (id,prompt_id,slot_key,scheduled_for,status)
-                      VALUES (?,?,?,?,'queued')""",(id,task["id"],slot,utc.isoformat()))
-                if rc.rowcount:
-                    new.append({"run_id":id,"task":task,"slot":slot})
+            if is_running(task["id"]):
+                continue
+            # Recover at most the most recent due slot. Never flood the user
+            # with yesterday's missed notifications after a laptop wake.
+            slots = sorted(_slots(task, now), key=lambda item: item[1], reverse=True)
+            if not slots:
+                continue
+            slot, utc = slots[0]
+            id=str(uuid.uuid4())
+            rc=db.execute("""INSERT OR IGNORE INTO daily_prompt_runs
+                  (id,prompt_id,slot_key,scheduled_for,status,schedule_revision)
+                  VALUES (?,?,?,?,'queued',?)""",(id,task["id"],slot,utc.isoformat(),task["updated_at"]))
+            if rc.rowcount:
+                new.append({"run_id":id,"task":task,"slot":slot})
         db.commit()
         return new
     finally:db.close()
@@ -188,10 +201,10 @@ def mark(run_id:str,status:str,response:str="",error:str|None=None,notified:bool
     try:
         ensure_tables(db)
         if status=="running":
-            db.execute("UPDATE daily_prompt_runs SET status='running',started_at=? WHERE id=?",
+            db.execute("UPDATE daily_prompt_runs SET status='running',started_at=COALESCE(started_at,?),finished_at=NULL,error=NULL WHERE id=?",
                        (now_iso(),run_id))
         else:
-            db.execute("""UPDATE daily_prompt_runs SET status=?, response=?, error=?,
+            db.execute("""UPDATE daily_prompt_runs SET status=?, response=CASE WHEN generation_complete=1 THEN response ELSE ? END, error=?,
                     notified=?,finished_at=? WHERE id=?""",
                        (status,response[:100000],(error or "")[:2000] or None,int(notified),now_iso(),run_id))
         db.commit()
@@ -235,6 +248,20 @@ finally { $icon.Dispose() }
         return result.returncode==0
     except (OSError,subprocess.TimeoutExpired):
         return False
+
+
+def _run_phase(run_id: str, phase: str) -> None:
+    # Persist only stable operational stage names, never message content.
+    name = re.sub(r'[^a-z_]', '', str(phase or '').lower())[:60]
+    if not name:
+        return
+    db = connect()
+    try:
+        ensure_tables(db)
+        db.execute("UPDATE daily_prompt_runs SET phase=? WHERE id=?", (name, run_id))
+        db.commit()
+    finally:
+        db.close()
 
 
 def _message_delivery_status(run_id: str, status: str, detail: str = '') -> None:
@@ -289,21 +316,129 @@ def _deliver_update(run_id: str, task: dict[str, Any], output: str) -> None:
         _message_delivery_status(run_id, 'failed', 'Message delivery failed or could not be verified. Check the selected conversation before retrying.')
 
 
+def run_state(run_id):
+    from contextlib import closing
+    with closing(connect()) as db, db:
+        ensure_tables(db)
+        return one(db,"SELECT * FROM daily_prompt_runs WHERE id=?",(run_id,)) or {}
+
+
+def save_generation(run_id, output):
+    from contextlib import closing
+    with closing(connect()) as db, db:
+        ensure_tables(db)
+        db.execute("UPDATE daily_prompt_runs SET response=?,generation_complete=1,phase='delivery' WHERE id=?",
+                   (output[:100000],run_id))
+
+
+def recoverable_runs(now=None):
+    """Recover at most the newest interrupted run per schedule once on startup."""
+    now = now or datetime.now(timezone.utc)
+    db = connect()
+    try:
+        ensure_tables(db)
+        result = []
+        chosen = set()
+        candidates = rows(db, """SELECT * FROM daily_prompt_runs
+                              WHERE status IN ('queued','running','interrupted')
+                              ORDER BY scheduled_for DESC""")
+        for run in candidates:
+            task = one(db,"SELECT * FROM daily_prompts WHERE id=? AND enabled=1",(run["prompt_id"],))
+            try:
+                recent = 0 <= (now-datetime.fromisoformat(run["scheduled_for"])).total_seconds() <= MAX_GRACE_SECONDS
+            except (ValueError,TypeError):
+                recent = False
+            eligible = (run["recovery_count"] == 0 and task and
+                        run["schedule_revision"] == task["updated_at"] and recent and
+                        run["prompt_id"] not in chosen)
+            if not eligible:
+                if run["status"] in {"queued", "running"}:
+                    db.execute("UPDATE daily_prompt_runs SET status='interrupted',error='Recovery unavailable; review the run history.' WHERE id=?",(run["id"],))
+                continue
+            db.execute("UPDATE daily_prompt_runs SET status='queued',recovery_count=1 WHERE id=?",(run["id"],))
+            chosen.add(run["prompt_id"])
+            result.append({"run_id":run["id"],"task":task})
+        db.commit()
+        return result
+    finally:
+        db.close()
+
+
+def claim_resume(run_id):
+    """Manual resume of an existing run, never a new slot or new revision."""
+    db = connect()
+    try:
+        ensure_tables(db)
+        run = one(db,"SELECT * FROM daily_prompt_runs WHERE id=?",(run_id,))
+        if not run:
+            raise KeyError("Run not found")
+        task = one(db,"SELECT * FROM daily_prompts WHERE id=? AND enabled=1",(run["prompt_id"],))
+        if not task or task["updated_at"] != run["schedule_revision"]:
+            raise ValueError("The automation was changed or disabled; review this run before starting a new one.")
+        if is_running(task["id"]) or run["status"] not in {"failed","interrupted"}:
+            raise ValueError("Only failed or interrupted runs can be resumed.")
+        if run["message_delivery_status"] in {"sending","uncertain"} and not run["generation_complete"]:
+            raise ValueError("An earlier send may have occurred; this run requires review.")
+        if not db.execute("""UPDATE daily_prompt_runs SET status='queued', recovery_count=recovery_count+1
+                    WHERE id=? AND status IN ('failed','interrupted')""",(run_id,)).rowcount:
+            raise ValueError("Run is no longer available for recovery.")
+        db.commit()
+        return task
+    finally:
+        db.close()
+
+
+def launch(run_id, task):
+    if is_running(task["id"]):
+        mark(run_id,"skipped",error="Previous run of this automation is still processing.")
+        return None
+    _PENDING_SCHEDULES.add(task["id"])
+    worker = asyncio.create_task(execute(run_id,task),name="poda-daily-"+run_id[:8])
+    _WORKERS.add(worker)
+    def finished(done):
+        _WORKERS.discard(done)
+        _PENDING_SCHEDULES.discard(task["id"])
+    worker.add_done_callback(finished)
+    return worker
+
+
 async def execute(run_id:str,task:dict[str,Any]):
     from ..chat.router import run_chat, ChatRequest
     class BackgroundRequest:
         async def is_disconnected(self): return False
+    _PENDING_SCHEDULES.discard(task["id"])
     if task["id"] in _ACTIVE_SCHEDULES:
         mark(run_id, "skipped", error="Previous run of this automation is still processing")
         return
     _ACTIVE_SCHEDULES.add(task["id"])
     _RUNNING.add(run_id)
-    mark(run_id,"running")
     captured=[]
     error=None
     got_done=False
     session_id="daily-"+run_id
+    from . import checkpoints
+    token = None
     try:
+        state = await asyncio.to_thread(run_state, run_id)
+        if state.get("schedule_revision"):
+            current = next((t for t in await asyncio.to_thread(tasks) if t["id"] == task["id"]),None)
+            if not current or not current["enabled"] or current["updated_at"] != state["schedule_revision"]:
+                mark(run_id,"interrupted",error="Automation revision or permissions changed before execution.")
+                return
+        mark(run_id,"running")
+        recovering = bool(state.get("recovery_count"))
+        token = checkpoints.ACTIVE.set((run_id, recovering))
+        if state.get("generation_complete"):
+            # A completed response is durable. Never re-send an uncertain
+            # delivery, even if the server crashed immediately after submission.
+            output = state.get("response") or ""
+            if state.get("message_delivery_status") == "not_requested":
+                await asyncio.to_thread(_deliver_update, run_id, task, output)
+            elif state.get("message_delivery_status") == "sending":
+                await asyncio.to_thread(_message_delivery_status,run_id,"uncertain","Previous delivery may have occurred; it was not retried.")
+            mark(run_id,"completed",output)
+            await asyncio.to_thread(checkpoints.prune,run_id)
+            return
         # The same chat tools and model are used, but messages never enter
         # chat history, working context, summaries or the second-brain graph.
         # Only the explicitly authorized calendar target may be mutated.
@@ -324,9 +459,14 @@ async def execute(run_id:str,task:dict[str,Any]):
                     if line.startswith("data:"):
                         try: payload=json.loads(line[5:].strip())
                         except (ValueError,TypeError): pass
+                if kind=="status":
+                    await asyncio.to_thread(_run_phase, run_id, payload.get("message", ""))
                 if kind=="token": captured.append(str(payload.get("token") or ""))
                 if kind=="error": error=str(payload.get("message") or "Generation failed")
-                if kind=="done": got_done=True
+                if kind=="done":
+                    got_done=True
+                    if payload.get("done_reason") == "length":
+                        error="Model output limit reached; the partial response was not delivered."
                 if kind=="proposal":
                     captured.append("\n\n[An action needs approval in the interactive chat and was NOT performed.]")
         await asyncio.wait_for(collect(),timeout=900)
@@ -335,27 +475,45 @@ async def execute(run_id:str,task:dict[str,Any]):
         elif not got_done: mark(run_id,"failed",output,"The response ended before completion; no message was sent")
         elif not output: mark(run_id,"failed","","No response was generated")
         else:
+            await asyncio.to_thread(save_generation,run_id,output)
             await asyncio.to_thread(_deliver_update, run_id, task, output)
             success=await asyncio.to_thread(_notify,task["title"],output[:190])
             mark(run_id,"completed",output,notified=success)
+            await asyncio.to_thread(checkpoints.prune,run_id)
     except asyncio.CancelledError:
         mark(run_id,"interrupted","".join(captured),"The local PODA server stopped")
         raise
     except Exception as exc:
         mark(run_id,"failed","".join(captured),f"{type(exc).__name__}: {exc}")
     finally:
+        if token is not None:
+            checkpoints.ACTIVE.reset(token)
         _RUNNING.discard(run_id)
         _ACTIVE_SCHEDULES.discard(task["id"])
 
 
 async def scheduler():
     """PODA's process-owned loop; schedules do not run while PODA is shut down."""
-    while True:
+    try:
         try:
-            due=await asyncio.to_thread(claim_due)
-            for item in due:
-                asyncio.create_task(execute(item["run_id"],item["task"]),name="poda-daily-"+item["run_id"][:8])
-        except asyncio.CancelledError: raise
+            recovered=await asyncio.to_thread(recoverable_runs)
+            for item in recovered:
+                launch(item["run_id"],item["task"])
         except Exception as exc:
-            print(f"[PODA daily scheduler] {type(exc).__name__}: {exc}")
-        await asyncio.sleep(20)
+            print(f"[PODA daily recovery] {type(exc).__name__}: {exc}")
+        while True:
+            try:
+                due=await asyncio.to_thread(claim_due)
+                for item in due:
+                    launch(item["run_id"],item["task"])
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                print(f"[PODA daily scheduler] {type(exc).__name__}: {exc}")
+            await asyncio.sleep(20)
+    finally:
+        workers=tuple(_WORKERS)
+        for worker in workers:
+            worker.cancel()
+        if workers:
+            await asyncio.gather(*workers,return_exceptions=True)

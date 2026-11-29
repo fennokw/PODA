@@ -22,6 +22,8 @@
         feedback.hidden = false;
         feedback.textContent = choices[widget.correct].label + '. ' + choices[widget.correct].feedback;
       }}, 'Reveal answer') : null;
+    const hint = widget.hint ? el('div',{class:'learning-hint',hidden:true},richText(widget.hint)) : null;
+    const hintButton = hint ? el('button',{class:'btn btn-ghost btn-sm',type:'button',onclick:()=>{hint.hidden=!hint.hidden;}},'Hint') : null;
     const selected = answered?.practice?.choice;
     const buttons = choices.map((choice, i) => el('button', {
       class:'btn btn-sm', type:'button', 'aria-pressed':String(i === selected), onclick:() => submit(choice.label, i)
@@ -37,7 +39,7 @@
     return el('section', {class:'learning-card', 'aria-label':'Practice question'},
       richText(widget.question, 'strong'),
       buttons.length ? el('div', {class:'learning-choices'}, ...buttons) : form,
-      feedback, reveal);
+      hintButton, hint, feedback, reveal);
   }
 
   function sources(excerpts, parent) {
@@ -46,7 +48,7 @@
     for (const excerpt of excerpts) {
       const trace = [excerpt.file, excerpt.page ? 'page ' + excerpt.page : '', excerpt.ocr ? 'OCR' : ''].filter(Boolean).join(' · ');
       const card = el('figure', {class:'chat-source-card'}, el('figcaption', {}, trace));
-      if (excerpt.text) card.append(el('blockquote', {}, excerpt.text));
+      if (excerpt.text) card.append(el('blockquote', {}, excerpt.text.replace(/\n[\t ]*\n(?:[\t ]*\n)+/g,'\n\n').trim().slice(0,900)));
       if (excerpt.image && /^[A-Za-z0-9+/]+=*$/.test(excerpt.image)) {
         card.append(el('img', {src:'data:image/png;base64,' + excerpt.image, alt:'Excerpt from ' + excerpt.file}));
       }
@@ -119,6 +121,53 @@
       el('label', {}, 'Pole magnitude ', slider), label);
   }
 
+  function buckling(widget) {
+    const ns='http://www.w3.org/2000/svg';
+    const svg=document.createElementNS(ns,'svg');
+    svg.setAttribute('viewBox','0 0 430 260');
+    svg.setAttribute('role','img');
+    svg.setAttribute('aria-label','Interactive rectangular cross-section, horizontal and vertical neutral axes');
+    const shape=document.createElementNS(ns,'rect');
+    const xAxis=document.createElementNS(ns,'line');
+    const yAxis=document.createElementNS(ns,'line');
+    for(const line of [xAxis,yAxis]){
+      line.setAttribute('stroke','#c8d1e0');line.setAttribute('stroke-width','2');
+      line.setAttribute('stroke-dasharray','6 5');
+    }
+    shape.setAttribute('fill','#3579bb');shape.setAttribute('fill-opacity','.35');
+    shape.setAttribute('stroke','#7bd0fc');shape.setAttribute('stroke-width','2');
+    svg.append(shape,xAxis,yAxis);
+    const slider=el('input',{type:'range',min:'0.3',max:'3',step:'0.05',
+      value:String(widget.initial_ratio),'aria-label':'Width to height ratio'});
+    const value=el('output',{class:'small',role:'status'});
+    const reveal=el('button',{class:'btn btn-sm',type:'button'},'Show weaker bending axis');
+    const answer=el('p',{class:'small',hidden:true});
+    function update(){
+      const ratio=Number(slider.value);
+      const width=120*Math.min(ratio,2.5),height=120;
+      const left=215-width/2,top=112-height/2;
+      shape.setAttribute('x',left);shape.setAttribute('y',top);
+      shape.setAttribute('width',width);shape.setAttribute('height',height);
+      xAxis.setAttribute('x1',left-20);xAxis.setAttribute('x2',left+width+20);
+      xAxis.setAttribute('y1','112');xAxis.setAttribute('y2','112');
+      yAxis.setAttribute('x1','215');yAxis.setAttribute('x2','215');
+      yAxis.setAttribute('y1',top-18);yAxis.setAttribute('y2',top+height+18);
+      const Ix=ratio/12,Iy=ratio**3/12;
+      value.textContent='Width / height = '+ratio.toFixed(2)+' · I(horizontal) = '+Ix.toFixed(3)+
+        ' · I(vertical) = '+Iy.toFixed(3)+' (normalized)';
+      answer.textContent=Math.abs(Ix-Iy)<1e-5 ? 'Equal second moments of area at this ratio.' :
+        'Smaller moment: '+(Ix<Iy?'horizontal':'vertical')+' axis. Buckling favors the direction perpendicular to that axis.';
+      answer.hidden=true;
+    }
+    slider.oninput=update;
+    reveal.onclick=()=>{answer.hidden=!answer.hidden;};
+    update();
+    return el('section',{class:'learning-card', 'aria-label':'Explore buckling geometry'},
+      el('strong',{},widget.title),svg,
+      el('p',{class:'small muted'},'Illustrative rectangle, not a reproduction of the uploaded figure. Change its aspect ratio to compare bending stiffness.'),
+      el('label',{},'Width / height ',slider),value,reveal,answer);
+  }
+
   async function checklist(session, parent, suggestion = []) {
     if (!session) return;
     const url = '/chat/session/' + encodeURIComponent(session) + '/checklist';
@@ -160,6 +209,7 @@
       const answered = responses.find(m => m.practice.widget === index);
       if (widget.kind === 'quiz' || widget.kind === 'question') parent.append(questionCard(widget, next, messageId, index, answered));
       if (widget.kind === 'graph') parent.append(graph(widget));
+      if (widget.kind === 'buckling') parent.append(buckling(widget));
       if (widget.kind === 'plot') {
         const chart = sampledPlot(widget);
         if (chart) parent.append(chart);

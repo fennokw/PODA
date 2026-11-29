@@ -458,6 +458,23 @@
       catch (error) { toast('Could not export diagrams: ' + error.message, 'danger'); }
       finally { delete link.dataset.exporting; }
     });
+    function addTraceFeedback(row, traceId) {
+      if(!traceId||row.querySelector('[data-trace-feedback]'))return;
+      const label=el('span',{class:'small muted',role:'status'},'Rate response:');
+      const buttons=[];
+      const rate=async helpful=>{
+        buttons.forEach(b=>b.disabled=true);
+        try{
+          await api('/system/adaptive-routing/'+encodeURIComponent(traceId)+'/feedback',{method:'PUT',body:{helpful}});
+          label.textContent=helpful?'Marked helpful':'Marked not helpful';
+          buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(i===Number(!helpful))));
+        }catch(e){label.textContent='Feedback unavailable';}
+        finally{buttons.forEach(b=>b.disabled=false);}
+      };
+      buttons.push(el('button',{type:'button',class:'btn btn-ghost btn-sm','aria-label':'Helpful response',onclick:()=>rate(true)},'Helpful'),
+        el('button',{type:'button',class:'btn btn-ghost btn-sm','aria-label':'Unhelpful response',onclick:()=>rate(false)},'Not helpful'));
+      row.append(el('span',{'data-trace-feedback':'1',class:'row'},label,...buttons));
+    }
     function addDownload(row, download, sessionId) {
       if (!download?.message_id || !sessionId || row.querySelector('[data-chat-download]')) return;
       if (download.error) row.append(el('span', { class: 'small', role: 'status' }, download.error));
@@ -526,13 +543,14 @@
     let savedWorkflows = [];
     const readHistory = m => ({role:m.role, content:m.content, at:m.created_at, activity:m.workflow_activity,
       download:m.download, attachments:m.attachments, widgets:m.learning_widgets, sources:m.source_excerpts,
-      practice:m.practice, id:m.id});
+      practice:m.practice, id:m.id,traceId:m.trace_id});
     function restoreMessage(m) {
       const {wrap, metaRow} = addMessage(m.role, m.content, m.at, m.attachments);
       restoreActivity(wrap, m.activity);
       renderLearning(wrap, metaRow, m);
       if (!m.content && (m.widgets?.length || m.sources?.length)) $('.bubble', wrap)?.setAttribute('hidden', '');
       addDownload(metaRow, m.download, askState.sessionId);
+      if(m.role==='assistant')addTraceFeedback(metaRow,m.traceId);
       return wrap;
     }
     let earlier;
@@ -810,8 +828,9 @@
                     addDownload(metaRow, data.download, askState.sessionId);
                   } catch (error) { imageStatus.textContent = `Could not create PNG: ${error.message}`; addDownload(metaRow, data.download, askState.sessionId); }
                 } else addDownload(metaRow, data.download, askState.sessionId);
+                addTraceFeedback(metaRow,data.trace_id);
                 askState.transcript.push({ role: 'assistant', content: full, at: new Date().toISOString(), download: data.download, widgets:data.learning_widgets, sources:data.source_excerpts,
-                  id:data.download?.message_id });
+                  id:data.download?.message_id,traceId:data.trace_id });
                 break;
               }
               case 'error': responseError = data; setStatus('Error', false); finished = true; break;
@@ -1860,14 +1879,18 @@
     setTitle('Messages'); setInspectorTitle('Conversation permissions'); $('#viewCrumb').textContent = 'Access · commands · notifications';
     inspector.replaceChildren(el('p',{class:'small muted'},'PODA sends through your own account. Other participants see your messages, command prefixes, and PODA replies. Contact names require macOS Contacts permission.'));
     const box=el('div',{class:'stack'}); view.append(el('div',{class:'screen stack'},box));
+    let activeSettingsGroup='Apple Messages';
     const label=(name,node)=>el('label',{class:'field'},el('span',{class:'label'},name),node);
     async function refresh(){
       const [state,monitorData]=await Promise.all([api('/messaging/status'),api('/messaging/monitors/config')]);
       box.replaceChildren();
       for(const provider of ['apple','groupme']){
         const saved=state.access[provider]||{chats:[],read:false,write:false};
-        const selected=new Map((saved.chats||[]).map(id=>[id,id]));
-        if(selected.size){try{const known=await api(`/messaging/${provider}/conversations?limit=10000`);for(const c of known.conversations)if(selected.has(c.id))selected.set(c.id,c.name);}catch{/* Keep IDs visible if Contacts or provider is unavailable. */}}
+        const channel=state.channels?.find(c=>c.id===provider);
+        // Persisted recipient names are enough to paint the selected list.
+        // A full 10k-message database scan here made Messages and the
+        // Daily Automation recipient settings appear to hang.
+        const selected=new Map((saved.chats||[]).map(id=>[id,(saved.labels||{})[id]||id]));
         const chosen=el('div',{class:'stack-sm'}),found=el('div',{class:'stack-sm'});
         const search=el('input',{class:'input',placeholder:'Search contact name, phone number, or conversation', 'aria-label':`${provider} conversation search`});
         const read=el('input',{type:'checkbox',checked:!!saved.read}),write=el('input',{type:'checkbox',checked:!!saved.write});
@@ -1880,6 +1903,7 @@
         }catch(e){found.replaceChildren(errorNode(e));}};
         let timer;search.oninput=()=>{clearTimeout(timer);if(search.value.trim())timer=setTimeout(searchNow,300);else found.replaceChildren();};
         const body=el('div',{class:'stack-sm'},el('p',{class:'small muted'},provider==='apple'?'Messages and Contacts permissions may be requested by macOS. PODA sends from your signed-in account.':'GroupMe sees messages on its servers. A developer access token is required.'));
+        if(channel)body.append(el('p',{class:'small muted'},'Channel: '+channel.status.replace(/_/g,' ')+' · '+channel.selected_count+' saved conversations · '+channel.max_message+' character send limit'));
         if(provider==='groupme'){
           const token=el('input',{class:'input',type:'password',placeholder:'GroupMe access token',autocomplete:'off'});
           body.append(el('div',{class:'row'},token,el('button',{class:'btn',onclick:async()=>{try{await api('/messaging/groupme/connect',{method:'POST',body:{token:token.value}});token.value='';refresh();}catch(e){toast(errorDetail(e).message,'danger');}}},state.groupme_connected?'Replace token':'Connect'),state.groupme_connected?el('button',{class:'btn btn-danger',onclick:async()=>{await api('/messaging/groupme/connect',{method:'DELETE'});refresh();}},'Disconnect'):null));
@@ -1922,6 +1946,18 @@
       if(window.podaDesktop?.shutdown)background.append(el('button',{class:'btn btn-danger',onclick:async()=>{if(await confirmDialog({title:'Shut down PODA?',body:'Remote commands and scheduled work stop until PODA is reopened.',confirmLabel:'Shut down',danger:true}))await window.podaDesktop.shutdown();}},'Shut down PODA'));
       box.append(section('Background operation',null,background));
       box.append(section('Other messaging apps',null,el('p',{class:'small muted'},state.supported.whatsapp+' '+state.supported.instagram)));
+      const groups=['Apple Messages','GroupMe','Talk to PODA in a conversation','Text notifications','Background operation','Other messaging apps'];
+      const pages=Array.from(box.children);
+      const tabs=el('div',{class:'messages-settings-tabs',role:'tablist','aria-label':'Messages settings'});
+      const selectSettings=(name)=>{
+        activeSettingsGroup=name;
+        pages.forEach((page,index)=>{page.hidden=groups[index]!==name;});
+        for(const tab of tabs.children)tab.setAttribute('aria-selected',String(tab.dataset.category===name));
+      };
+      groups.forEach(name=>tabs.append(el('button',{class:'daily-editor-tab',type:'button',
+        role:'tab','data-category':name,onclick:()=>selectSettings(name)},name)));
+      box.prepend(tabs);
+      selectSettings(activeSettingsGroup);
     }
     try{await refresh();}catch(e){box.replaceChildren(errorNode(e));}
   });
@@ -2002,10 +2038,31 @@
   // =====================================================================
   route('system', async ({ view, inspector, setTitle, setInspectorTitle }) => {
     setTitle('System'); setInspectorTitle('System details'); $('#viewCrumb').textContent = 'Models and this computer';
-    const hwBox = el('div'); const modelsBox = el('div'); const benchBox = el('div'); const ledgerBox = el('div'); const managerBox = el('div');
-    view.appendChild(el('div', { class: 'screen stack' }, section('Model installer and profile selection', 'local llama.cpp', managerBox), section('This computer', null, hwBox), section('Model profiles', 'selected only from installed models', modelsBox), section('Benchmarks', 'measured on this hardware', benchBox), section('Capability ledger', 'live and persisted', ledgerBox)));
+    const hwBox = el('div'); const modelsBox = el('div'); const benchBox = el('div'); const ledgerBox = el('div'); const managerBox = el('div'); const adaptiveBox = el('div');
+    view.appendChild(el('div', { class: 'screen stack' }, section('Adaptive model routing', 'local performance feedback', adaptiveBox), section('Model installer and profile selection', 'local llama.cpp', managerBox), section('This computer', null, hwBox), section('Model profiles', 'selected only from installed models', modelsBox), section('Benchmarks', 'measured on this hardware', benchBox), section('Capability ledger', 'live and persisted', ledgerBox)));
     const read = (path) => api(path, { signal: AbortSignal.timeout(20000) });
     const modelReport = read('/system/models');
+    async function drawAdaptive() {
+      await load(adaptiveBox, async () => {
+        const state = await api('/system/adaptive-routing');
+        const toggle = el('input',{type:'checkbox',checked:state.enabled});
+        toggle.onchange=async()=>{try{await api('/system/adaptive-routing',{method:'PUT',body:{enabled:toggle.checked}});}catch(e){toggle.checked=!toggle.checked;toast(errorDetail(e).message,'danger');}};
+        const list = el('div',{class:'stack-sm'});
+        for(const t of state.traces||[]){
+          const rate=async helpful=>{try{await api('/system/adaptive-routing/'+encodeURIComponent(t.id)+'/feedback',{method:'PUT',body:{helpful}});drawAdaptive();}catch(e){toast(errorDetail(e).message,'danger');}};
+          list.append(el('div',{class:'row',style:{flexWrap:'wrap'}},
+            el('span',{class:'small'},fmtTime(t.created_at)+' · '+(t.scheduled?'automation':'chat')+' · '+t.category+' · '+t.profile+' · '+t.model+' · '+(t.elapsed_ms/1000).toFixed(1)+'s · first token '+(t.first_token_ms==null?'n/a':(t.first_token_ms/1000).toFixed(1)+'s')+' · '+t.tool_count+' tools / '+t.tool_failures+' unsuccessful · '+(t.completed?'completed':'incomplete')),
+            el('button',{type:'button',class:'btn btn-sm',onclick:()=>rate(true),'aria-pressed':String(t.rating===1)},'Helpful'),
+            el('button',{type:'button',class:'btn btn-sm',onclick:()=>rate(false),'aria-pressed':String(t.rating===0)},'Not helpful')));
+        }
+        return el('div',{class:'stack-sm'},el('label',{class:'check'},toggle,'Use feedback-based routing for ordinary Auto/Balanced chat'),
+          el('p',{class:'small muted'},'At least five rated runs per candidate model, high observed helpfulness and a meaningful speed advantage are required. Coding, vision, connected data and explicit modes are not downgraded. Traces contain no conversation text.'),
+          el('div',{class:'row'},el('button',{class:'btn btn-sm',onclick:drawAdaptive},'Refresh'),
+            el('button',{class:'btn btn-sm',onclick:async()=>{if(await confirmDialog({title:'Clear routing history?',body:'Remove local performance observations and feedback.'})){await api('/system/adaptive-routing',{method:'DELETE'});drawAdaptive();}}},'Clear traces')),
+          list);
+      });
+    }
+    drawAdaptive();
     load(hwBox, async () => {
       const h = await read('/system/hardware');
       return el('div', { class: 'stack-sm' }, el('div', { class: 'stats' }, ...[[h.chip || 'unknown', 'chip'], [`${h.unified_memory_gb ?? h.ram_total_gb} GB`, h.unified_memory_gb == null ? 'physical RAM' : 'unified memory'], [h.gpu_memory_dedicated_gb==null ? 'shared / unavailable' : h.gpu_memory_dedicated_gb+' GB','dedicated VRAM'], [`${h.disk_free_gb} GB`, 'disk free'], [h.gpu || h.metal || 'unavailable', 'graphics'], [h.inference?.version || (h.inference?.reachable ? 'reachable' : 'unreachable'), 'llama.cpp']].map(([v, k]) => el('div', { class: 'stat' }, el('span', { class: 'v' }, v), el('span', { class: 'k' }, k)))),

@@ -180,3 +180,36 @@ def _bounded(lines, limit: int) -> str:
         result.append(line)
         limit -= len(line) + 1
     return "\n".join(result)
+
+
+
+def pdf_page_previews(data: bytes, *, max_pages: int = 4) -> dict[int, str]:
+    """Small, faithful page images for in-chat cited figures, not model context.
+
+    Native PDF text often omits vectors/diagrams entirely. Rasterize only a
+    bounded number of pages and attach pictures as local reply metadata.
+    Failing to render a page never blocks the primary document text.
+    """
+    import base64
+    from PIL import Image
+    import pypdfium2 as pdfium
+
+    images: dict[int, str] = {}
+    try:
+        with closing(pdfium.PdfDocument(data)) as doc:
+            for index in range(min(len(doc), max_pages)):
+                try:
+                    with closing(doc[index]) as page:
+                        width, height = page.get_size()
+                        scale = min(1.35, 1100 / max(width, height))
+                        with closing(page.render(scale=scale)) as bitmap:
+                            img = bitmap.to_pil().convert('RGB')
+                    output = BytesIO()
+                    img.save(output, format='PNG')
+                    if output.tell() <= 950_000:
+                        images[index + 1] = base64.b64encode(output.getvalue()).decode('ascii')
+                except (OSError, ValueError, RuntimeError):
+                    continue
+    except (OSError, ValueError, RuntimeError):
+        return {}
+    return images

@@ -17,6 +17,7 @@ class Quiz(BaseModel):
     question: str = Field(min_length=1, max_length=500)
     choices: list[Choice] = Field(min_length=2, max_length=5)
     correct: int = Field(ge=0)
+    hint: str = Field(default="", max_length=300)
 
     @model_validator(mode="after")
     def valid_answer(self):
@@ -28,6 +29,7 @@ class Quiz(BaseModel):
 
 class Question(BaseModel):
     question: str = Field(min_length=1, max_length=650)
+    hint: str = Field(default="", max_length=300)
 
 
 class Plot(BaseModel):
@@ -51,12 +53,18 @@ class Graph(BaseModel):
     rate: float = Field(ge=0.15, le=4)
 
 
+class Buckling(BaseModel):
+    """Dimensionless, illustrative cross-section diagram for Euler buckling."""
+    title: str = Field(min_length=1, max_length=160)
+    initial_ratio: float = Field(default=1.5, ge=0.3, le=3.0)
+
+
 class Checklist(BaseModel):
     items: list[str] = Field(min_length=1, max_length=50)
 
 
-BLOCK = re.compile(r"^```poda-(quiz|question|graph|plot|checklist)[ \t]*\n(.*?)^\s*```[ \t]*$", re.M | re.S)
-MODELS = {"quiz": Quiz, "question": Question, "graph": Graph, "plot": Plot, "checklist": Checklist}
+BLOCK = re.compile(r"^```poda-(quiz|question|graph|plot|buckling|checklist)[ \t]*\n(.*?)^\s*```[ \t]*$", re.M | re.S)
+MODELS = {"quiz": Quiz, "question": Question, "graph": Graph, "plot": Plot, "buckling": Buckling, "checklist": Checklist}
 QUESTION_LABEL = re.compile(r"\b(?:question|your turn|quick check|try this)[*: ]*:", re.I)
 OPTION = re.compile(r"(?<![^\s*])(?:\*{1,2})?([A-E])[.)](?:\*{1,2})?\s+")
 INTRO = re.compile(
@@ -65,19 +73,32 @@ INTRO = re.compile(
 
 
 INSTRUCTIONS = r"""
+You are a Socratic tutor. The learner must solve the work, not read an answer key.
+Do ONE small conceptual or calculation step, then STOP for their response. Do not
+solve later parts or reveal formulas/results the current question asks them to derive.
+Keep each response under 120 words of explanation plus one activity. If the learner
+says 'I don't know', provide one smaller hint or prerequisite question, not the answer.
+If correct, give two sentences of feedback and move to the next step. If incorrect,
+explain the misconception and retry with a hint. Avoid repeated headers, opening
+preambles, generic praise, complete solutions, and long summaries.
+Always use actual attached figures; if the drawing is unavailable, say so instead
+of guessing dimensions or orientation.
 Ask at most one question that expects a learner response. Put the whole question and choices in ONE card, not in the surrounding prose.
 For open-ended questions, use this exact fenced block:
 ```poda-question
-{"question":"What happens to the stress at the free end?"}
+{"question":"What happens to the stress at the free end?","hint":"Consider the load supported by the free end."}
 ```
 For multiple choice, use this exact fenced block:
 ```poda-quiz
-{"question":"Which condition applies at the free end?","choices":[{"label":"Zero stress","feedback":"There is no applied traction."},{"label":"Zero strain by assumption","feedback":"Start from the traction boundary condition."}],"correct":0}
+{"question":"Which condition applies at the free end?","choices":[{"label":"Zero stress","feedback":"There is no applied traction."},{"label":"Zero strain by assumption","feedback":"Start from the traction boundary condition."}],"correct":0,"hint":"At a free end, what is the applied traction?"}
 ```
 Use distinct choices, a zero-based correct index, no spoilers in the surrounding text, and no instructions to type an answer. The card handles answering.
 Use dollar delimiters for math, with properly JSON-escaped backslashes inside a card.
 Include a visual when it clarifies the current step. Use Mermaid for a simple relationship or a fenced poda-plot
 with JSON {"title":"Stress along the bar","x_label":"Position","y_label":"Stress","points":[[0,1],[0.5,0.5],[1,0]]} for a quantitative plot, when you can justify the samples. The user can inspect points.
+For rectangular-column bending and weak-axis geometry, prefer the interactive fenced
+poda-buckling block {"title":"Explore rectangular section stiffness","initial_ratio":1.5}.
+It shows dimensionless hypothetical geometry ONLY; do not claim it copies the uploaded figure.
 For the normalized first-order step response only, use an interactive fenced poda-graph
 {"title":"First-order step response","rate":1.0} for 1-exp(-rate*t).
 """

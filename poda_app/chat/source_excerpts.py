@@ -69,4 +69,13 @@ def resolve(answer: str, known: list[dict], *, anchors: str = "") -> tuple[str, 
             quotable = [" ".join(line.casefold().split()) for line in raw.splitlines()]
             if labels.intersection(source_labels) or any(len(line) >= 42 and line in normalized for line in quotable):
                 selected.append(excerpt["id"])
-    return REFERENCE.sub("", answer).strip(), [available[key] for key in selected[:4]]
+    page_images = {(item.get("file"), item.get("page")): item.get("image")
+                   for item in known if item.get("visual_only") and item.get("image")}
+    cited = []
+    for key in selected[:4]:
+        item = dict(available[key])
+        preview = page_images.get((item.get("file"), item.get("page")))
+        if preview and not item.get("image"):
+            item["image"] = preview
+        cited.append(item)
+    return REFERENCE.sub("", answer).strip(), cited
