@@ -331,11 +331,19 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
     activity: list[dict] = []
     from ..runtime.adaptive_routing import Trace
     trace = Trace(task_message, scheduled=ephemeral)
+    if input_files:
+        trace.category = "attachment"
+    elif study_mode:
+        trace.category = "teaching"
+    elif selected_plugin or previous_proposal:
+        trace.category = "workflow"
 
     def frame(event: str, data: dict) -> str:
         # Keep only bounded operational metadata, never prompts, thoughts, tool
         # arguments, raw connector results or evidence excerpts.
         trace.observe(event, data)
+        if event == "done" and not ephemeral:
+            data = {**data, "trace_id": trace.id}
         entry = None
         if event == "status":
             entry = {key: str(data[key])[:120] for key in ("message", "model", "profile") if data.get(key)}
@@ -371,7 +379,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                 if sandbox_file:
                     break
         filename = sandbox_file or "poda-response.md"
-        metadata = {"workflow_activity": activity, "download_name": "poda-response.md"}
+        metadata = {"workflow_activity": activity, "download_name": "poda-response.md", "trace_id": trace.id}
         if widgets:
             metadata["learning_widgets"] = widgets
         if citations:
@@ -505,6 +513,11 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
         sandbox_write_proposed = False
         schedule_report = ""
         daily_context = f"\nThis Daily Automation is running at {schedule_now.isoformat()} in {unattended_timezone}." if schedule_now else ""
+        if ephemeral and unattended_target:
+            from ..daily_updates.checkpoints import recovery_summary
+            recovered = await asyncio.to_thread(recovery_summary)
+            if recovered:
+                daily_context += "\n" + recovered
         if previous_proposal:
             receipts_block = "\n" + await asyncio.to_thread(orchestrator.receipts_block, req.continuation_of, lineage or None) + "\n"
         if req.resume_workflow or (not direct and not previous_proposal and orchestrator.tool_prerequisites_exist(snapshot)
@@ -861,6 +874,11 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
     async def traced_generate():
         try:
             async for item in generate():
+                if item.startswith("event: done\n"):
+                    try:
+                        await asyncio.to_thread(trace.save)
+                    except Exception:
+                        pass
                 yield item
         finally:
             try:
@@ -900,7 +918,7 @@ def session_messages(session_id: str, limit: int = 100, before: int | None = Non
         except ValueError:
             metadata = {}
         if isinstance(metadata, dict):
-            for key in ("learning_widgets", "source_excerpts", "practice"):
+            for key in ("learning_widgets", "source_excerpts", "practice", "trace_id"):
                 if metadata.get(key):
                     record[key] = metadata[key]
         if isinstance(metadata, dict) and "workflow_activity" in metadata:
