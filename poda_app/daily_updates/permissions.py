@@ -89,7 +89,13 @@ def prepare(grants: list[dict[str, Any]]) -> list[dict[str, Any]]:
             from ..connectors.messaging import service as messaging
             if scope["provider"] not in {"apple", "groupme"} or not messaging.allowed(scope["provider"], scope["conversation_id"], "write"):
                 raise ValueError("Enable sending for this exact conversation in Messages first")
-            if scope["conversation_id"] not in {c["id"] for c in messaging.list_chats(scope["provider"])}:
+            # Explicitly selected conversations were validated when the user
+            # saved their Messages grant. Don't rescan the whole Messages database
+            # on every Daily Automation save. All-chats grants have no selected
+            # list, so those destinations still require a live existence check.
+            config = (messaging.config().get(scope["provider"]) or {})
+            if config.get("all_chats") and scope["conversation_id"] not in {
+                    c["id"] for c in messaging.list_chats(scope["provider"])}:
                 raise ValueError("Choose a currently available messaging conversation")
         if tool.startswith("mail_"):
             from ..connectors.email import state as email_state
