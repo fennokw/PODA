@@ -1562,7 +1562,21 @@
       try { await api('/agent/grants', { method: 'POST', body: { root_path: fd.get('root_path'), mode: fd.get('mode'), label: fd.get('label') || null, allow_execute: fd.get('allow_execute') === 'on', ttl_minutes: +fd.get('ttl_minutes') || null } }); form.reset(); syncGrantMode(); toast('Access granted.', 'ok'); refresh(); }
       catch (err) { toast(errorDetail(err).message, 'danger'); }
     });
-    const githubBox = el('div');
+    const githubBox = el('div'); const desktopAccessBox = el('div');
+    async function drawDesktopAccess(){
+      await load(desktopAccessBox,async()=>{
+        const state=await api('/connections/desktop');
+        if(!state.supported)return el('p',{class:'small muted'},'Native accessibility interaction is available only on macOS.');
+        const enabled=el('input',{type:'checkbox',checked:state.enabled});
+        const apps=el('textarea',{class:'input',rows:3,placeholder:'Calendar\nMail\nSafari'},(state.apps||[]).join('\n'));
+        const save=el('button',{type:'button',class:'btn btn-primary',onclick:async()=>{
+          if(enabled.checked&&!(await confirmDialog({title:'Allow native app inspection?',body:'PODA may inspect named UI elements of the selected apps. Every click, field change and app open still requires interactive confirmation. macOS may request Accessibility and Automation permissions.',confirmLabel:'Save scoped access'})))return;
+          try{await api('/connections/desktop',{method:'PUT',body:{enabled:enabled.checked,apps:apps.value.split('\n').map(s=>s.trim()).filter(Boolean)}});toast('Desktop scope saved','ok');drawDesktopAccess();}catch(e){toast(errorDetail(e).message,'danger');}
+        }},'Save desktop access');
+        return el('div',{class:'stack-sm'},el('label',{class:'check'},enabled,'Allow native desktop interaction'),el('label',{class:'field'},el('span',{class:'label'},'Exact application names (one per line)'),apps),el('p',{class:'small muted'},'Named accessibility controls only. Bring the intended app and window to the foreground before approving an action. No background control, password fields, arbitrary scripts, or global clicks.'),save);
+      });
+    }
+    drawDesktopAccess();
     const webBox = el('div');
     function connectorForms() {
       return Promise.all([
@@ -1651,6 +1665,7 @@
         el('div', { class: 'row' }, upload, uploadButton), sandboxBox),
       el('div', { class: 'grid-main-side' }, section('File and path grants', 'scoped access to your files', grantsBox), section('Grant access', null, form)),
       el('div', { class: 'grid-2' }, section('GitHub workspace', null, githubBox), section('Web research', null, webBox)),
+      section('Desktop interaction', 'macOS foreground approval', desktopAccessBox),
       el('div', { class: 'grid-2' }, section('Tool registry', 'what the agent can call', toolsBox), section('Pending proposals', 'awaiting your approval', proposalsBox)),
       section('Action history', null, receiptsBox),
       el('a', { class: 'btn text-link', href: '#/addons' }, 'Find program tools and skills in Add-ons')));
