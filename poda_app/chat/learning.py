@@ -17,6 +17,7 @@ class Quiz(BaseModel):
     question: str = Field(min_length=1, max_length=500)
     choices: list[Choice] = Field(min_length=2, max_length=5)
     correct: int = Field(ge=0)
+    hint: str = Field(default="", max_length=300)
 
     @model_validator(mode="after")
     def valid_answer(self):
@@ -28,6 +29,7 @@ class Quiz(BaseModel):
 
 class Question(BaseModel):
     question: str = Field(min_length=1, max_length=650)
+    hint: str = Field(default="", max_length=300)
 
 
 class Plot(BaseModel):
@@ -84,11 +86,11 @@ of guessing dimensions or orientation.
 Ask at most one question that expects a learner response. Put the whole question and choices in ONE card, not in the surrounding prose.
 For open-ended questions, use this exact fenced block:
 ```poda-question
-{"question":"What happens to the stress at the free end?"}
+{"question":"What happens to the stress at the free end?","hint":"Consider the load supported by the free end."}
 ```
 For multiple choice, use this exact fenced block:
 ```poda-quiz
-{"question":"Which condition applies at the free end?","choices":[{"label":"Zero stress","feedback":"There is no applied traction."},{"label":"Zero strain by assumption","feedback":"Start from the traction boundary condition."}],"correct":0}
+{"question":"Which condition applies at the free end?","choices":[{"label":"Zero stress","feedback":"There is no applied traction."},{"label":"Zero strain by assumption","feedback":"Start from the traction boundary condition."}],"correct":0,"hint":"At a free end, what is the applied traction?"}
 ```
 Use distinct choices, a zero-based correct index, no spoilers in the surrounding text, and no instructions to type an answer. The card handles answering.
 Use dollar delimiters for math, with properly JSON-escaped backslashes inside a card.
