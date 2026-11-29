@@ -34,17 +34,30 @@ def permission_catalog():
     from .permissions import catalog
     from ..connectors.email import state as email_state
     from ..connectors.messaging import service as messaging
+    # A saved explicit selection is the authoritative list, not a fresh scan
+    # of every Messages conversation (which may take tens of seconds or fail).
+    # Show read-only selections too so the missing Send permission is clear.
     conversations = []
+    messages_status = []
+    access = messaging.config()
     for provider in ('apple', 'groupme'):
-        if not (messaging.config().get(provider) or {}).get('write'):
-            continue
-        try:
-            conversations.extend({'provider': provider, 'id': row['id'], 'name': row['name']}
-                                 for row in messaging.list_chats(provider)
-                                 if messaging.allowed(provider, row['id'], 'write'))
-        except (RuntimeError, OSError, ValueError):
-            pass
+        cfg = access.get(provider) or {}
+        writable = bool(cfg.get('write'))
+        for chat_id in cfg.get('chats') or []:
+            conversations.append({'provider': provider, 'id': chat_id,
+                                  'name': (cfg.get('labels') or {}).get(chat_id) or
+                                          ('Saved Apple Messages conversation' if provider == 'apple' else 'GroupMe group ' + chat_id),
+                                  'writable': writable})
+        if cfg.get('all_chats'):
+            messages_status.append({'provider': provider, 'all_chats': True,
+                                    'writable': writable,
+                                    'hint': 'Search for a permitted conversation from the Alerts tab.'})
+        elif not writable:
+            messages_status.append({'provider': provider, 'all_chats': False,
+                                    'writable': False,
+                                    'hint': 'Enable Send in Messages for a selected conversation.'})
     return {"permissions":catalog(), "messaging_conversations": conversations,
+            "messaging_status": messages_status,
             "mail_accounts":[email_state.public_account(a) for a in email_state.list_accounts()]}
 
 @router.get("")
