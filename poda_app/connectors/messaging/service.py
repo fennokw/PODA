@@ -24,11 +24,16 @@ def config() -> dict:
 def set_access(provider: str, chats: list[str], *, read: bool, write: bool, all_chats: bool = False) -> dict:
     if provider not in {'apple', 'groupme'} or len(chats) > 500 or any(not isinstance(x, str) or not x or len(x) > 300 for x in chats):
         raise ValueError('Choose up to 500 valid conversations.')
-    available = {row['id'] for row in list_chats(provider)} if (read or write) and not all_chats else set(chats)
+    available_rows = list_chats(provider) if (read or write) and not all_chats else []
+    available = {row['id'] for row in available_rows} if (read or write) and not all_chats else set(chats)
     if not set(chats).issubset(available):
         raise ValueError('Choose conversations from the current provider list.')
     data = config()
-    data[provider] = {'chats': sorted(set(chats)), 'read': bool(read), 'write': bool(write), 'all_chats': bool(all_chats)}
+    # Cache display labels at the time of an explicit grant. Daily Automation
+    # can show these selected conversations without an expensive full inbox scan.
+    labels = {row['id']: row['name'] for row in available_rows if row['id'] in chats}
+    data[provider] = {'chats': sorted(set(chats)), 'read': bool(read), 'write': bool(write),
+                      'all_chats': bool(all_chats), 'labels': labels}
     set_setting(_KEY, json.dumps(data))
     return data[provider]
 
