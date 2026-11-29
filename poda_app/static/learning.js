@@ -22,6 +22,8 @@
         feedback.hidden = false;
         feedback.textContent = choices[widget.correct].label + '. ' + choices[widget.correct].feedback;
       }}, 'Reveal answer') : null;
+    const hint = widget.hint ? el('div',{class:'learning-hint',hidden:true},richText(widget.hint)) : null;
+    const hintButton = hint ? el('button',{class:'btn btn-ghost btn-sm',type:'button',onclick:()=>{hint.hidden=!hint.hidden;}},'Hint') : null;
     const selected = answered?.practice?.choice;
     const buttons = choices.map((choice, i) => el('button', {
       class:'btn btn-sm', type:'button', 'aria-pressed':String(i === selected), onclick:() => submit(choice.label, i)
@@ -37,7 +39,7 @@
     return el('section', {class:'learning-card', 'aria-label':'Practice question'},
       richText(widget.question, 'strong'),
       buttons.length ? el('div', {class:'learning-choices'}, ...buttons) : form,
-      feedback, reveal);
+      hintButton, hint, feedback, reveal);
   }
 
   function sources(excerpts, parent) {
