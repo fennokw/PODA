@@ -1581,18 +1581,19 @@
           const state = await api('/connections/web');
           const form = el('form', {class:'stack-sm'},
             el('label', {class:'check'}, el('input', {type:'checkbox', name:'enabled', checked:state.enabled}), 'Read public web pages and PDFs'),
+            el('label', {class:'check'}, el('input', {type:'checkbox', name:'automatic', checked:state.automatic!==false}), 'Automatically use public web when helpful (no @web needed)'),
             el('label', {}, state.search ? 'Replace saved Brave Search API key' : 'Brave Search API key (optional)',
               el('input', {class:'input', type:'password', name:'search_key', autocomplete:'off'})),
-            el('p', {class:'small muted'}, 'Search sends the query to Brave. Page reading sends requests to the selected public sites. PODA inference stays local.'),
+            el('p', {class:'small muted'}, 'Search sends public query terms to Brave (a search key is needed for discovery). Page reading sends requests to public sites. Automatic mode uses the same permissions and respects Offline Mode. Say “do not browse” to opt out for a request. PODA inference stays local.'),
             el('div', {class:'row'}, el('button', {class:'btn btn-primary', type:'submit'}, 'Save web settings'),
               state.search ? el('button', {class:'btn btn-sm', type:'button', onclick:async () => {
-                try { await api('/connections/web', {method:'PUT', body:{enabled:form.elements.enabled.checked, search_key:''}}); connectorForms(); }
+                try { await api('/connections/web', {method:'PUT', body:{enabled:form.elements.enabled.checked, automatic:form.elements.automatic.checked, search_key:''}}); connectorForms(); }
                 catch (err) { toast(errorDetail(err).message, 'danger'); }
               }}, 'Remove search key') : null));
           form.onsubmit = async event => {
             event.preventDefault();
             const data = new FormData(form);
-            const body = {enabled:data.has('enabled')};
+            const body = {enabled:data.has('enabled'),automatic:data.has('automatic')};
             if (data.get('search_key')) body.search_key = data.get('search_key');
             try { await api('/connections/web', {method:'PUT', body}); toast('Web settings saved.', 'ok'); connectorForms(); }
             catch (err) { toast(errorDetail(err).message, 'danger'); }
