@@ -43,3 +43,8 @@
 .daily-message-search{border:1px solid var(--line-1);padding:12px;border-radius:10px;display:grid;gap:8px}
 .daily-message-matches{display:grid;gap:5px;max-height:160px;overflow:auto}
 .daily-message-matches .btn{white-space:normal;text-align:left}
+
+.daily-action-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;position:sticky;top:-22px;padding:8px 0 12px;background:var(--surface-1);z-index:1}
+.daily-action-tabs .daily-editor-tab{font-size:12px;padding:9px 7px}
+.daily-editor-panel [data-group][hidden]{display:none}
+@media(max-width:640px){.daily-action-tabs{grid-template-columns:repeat(2,minmax(0,1fr));top:-14px}}
