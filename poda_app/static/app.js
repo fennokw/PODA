@@ -280,8 +280,29 @@
     };
     const memoryToggle = el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: askState.useMemory, onchange: (e) => { askState.useMemory = e.target.checked; } }), 'Use memory');
     const slashMenu = window.PODAChatCommands?.mount(textarea, () => askState.sessionId);
-    const composer = el('form', { class: 'composer' }, fileInput, draftAttachments, slashMenu?.field || textarea,
-      el('div', { class: 'composer-bar' }, attachBtn, slashMenu?.trigger, slashMenu?.pluginTrigger,
+    const voiceInput=el('input',{type:'file',accept:'.wav,audio/wav',hidden:true});
+    const voiceBtn=el('button',{type:'button',class:'btn btn-ghost btn-sm',hidden:true,title:'Transcribe a local 16 kHz PCM WAV recording'},'Voice file');
+    let canSpeak=false;
+    api('/connections/voice').then(state=>{voiceBtn.hidden=!state.transcribe;canSpeak=state.speak;}).catch(()=>{});
+    voiceBtn.onclick=()=>voiceInput.click();
+    voiceInput.onchange=async()=>{
+      const audio=voiceInput.files?.[0];voiceInput.value='';
+      if(!audio||askState.controller)return;
+      const form=new FormData();form.append('file',audio,audio.name);voiceBtn.disabled=true;
+      try{const result=await api('/connections/voice/transcribe',{method:'POST',body:form,timeoutMs:240000});textarea.value+=(textarea.value?' ':'')+result.text;textarea.focus();toast('Local transcript ready. Review before sending.','ok');}
+      catch(e){toast(errorDetail(e).message,'danger');}finally{voiceBtn.disabled=false;}
+    };
+    function addSpeak(row,content){
+      if(!content||row.querySelector('[data-speak]'))return;
+      const button=el('button',{type:'button',class:'btn btn-ghost btn-sm','data-speak':'1',onclick:async()=>{
+        button.disabled=true;button.textContent='Speaking…';
+        try{await api('/connections/voice/speak',{method:'POST',body:{text:content.slice(0,16000)},timeoutMs:200000});}
+        catch(e){toast(errorDetail(e).message,'danger');}finally{button.disabled=false;button.textContent='Read aloud';}
+      }},'Read aloud');
+      row.append(button);
+    }
+    const composer = el('form', { class: 'composer' }, fileInput, voiceInput, draftAttachments, slashMenu?.field || textarea,
+      el('div', { class: 'composer-bar' }, attachBtn, voiceBtn, slashMenu?.trigger, slashMenu?.pluginTrigger,
         seg('Model', [['auto', 'Auto'], ['fast', 'Fast'], ['advanced', 'Advanced'], ['deep', 'Deep']], askState.mode, (v) => { askState.mode = v; }),
         (() => { const w = seg('Thinking', [['fast', 'Quick'], ['balanced', 'Balanced'], ['deep', 'Deep think']], askState.thinking, (v) => { askState.thinking = v; }); const deep = $$('button', w)[2]; if (deep) deep.title = 'Also reads in-depth memory (the full question and answer pairs behind each surface memory)'; return w; })(),
         memoryToggle, el('span', { class: 'spacer' }), el('button', { class: 'btn btn-ghost', type: 'button', title: 'Start a fresh conversation. Nothing is deleted: this chat stays in your memory web and can be recalled later.', onclick: () => newChat() }, 'New chat'), stopBtn, sendBtn));
@@ -576,7 +597,7 @@
       renderLearning(wrap, metaRow, m);
       if (!m.content && (m.widgets?.length || m.sources?.length)) $('.bubble', wrap)?.setAttribute('hidden', '');
       addDownload(metaRow, m.download, askState.sessionId);
-      if(m.role==='assistant')addTraceFeedback(metaRow,m.traceId);
+      if(m.role==='assistant'){addTraceFeedback(metaRow,m.traceId);addSpeak(metaRow,m.content);}
       return wrap;
     }
     let earlier;
@@ -855,6 +876,7 @@
                   } catch (error) { imageStatus.textContent = `Could not create PNG: ${error.message}`; addDownload(metaRow, data.download, askState.sessionId); }
                 } else addDownload(metaRow, data.download, askState.sessionId);
                 addTraceFeedback(metaRow,data.trace_id);
+                addSpeak(metaRow,full);
                 askState.transcript.push({ role: 'assistant', content: full, at: new Date().toISOString(), download: data.download, widgets:data.learning_widgets, sources:data.source_excerpts,
                   id:data.download?.message_id,traceId:data.trace_id });
                 break;
@@ -1577,6 +1599,16 @@
       });
     }
     drawDesktopAccess();
+    const voiceBox=el('div');
+    async function drawVoice(){
+      await load(voiceBox,async()=>{
+        const state=await api('/connections/voice');
+        const model=el('input',{class:'input',value:state.model_path||'',placeholder:'~/Models/ggml-base.en.bin'});
+        const save=el('button',{type:'button',class:'btn btn-primary',onclick:async()=>{try{await api('/connections/voice',{method:'PUT',body:{model_path:model.value}});toast('Local voice settings saved','ok');drawVoice();}catch(e){toast(errorDetail(e).message,'danger');}}},'Save voice settings');
+        return el('div',{class:'stack-sm'},kv([['Native read aloud',state.speak?'Available':'Unavailable'],['Whisper CLI',state.whisper_installed?'Installed':'Install whisper.cpp locally'],['Transcription',state.transcribe?'Ready':'Model needed']]),el('label',{class:'field'},el('span',{class:'label'},'Local Whisper GGML model path'),model),save,el('p',{class:'small muted'},'No cloud speech service. In Chat, use Voice file to transcribe a 16 kHz PCM WAV recording and review its text before sending. Read aloud uses the installed macOS voice. No passive microphone capture.'));
+      });
+    }
+    drawVoice();
     const webBox = el('div');
     function connectorForms() {
       return Promise.all([
@@ -1666,6 +1698,7 @@
       el('div', { class: 'grid-main-side' }, section('File and path grants', 'scoped access to your files', grantsBox), section('Grant access', null, form)),
       el('div', { class: 'grid-2' }, section('GitHub workspace', null, githubBox), section('Web research', null, webBox)),
       section('Desktop interaction', 'macOS foreground approval', desktopAccessBox),
+      section('Voice', 'on-device speech', voiceBox),
       el('div', { class: 'grid-2' }, section('Tool registry', 'what the agent can call', toolsBox), section('Pending proposals', 'awaiting your approval', proposalsBox)),
       section('Action history', null, receiptsBox),
       el('a', { class: 'btn text-link', href: '#/addons' }, 'Find program tools and skills in Add-ons')));
