@@ -440,8 +440,8 @@ def maintain_one():
             db.execute("UPDATE memory_nodes SET title=?,summary=?,content=?,reference_triggers=?,stale=0,updated_at=? WHERE id=?",
                 (text["title"][:180],text["core"][:420],text["core"][:2000],text["triggers"][:600],now_iso(),target["id"]))
             db.execute("DELETE FROM memory_embeddings WHERE node_id=?",(target["id"],))
-            from .embedding_jobs import enqueue_embedding_jobs
-            enqueue_embedding_jobs(db,{target["id"]})
+            from .embedding_jobs import enqueue
+            enqueue(db,{target["id"]})
         return {"state":"distilled","surface_id":target["id"]}
     finally:
         _MAINTENANCE["running"]=False
