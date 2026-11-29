@@ -7,6 +7,7 @@ from dataclasses import dataclass
 BUILTINS = {
     "github": ("GitHub", ("github_",)),
     "web": ("Web search and reading", ("web_",)),
+    "desktop": ("macOS desktop interaction", ("desktop_",)),
     "mail": ("Mail", ("mail_",)),
     "calendar": ("Calendar", ("notion_agenda", "notion_query_items", "notion_calendar_")),
     "messages": ("Messages", ("messages_",)),
