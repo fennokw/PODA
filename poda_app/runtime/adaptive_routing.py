@@ -48,6 +48,7 @@ class Trace:
         self.tool_count = self.tool_failures = 0
         self.completed = False
         self.failed = False
+        self.saved = False
 
     def observe(self, event, data):
         if event == "status" and data.get("profile") and data.get("model"):
@@ -66,17 +67,18 @@ class Trace:
             self.profile = str(data.get("profile") or self.profile)[:40]
 
     def save(self):
-        if not self.model or not self.profile:
+        if self.saved or not self.model or not self.profile:
             return
         with closing(connect()) as db, db:
             ensure_tables(db)
-            db.execute("""INSERT INTO routing_traces VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+            db.execute("""INSERT OR IGNORE INTO routing_traces VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
                        (self.id, now_iso(), self.category, self.model, self.profile,
                         int((time.monotonic()-self.started)*1000), self.first_token_ms,
                         self.tool_count, self.tool_failures,
                         int(self.completed and not self.failed), None, int(self.scheduled)))
             db.execute("""DELETE FROM routing_traces WHERE id NOT IN
                        (SELECT id FROM routing_traces ORDER BY created_at DESC LIMIT 500)""")
+        self.saved = True
 
 
 def enabled():
