@@ -458,6 +458,23 @@
       catch (error) { toast('Could not export diagrams: ' + error.message, 'danger'); }
       finally { delete link.dataset.exporting; }
     });
+    function addTraceFeedback(row, traceId) {
+      if(!traceId||row.querySelector('[data-trace-feedback]'))return;
+      const label=el('span',{class:'small muted',role:'status'},'Rate response:');
+      const buttons=[];
+      const rate=async helpful=>{
+        buttons.forEach(b=>b.disabled=true);
+        try{
+          await api('/system/adaptive-routing/'+encodeURIComponent(traceId)+'/feedback',{method:'PUT',body:{helpful}});
+          label.textContent=helpful?'Marked helpful':'Marked not helpful';
+          buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(i===Number(!helpful))));
+        }catch(e){label.textContent='Feedback unavailable';}
+        finally{buttons.forEach(b=>b.disabled=false);}
+      };
+      buttons.push(el('button',{type:'button',class:'btn btn-ghost btn-sm','aria-label':'Helpful response',onclick:()=>rate(true)},'Helpful'),
+        el('button',{type:'button',class:'btn btn-ghost btn-sm','aria-label':'Unhelpful response',onclick:()=>rate(false)},'Not helpful'));
+      row.append(el('span',{'data-trace-feedback':'1',class:'row'},label,...buttons));
+    }
     function addDownload(row, download, sessionId) {
       if (!download?.message_id || !sessionId || row.querySelector('[data-chat-download]')) return;
       if (download.error) row.append(el('span', { class: 'small', role: 'status' }, download.error));
@@ -526,13 +543,14 @@
     let savedWorkflows = [];
     const readHistory = m => ({role:m.role, content:m.content, at:m.created_at, activity:m.workflow_activity,
       download:m.download, attachments:m.attachments, widgets:m.learning_widgets, sources:m.source_excerpts,
-      practice:m.practice, id:m.id});
+      practice:m.practice, id:m.id,traceId:m.trace_id});
     function restoreMessage(m) {
       const {wrap, metaRow} = addMessage(m.role, m.content, m.at, m.attachments);
       restoreActivity(wrap, m.activity);
       renderLearning(wrap, metaRow, m);
       if (!m.content && (m.widgets?.length || m.sources?.length)) $('.bubble', wrap)?.setAttribute('hidden', '');
       addDownload(metaRow, m.download, askState.sessionId);
+      if(m.role==='assistant')addTraceFeedback(metaRow,m.traceId);
       return wrap;
     }
     let earlier;
@@ -810,8 +828,9 @@
                     addDownload(metaRow, data.download, askState.sessionId);
                   } catch (error) { imageStatus.textContent = `Could not create PNG: ${error.message}`; addDownload(metaRow, data.download, askState.sessionId); }
                 } else addDownload(metaRow, data.download, askState.sessionId);
+                addTraceFeedback(metaRow,data.trace_id);
                 askState.transcript.push({ role: 'assistant', content: full, at: new Date().toISOString(), download: data.download, widgets:data.learning_widgets, sources:data.source_excerpts,
-                  id:data.download?.message_id });
+                  id:data.download?.message_id,traceId:data.trace_id });
                 break;
               }
               case 'error': responseError = data; setStatus('Error', false); finished = true; break;
@@ -1867,6 +1886,7 @@
       box.replaceChildren();
       for(const provider of ['apple','groupme']){
         const saved=state.access[provider]||{chats:[],read:false,write:false};
+        const channel=state.channels?.find(c=>c.id===provider);
         // Persisted recipient names are enough to paint the selected list.
         // A full 10k-message database scan here made Messages and the
         // Daily Automation recipient settings appear to hang.
@@ -1883,6 +1903,7 @@
         }catch(e){found.replaceChildren(errorNode(e));}};
         let timer;search.oninput=()=>{clearTimeout(timer);if(search.value.trim())timer=setTimeout(searchNow,300);else found.replaceChildren();};
         const body=el('div',{class:'stack-sm'},el('p',{class:'small muted'},provider==='apple'?'Messages and Contacts permissions may be requested by macOS. PODA sends from your signed-in account.':'GroupMe sees messages on its servers. A developer access token is required.'));
+        if(channel)body.append(el('p',{class:'small muted'},'Channel: '+channel.status.replace(/_/g,' ')+' · '+channel.selected_count+' saved conversations · '+channel.max_message+' character send limit'));
         if(provider==='groupme'){
           const token=el('input',{class:'input',type:'password',placeholder:'GroupMe access token',autocomplete:'off'});
           body.append(el('div',{class:'row'},token,el('button',{class:'btn',onclick:async()=>{try{await api('/messaging/groupme/connect',{method:'POST',body:{token:token.value}});token.value='';refresh();}catch(e){toast(errorDetail(e).message,'danger');}}},state.groupme_connected?'Replace token':'Connect'),state.groupme_connected?el('button',{class:'btn btn-danger',onclick:async()=>{await api('/messaging/groupme/connect',{method:'DELETE'});refresh();}},'Disconnect'):null));
@@ -2030,7 +2051,7 @@
         for(const t of state.traces||[]){
           const rate=async helpful=>{try{await api('/system/adaptive-routing/'+encodeURIComponent(t.id)+'/feedback',{method:'PUT',body:{helpful}});drawAdaptive();}catch(e){toast(errorDetail(e).message,'danger');}};
           list.append(el('div',{class:'row',style:{flexWrap:'wrap'}},
-            el('span',{class:'small'},fmtTime(t.created_at)+' · '+t.category+' · '+t.profile+' · '+t.model+' · '+(t.elapsed_ms/1000).toFixed(1)+'s · '+t.tool_count+' tools · '+(t.completed?'completed':'incomplete')),
+            el('span',{class:'small'},fmtTime(t.created_at)+' · '+(t.scheduled?'automation':'chat')+' · '+t.category+' · '+t.profile+' · '+t.model+' · '+(t.elapsed_ms/1000).toFixed(1)+'s · first token '+(t.first_token_ms==null?'n/a':(t.first_token_ms/1000).toFixed(1)+'s')+' · '+t.tool_count+' tools / '+t.tool_failures+' unsuccessful · '+(t.completed?'completed':'incomplete')),
             el('button',{type:'button',class:'btn btn-sm',onclick:()=>rate(true),'aria-pressed':String(t.rating===1)},'Helpful'),
             el('button',{type:'button',class:'btn btn-sm',onclick:()=>rate(false),'aria-pressed':String(t.rating===0)},'Not helpful')));
         }
