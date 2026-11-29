@@ -11,9 +11,9 @@
     setTitle('Daily Automation');setInspectorTitle('Local scheduler');
     document.getElementById('viewCrumb').textContent='Scheduled questions · notifications · history';
     const root=el('div',{class:'screen stack daily-screen'});view.append(root);
-    inspector.append(note('Prompts run locally when PODA is open. A Mac asleep or shut down cannot execute them until PODA is awake within the 10-minute catch-up window.'),
+    inspector.append(note('Prompts run locally while PODA is running and the Mac is awake. If the Mac sleeps, PODA runs only the latest missed slot when it wakes within 24 hours. Shut down stops all execution.'),
       note('Runs are isolated from chat memory. Explicitly authorized email, calendar, file, and task changes can run unattended; other actions still require approval.'));
-    let editing=null;
+    let editing=null,activeActionGroup='Calendar';
     const render=async()=>{
       let data;
       try{data=await api('/daily-updates');}catch(e){root.replaceChildren(note(errorDetail(e).message));return;}
@@ -54,6 +54,7 @@
         }
         if(!mailAccounts.length)mailAccountArea.append(el('a',{class:'btn text-link',href:'#/mail'},'Connect a mail account'));
       };
+      const groupForTool=tool=>tool.startsWith('notion_calendar_')?'Calendar':tool.startsWith('mail_')?'Mail':tool.startsWith('fs_')||tool.startsWith('run_')?'Files':'Projects';
       const redrawPermissions=()=>{
         permissionArea.replaceChildren(note('Authorize only the specific changes this automation needs. Reading an already-connected inbox or calendar requires no additional unattended write permission.'));
         messagePermissionArea.replaceChildren(note('Choose one conversation that already has Send permission in Messages. PODA sends the completed summary, not every intermediate step.'));
@@ -120,6 +121,7 @@
           const isMail=entry.tool.startsWith('mail_');
           const grants=configuredPermissions.filter(p=>p.tool===entry.tool);
           const section=el('div',{class:'stack-sm'},el('strong',{},entry.label));
+          section.dataset.group=groupForTool(entry.tool);
           const allowedAccounts=isMail?mailAccounts.filter(a=>selectedAccounts.has(a.id)):[null];
           if(isMail && !allowedAccounts.length){section.append(note('Select an inbox above first.'));permissionArea.append(section);continue;}
           for(const account of allowedAccounts){
@@ -154,6 +156,19 @@
           if(!entry.available)section.append(note(entry.reason));
           permissionArea.append(section);
         }
+        const actionTabs=el('div',{class:'daily-action-tabs',role:'tablist','aria-label':'Unattended action categories'});
+        const setActionGroup=group=>{
+          activeActionGroup=group;
+          for(const section of permissionArea.querySelectorAll('[data-group]'))section.hidden=section.dataset.group!==group;
+          for(const tab of actionTabs.querySelectorAll('[data-category]'))
+            tab.setAttribute('aria-selected',String(tab.dataset.category===group));
+        };
+        for(const [group,title] of [['Calendar','Calendar'],['Mail','Mail changes'],['Files','Files & code'],['Projects','Projects']]){
+          actionTabs.append(el('button',{type:'button',class:'daily-editor-tab',role:'tab',
+            'data-category':group,onclick:()=>setActionGroup(group)},title));
+        }
+        permissionArea.prepend(actionTabs);
+        setActionGroup(activeActionGroup);
       };
       renderMailAccounts();
       redrawPermissions();
@@ -271,6 +286,9 @@
         history.append(details);
       }
       historyCol.append(history);
+      if((data.runs||[]).some(r=>['queued','running'].includes(r.status))){
+        setTimeout(()=>{if(root.isConnected && editor.hidden)render();},4000);
+      }
     };
     await render();
   });
