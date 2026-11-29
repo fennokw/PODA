@@ -109,7 +109,7 @@ def test_server_missing_terminal_event_is_not_reported_as_completed(client,monke
     asyncio.run(check())
 
 
-def test_desktop_grants_and_voice_are_fail_closed(monkeypatch):
+def test_desktop_grants_and_voice_are_fail_closed(client, monkeypatch):
     monkeypatch.setattr(desktop_access,"settings",lambda:{"supported":True,"enabled":True,"apps":["Calendar"]})
     monkeypatch.setattr(desktop_access,"_script",lambda *a:pytest.fail("Out-of-scope app must not be inspected"))
     with pytest.raises(PermissionError):
