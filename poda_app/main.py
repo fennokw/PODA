@@ -69,6 +69,7 @@ async def lifespan(app: FastAPI):
     discussions.clear_old_caches()
     print(f"[PODA] v{config.VERSION} build {config.BUILD_ID} data={config.DATA_DIR} encryption={STARTUP_REPORT.get('encryption_status', {}).get('database_encrypted_on_disk')}")
     runner = asyncio.create_task(daily_service.scheduler(), name='poda-daily-scheduler')
+    surface_runner = asyncio.create_task(surface.maintenance_scheduler(),name="poda-memory-maintenance")
     memory_runner = asyncio.create_task(background_sync(),name='poda-hindsight-sync')
     message_runner = asyncio.create_task(messaging_scheduler(),name='poda-messaging-scheduler')
     notification_runner = asyncio.create_task(notification_scheduler(), name='poda-notification-scheduler')
@@ -77,11 +78,12 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         runner.cancel()
+        surface_runner.cancel()
         memory_runner.cancel()
         message_runner.cancel()
         notification_runner.cancel()
         capability_runner.cancel()
-        for running in (runner, memory_runner, message_runner, notification_runner, capability_runner):
+        for running in (runner, surface_runner, memory_runner, message_runner, notification_runner, capability_runner):
             try: await running
             except asyncio.CancelledError: pass
         await asyncio.to_thread(inference.shutdown)
