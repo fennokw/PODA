@@ -110,10 +110,9 @@ def generated_source(reply: str, name: str, *, mermaid: bool = False) -> tuple[s
     if ext == "zip":
         body = file_body(reply, "output.json")
         return (body, "auto") if body else None
-    if ext in {"md", "mmd"}:
+    if ext == "mmd" or (ext == "md" and mermaid):
         body = _mermaid_source(reply, markdown=ext == "md")
-        if body or mermaid or ext == "mmd":
-            return (body, "auto") if body else None
+        return (body, "auto") if body else None
     if ext in DOCUMENT_INPUT:
         fmt = "md" if DOCUMENT_INPUT[ext] == "markdown" else "csv"
         if ext == "xlsx":
@@ -140,7 +139,7 @@ def _mermaid_source(reply: str, *, markdown: bool) -> str | None:
         return diagrams[0] + "\n"
     # A Markdown wrapper is the requested document. Otherwise, use just the
     # diagram blocks and leave model commentary outside the exported file.
-    if any(block["language"].lower() in FORMATS["md"] for block in _FENCE.finditer(reply)) and _FENCE.search(body):
+    if re.match(r"^\s*(?:`{3,}|~{3,})(?:markdown|md)\s*\n",reply,re.I) and _FENCE.search(body):
         return body
     return "\n\n".join(f"```mermaid\n{diagram}\n```" for diagram in diagrams) + "\n"
 
@@ -194,9 +193,11 @@ def previous_reply_export(message: str) -> bool:
     """An exact re-export, not a request to revise or produce new material."""
     if external_destination(message) or re.search(r"\b(?:modify|revise|rewrite|change|expand|improve|update|add|remove|summarize|shorten|translate|research|new|include|based on)\b", message, re.I):
         return False
-    return bool(re.search(r"\b(?:download(?:able)?|export|save|convert|give me|provide)\b", message, re.I)
-                and re.search(r"\b(?:this|that|it|above|previous|last|entire|full|same)\b", message, re.I)
-                and re.search(r"\b(?:markdown|\.md\b|md file|text file|\.txt\b)", message, re.I))
+    format_requested = re.search(r"\b(?:markdown|md file|text file)\b|\.(?:md|txt)\b",message,re.I)
+    intent = re.search(r"\b(?:download(?:able)?|export|save|convert|give me|provide)\b",message,re.I)
+    explicit_previous = re.search(r"\b(?:this|that|it|above|previous|last|same)\b",message,re.I)
+    bare_followup = re.fullmatch(r"\s*(?:perfect[.!]?\s*|thanks[.!]?\s*)?(?:please\s+)?(?:give me|provide|download|export|save)\s+(?:a\s+|an\s+|the\s+)?(?:full\s+|complete\s+|downloadable\s+)*(?:markdown|\.md|md|text|\.txt)\s*(?:file)?\s*[.!?]?\s*",message,re.I)
+    return bool(format_requested and intent and (explicit_previous or bare_followup))
 
 
 def file_body(content: str, filename: str) -> str | None:
