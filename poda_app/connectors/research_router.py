@@ -10,6 +10,7 @@ router = APIRouter(prefix="/connections/web", tags=["research"])
 
 class WebSettings(BaseModel):
     enabled: bool
+    automatic: bool | None = None
     search_key: SecretStr | None = None
 
 
@@ -33,4 +34,6 @@ def configure(req: WebSettings):
             raise HTTPException(400, "Check the search key and the operating system credential vault.") from exc
         set_setting("brave_search", "true" if value else "false")
     set_setting("public_web", "true" if req.enabled else "false")
+    if req.automatic is not None:
+        set_setting("automatic_public_web", "true" if req.automatic else "false")
     return research.status()
