@@ -55,8 +55,10 @@
   }
   async function api(path, { method = 'GET', body, signal, raw = false, timeoutMs } = {}) {
     const multipart = body instanceof FormData;
-    const timeout = AbortSignal.timeout(timeoutMs ?? (method === 'GET' ? 30000 : 300000));
-    const requestSignal = signal ? AbortSignal.any([signal,timeout]) : timeout;
+    // A streaming response owns its own idle watchdog. The ordinary GET
+    // deadline must not abort a live response body after 30 seconds.
+    const timeout = timeoutMs === null ? null : AbortSignal.timeout(timeoutMs ?? (method === 'GET' ? 30000 : 300000));
+    const requestSignal = signal && timeout ? AbortSignal.any([signal,timeout]) : signal || timeout || undefined;
     const request = () => fetch(path, {method,signal:requestSignal,credentials:'same-origin',cache:'no-store',
       headers:body!==undefined&&!multipart?{'Content-Type':'application/json'}:undefined,
       body:body===undefined||multipart?body:JSON.stringify(body)});
