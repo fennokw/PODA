@@ -131,8 +131,8 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
     """Return {needs_tools, steps, rationale, executed:[{step, receipt, result}], flagged:[...], proposal_id|None}."""
     specs = tools.model_tool_specs(snapshot)
     from ..connectors import research
-    allow_public_web = research.permits_web(message, explicit_plugin=workflow_mode=="research")
-    disabled = set() if allow_public_web else {"web_read", "web_search"}
+    allow_public_web = research.should_plan(message, explicit_plugin=workflow_mode=="research")
+    disabled = set() if allow_public_web else {name for name in tools.TOOLS if name.startswith("web_")}
     # Do not authorize publishing from a page or file.
     if unattended or not re.search(r"\b(?:push|publish|open|create|submit|raise|make)\b.*\b(?:pull request|draft pr|github|branch)\b", message, re.I | re.S):
         disabled.add("github_publish_patch")
