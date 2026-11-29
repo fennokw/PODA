@@ -24,10 +24,11 @@ MAX_GRACE_SECONDS = 24 * 3600
 _RUNNING: set[str] = set()
 _ACTIVE_SCHEDULES: set[str] = set()
 _WORKERS: set[asyncio.Task] = set()
+_PENDING_SCHEDULES: set[str] = set()
 
 
 def is_running(schedule_id: str) -> bool:
-    return schedule_id in _ACTIVE_SCHEDULES
+    return schedule_id in _ACTIVE_SCHEDULES or schedule_id in _PENDING_SCHEDULES
 _TIME = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 
 
@@ -176,7 +177,7 @@ def claim_due(now:datetime|None=None) -> list[dict[str,Any]]:
     try:
         ensure_tables(db)
         for task in rows(db,"SELECT * FROM daily_prompts WHERE enabled=1"):
-            if task["id"] in _ACTIVE_SCHEDULES:
+            if is_running(task["id"]):
                 continue
             # Recover at most the most recent due slot. Never flood the user
             # with yesterday's missed notifications after a laptop wake.
@@ -388,9 +389,16 @@ def claim_resume(run_id):
 
 
 def launch(run_id, task):
+    if is_running(task["id"]):
+        mark(run_id,"skipped",error="Previous run of this automation is still processing.")
+        return None
+    _PENDING_SCHEDULES.add(task["id"])
     worker = asyncio.create_task(execute(run_id,task),name="poda-daily-"+run_id[:8])
     _WORKERS.add(worker)
-    worker.add_done_callback(_WORKERS.discard)
+    def finished(done):
+        _WORKERS.discard(done)
+        _PENDING_SCHEDULES.discard(task["id"])
+    worker.add_done_callback(finished)
     return worker
 
 
@@ -398,6 +406,7 @@ async def execute(run_id:str,task:dict[str,Any]):
     from ..chat.router import run_chat, ChatRequest
     class BackgroundRequest:
         async def is_disconnected(self): return False
+    _PENDING_SCHEDULES.discard(task["id"])
     if task["id"] in _ACTIVE_SCHEDULES:
         mark(run_id, "skipped", error="Previous run of this automation is still processing")
         return
