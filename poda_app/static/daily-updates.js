@@ -35,14 +35,14 @@
       const permissionArea=el('div',{class:'stack-sm'});
       const messagePermissionArea=el('div',{class:'stack-sm'});
       const configuredPermissions=[];
-      let permissionCatalog=[],mailAccounts=[],messageConversations=[],messagesStatus=[];
+      let permissionCatalog=[],mailAccounts=[],messageConversations=[],messagesStatus=[],catalogError='';
       try {
         const grants=await api('/daily-updates/permissions/catalog');
         permissionCatalog=grants.permissions||[];
         mailAccounts=grants.mail_accounts||[];
         messageConversations=grants.messaging_conversations||[];
         messagesStatus=grants.messaging_status||[];
-      } catch(e) { permissionArea.append(note(errorDetail(e).message)); }
+      } catch(e) { catalogError=errorDetail(e).message; }
       const selectedAccounts=new Set();
       const mailAccountArea=el('div',{class:'stack-sm'});
       const renderMailAccounts=()=>{
@@ -58,6 +58,11 @@
       const redrawPermissions=()=>{
         permissionArea.replaceChildren(note('Authorize only the specific changes this automation needs. Reading an already-connected inbox or calendar requires no additional unattended write permission.'));
         messagePermissionArea.replaceChildren(note('Choose one conversation that already has Send permission in Messages. PODA sends the completed summary, not every intermediate step.'));
+        if(catalogError){
+          const warning=el('div',{class:'notice notice-warn'},'Could not load automation permissions: '+catalogError+'. Check Messages connection and reopen this editor.');
+          permissionArea.append(warning.cloneNode(true));
+          messagePermissionArea.append(warning);
+        }
         for(const entry of permissionCatalog){
           if(entry.tool==='messages_send'){
             const grant=configuredPermissions.find(p=>p.tool==='messages_send');
