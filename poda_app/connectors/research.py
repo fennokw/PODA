@@ -206,3 +206,36 @@ def read(url, topic=""):
         passages = sorted(passages, key=lambda line: -len(words.intersection(re.findall(r"[a-z0-9]{4,}", line.lower()))))
     return _ok({"url": fetched, "title": title, "excerpt": "\n\n".join(passages[:4]),
                 "truncated": len(passages) > 4}, "Retrieved and extracted text from the public source.")
+
+
+def weather(city: str, days: int = 3):
+    """Real public forecast, without requiring a Brave key or transmitting location implicitly."""
+    city = public_query(city)
+    if not status()["enabled"] or egress.offline_mode():
+        raise PermissionError("Enable public web access and turn off Offline Mode first.")
+    if len(city)>120 or not 1<=days<=7:
+        raise ValueError("Provide a public city name and one to seven forecast days.")
+    geo = egress.guarded_request("public_weather_geo","GET",
+        "https://geocoding-api.open-meteo.com/v1/search?"+urlencode({"name":city,"count":5,"language":"en","format":"json"}),
+        timeout=12,purpose="User-requested public weather location")
+    geo.raise_for_status()
+    options=geo.json().get("results") or []
+    if not options:
+        raise ValueError("No matching city was found.")
+    # The first result is provider-ranked; disclose the resolved place rather
+    # than silently claiming the intended city was uniquely identified.
+    place=options[0]
+    params={"latitude":place["latitude"],"longitude":place["longitude"],"timezone":"auto",
+            "forecast_days":days,"temperature_unit":"fahrenheit",
+            "daily":"weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max",
+            "wind_speed_unit":"mph"}
+    response=egress.guarded_request("public_weather_forecast","GET",
+        "https://api.open-meteo.com/v1/forecast?"+urlencode(params),timeout=12,
+        purpose="User-requested public weather forecast")
+    response.raise_for_status()
+    data=response.json()
+    return _ok({"source":"Open-Meteo","url":"https://open-meteo.com/","resolved_place":
+                {k:place.get(k) for k in ("name","admin1","country","latitude","longitude")},
+                "timezone":data.get("timezone"),"units":data.get("daily_units"),"daily":data.get("daily"),
+                "other_matches":[{k:p.get(k) for k in ("name","admin1","country")} for p in options[1:]]},
+               "Retrieved the provider-ranked location and live forecast. Verify ambiguous place names.")
