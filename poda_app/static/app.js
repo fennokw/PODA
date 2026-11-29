@@ -91,7 +91,6 @@
           clearTimeout(timer);
           if (done) break;
           if (!value?.length) continue;
-          failures = 0;
           buffer += decoder.decode(value, { stream: true });
           const frames = buffer.split('\n\n');
           buffer = frames.pop() || '';
@@ -106,6 +105,7 @@
             let data;
             try { data = JSON.parse(dataText); } catch { continue; }
             if (id) cursor = id;
+            failures = 0;
             yield [event, data];
             if (event === 'done' || event === 'error' || (event === 'status' && data.message === 'cancelled')) return;
           }
