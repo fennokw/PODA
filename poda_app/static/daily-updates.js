@@ -61,6 +61,11 @@
           if(entry.tool==='messages_send'){
             const grant=configuredPermissions.find(p=>p.tool==='messages_send');
             const enabledGrant=el('input',{type:'checkbox',checked:!!grant});
+            if(grant && !messageConversations.some(c=>c.provider===grant.scope.provider && c.id===grant.scope.conversation_id)){
+              const status=messagesStatus.find(c=>c.provider===grant.scope.provider);
+              messageConversations.push({provider:grant.scope.provider,id:grant.scope.conversation_id,
+                name:'Saved automation recipient',writable:!!status?.writable});
+            }
             const choice=el('select',{class:'input','aria-label':'Daily update message destination'},el('option',{value:''},'Choose a conversation'));
             for(const [index,c] of messageConversations.entries()){
               const option=el('option',{value:String(index),disabled:!c.writable},`${c.provider==='apple'?'Apple Messages':'GroupMe'} · ${c.name}${c.writable?'':' (enable Send in Messages)'}`);
@@ -76,12 +81,39 @@
               }
             };
             enabledGrant.onchange=syncMessage;choice.onchange=syncMessage;
+            const searchProvider=el('select',{class:'input','aria-label':'Search provider'},
+              ...messagesStatus.filter(s=>s.all_chats && s.writable).map(s=>el('option',{value:s.provider},s.provider==='apple'?'Apple Messages':'GroupMe')));
+            const search=el('input',{class:'input',placeholder:'Search connected conversations (2+ letters)','aria-label':'Search permitted conversations'});
+            const matches=el('div',{class:'daily-message-matches'});
+            let searchTimer;
+            search.oninput=()=>{
+              clearTimeout(searchTimer);matches.replaceChildren();
+              if(search.value.trim().length<2||!searchProvider.value)return;
+              searchTimer=setTimeout(async()=>{
+                try{
+                  const provider=searchProvider.value;
+                  const results=await api('/messaging/'+encodeURIComponent(provider)+'/conversations?query='+
+                    encodeURIComponent(search.value.trim())+'&limit=25');
+                  matches.replaceChildren(...(results.conversations||[]).map(row=>
+                    button('Choose · '+row.name,()=>{
+                      let index=messageConversations.findIndex(c=>c.provider===provider&&c.id===row.id);
+                      if(index<0){index=messageConversations.push({...row,provider,writable:true})-1;
+                        choice.append(el('option',{value:String(index)},(provider==='apple'?'Apple Messages':'GroupMe')+' · '+row.name));}
+                      choice.value=String(index);enabledGrant.checked=true;syncMessage();matches.replaceChildren();
+                    })));
+                  if(!results.conversations?.length)matches.append(note('No conversations found. Check Messages access and the search text.'));
+                }catch(err){matches.replaceChildren(el('p',{class:'small muted'},errorDetail(err).message));}
+              },280);
+            };
+            const searchArea=messagesStatus.some(s=>s.all_chats&&s.writable)
+              ?el('div',{class:'daily-message-search'},note('Your Messages permission allows all conversations. Search to select a specific alert recipient.'),searchProvider,search,matches)
+              :null;
             messagePermissionArea.append(el('div',{class:'stack-sm'},el('strong',{},entry.label),
-              el('label',{class:'check'},enabledGrant,'Send the completed update'),choice,
+              el('label',{class:'check'},enabledGrant,'Send the completed update'),choice,searchArea,
               note('Each completed run sends its response to this conversation. Participants and the provider can see it; long updates may be shortened. Set up conversation sending in Messages first.'),
               !entry.available?note(entry.reason):null));
-            if(!messageConversations.some(c=>c.writable)){
-              messagePermissionArea.append(el('div',{class:'notice notice-warn'},'No writable conversations are selected. Open Messages → Apple Messages or GroupMe → enable Send for a conversation. Return here and reopen the editor. The recipient picker does not search your private message history.'));
+            if(!messageConversations.some(c=>c.writable) && !messagesStatus.some(s=>s.all_chats&&s.writable)){
+              messagePermissionArea.append(el('div',{class:'notice notice-warn'},'No writable conversations are selected. Open Messages → Apple Messages or GroupMe → enable Send for a conversation, then reopen the editor.'));
             }
             continue;
           }
@@ -166,11 +198,21 @@
       switchTab('Schedule');
       scheduleCol.append(el('div',{class:'card daily-create'},
         el('div',{},el('h3',{},'Scheduled prompts'),note('Automations run with your saved instructions and explicitly approved access.')),
-        button('New automation',()=>{editing=null;openEditor();},true)));
+        button('New automation',()=>{
+          editing=null;title.value='';prompt.value='';times.value='08:00';
+          tz.value=Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';enabled.checked=true;
+          selectedAccounts.clear();configuredPermissions.splice(0);
+          renderMailAccounts();redrawPermissions();save.textContent='Save automation';openEditor();
+        },true)));
       form.onsubmit=async e=>{
         e.preventDefault();save.disabled=true;
         const messageGrant=configuredPermissions.find(g=>g.tool==='messages_send');
         if(messageGrant && !(await confirmDialog({title:'Send daily updates by message?',body:'Every completed run will send its update to the selected conversation. Everyone in that conversation and the provider can see its contents.',confirmLabel:'Save automation'}))){save.disabled=false;return;}
+        if(messageGrant && (!messageGrant.scope.conversation_id ||
+            !messageConversations.some(c=>c.provider===messageGrant.scope.provider &&
+                c.id===messageGrant.scope.conversation_id && c.writable))){
+          toast('Choose a recipient with Send permission in Alerts.','warn');switchTab('Alerts');save.disabled=false;return;
+        }
         const payload={title:title.value,prompt:prompt.value,times:times.value.split(',').map(x=>x.trim()).filter(Boolean),
                        timezone:tz.value.trim(),enabled:enabled.checked,
                        permissions:configuredPermissions,mail_account_ids:Array.from(selectedAccounts)};
