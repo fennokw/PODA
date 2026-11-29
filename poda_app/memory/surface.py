@@ -107,10 +107,12 @@ def set_membership(conn, node_id: str, surface_id: str | None) -> None:
         refresh_counts(conn, surface_id)
 
 
-def refresh_counts(conn, surface_id: str) -> None:
+def refresh_counts(conn, surface_id: str, *, changed: bool = False) -> None:
     count = conn.execute("SELECT COUNT(*) FROM memory_nodes WHERE node_type='memory' AND surface_id=?", (surface_id,)).fetchone()[0]
-    conn.execute("UPDATE memory_nodes SET member_count=?, stale=CASE WHEN user_edited=1 THEN 0 WHEN ?>=2 THEN 1 ELSE stale END, updated_at=? WHERE id=?",
-                 (count, count, now_iso(), surface_id))
+    conn.execute("""UPDATE memory_nodes SET member_count=?,
+        stale=CASE WHEN user_edited=1 THEN 0 WHEN member_count!=? OR ? THEN 1 ELSE stale END,
+        updated_at=CASE WHEN member_count!=? OR ? THEN ? ELSE updated_at END WHERE id=?""",
+                 (count, count, int(changed), count, int(changed), now_iso(), surface_id))
 
 
 def assign_or_create(conn, node_id: str, vectors: dict[str, list[float]] | None = None) -> str | None:
@@ -165,7 +167,7 @@ def surface_similarity(conn, surface_id: str, vec: list[float], vectors: dict[st
 
 def _member_digest(members: list[dict[str, Any]], cap: int = 12, chars: int = 300) -> str:
     lines = []
-    for m in members[:cap]:
+    for m in (members if len(members)<=cap else members[:2]+members[-(cap-2):]):
         text = (m.get("summary") or m.get("content") or "").replace("\n", " ")
         lines.append(f"- [{(m.get('created_at') or '')[:10]}] {text[:chars]}")
     return "\n".join(lines)
@@ -222,8 +224,8 @@ def distill_surface(conn, surface_id: str, force: bool = False, model: str | Non
         conn.execute("UPDATE memory_nodes SET stale=0 WHERE id=?", (surface_id,))
         return one(conn, "SELECT * FROM memory_nodes WHERE id=?", (surface_id,))
     text, method = distill_text(members, model if model is not None else _fast_model())
-    conn.execute("""UPDATE memory_nodes SET title=?, summary=?, content=?, reference_triggers=?, stale=0, member_count=?, updated_at=? WHERE id=?""",
-                 (text["title"][:180], text["core"][:420], text["core"][:2000], text["triggers"][:600], len(members), now_iso(), surface_id))
+    conn.execute("""UPDATE memory_nodes SET title=?, summary=?, content=?, reference_triggers=?, stale=?, member_count=?, updated_at=? WHERE id=?""",
+                 (text["title"][:180], text["core"][:420], text["core"][:2000], text["triggers"][:600], int(not method.startswith("model:") and method!="empty"), len(members), now_iso(), surface_id))
     conn.execute("DELETE FROM memory_embeddings WHERE node_id=?", (surface_id,))
     update_confidence(conn, surface_id)
     out = one(conn, "SELECT * FROM memory_nodes WHERE id=?", (surface_id,)) or {}
@@ -332,8 +334,6 @@ def rebuild(conn, mode: str = "incremental", distill_limit: int = 50, *, cached_
         vectors = store.ensure_embeddings(conn)
     for s in _surface_rows(conn):
         refresh_counts(conn, s["id"])
-        if not cached_only:
-            conn.execute("UPDATE memory_nodes SET stale=0 WHERE id=? AND member_count<2", (s["id"],))
         update_confidence(conn, s["id"], vectors)
     conn.execute("DELETE FROM memory_nodes WHERE node_type=? AND member_count=0 AND user_edited=0", (SURFACE_TYPE,))
     return {"mode": mode, "created": created, "joined": joined, "distilled": len(distilled), "seconds": round(time.perf_counter() - started, 2), **status(conn)}
@@ -400,3 +400,70 @@ def dive(surface_id: str | None = None, query: str | None = None, limit: int = 8
     finally:
         if own:
             conn.close()
+
+
+# Model-assisted maintenance is separate from startup grouping. The existing
+# encrypted graph remains canonical; no shadow vector store is created.
+_MAINTENANCE_LOCK = threading.Lock()
+_MAINTENANCE = {"last_attempt": None, "last_result": None, "running": False}
+
+
+def maintenance_status():
+    from ..runtime.db import get_setting
+    return {**status(), **_MAINTENANCE, "enabled": get_setting("automatic_memory_distill","true")=="true"}
+
+
+def maintain_one():
+    """Snapshot one stale surface, run inference outside a DB transaction,
+    and publish only if neither its members nor user edits have changed."""
+    from contextlib import closing
+    if not _MAINTENANCE_LOCK.acquire(blocking=False):
+        return {"state":"busy"}
+    _MAINTENANCE.update(running=True,last_attempt=now_iso())
+    try:
+        if not (model := _fast_model()):
+            return {"state":"no_model"}
+        with closing(connect()) as db:
+            target=one(db,"SELECT * FROM memory_nodes WHERE node_type='surface' AND stale=1 AND user_edited=0 AND member_count>0 ORDER BY updated_at LIMIT 1")
+            if not target:
+                return {"state":"fresh"}
+            members=_members(db,target["id"])
+            fingerprint=[(m["id"],m.get("updated_at")) for m in members]
+        text,method=distill_text(members,model)
+        if not method.startswith("model:"):
+            return {"state":"deferred","reason":"Local model did not return a valid distillation."}
+        with closing(connect()) as db,db:
+            db.execute("BEGIN IMMEDIATE")
+            current=one(db,"SELECT updated_at,stale,user_edited FROM memory_nodes WHERE id=?",(target["id"],))
+            if not current or current["user_edited"] or not current["stale"] or current["updated_at"]!=target["updated_at"] or fingerprint!=[(m["id"],m.get("updated_at")) for m in _members(db,target["id"])]:
+                return {"state":"changed"}
+            db.execute("UPDATE memory_nodes SET title=?,summary=?,content=?,reference_triggers=?,stale=0,updated_at=? WHERE id=?",
+                (text["title"][:180],text["core"][:420],text["core"][:2000],text["triggers"][:600],now_iso(),target["id"]))
+            db.execute("DELETE FROM memory_embeddings WHERE node_id=?",(target["id"],))
+            from .embedding_jobs import enqueue_embedding_jobs
+            enqueue_embedding_jobs(db,{target["id"]})
+        return {"state":"distilled","surface_id":target["id"]}
+    finally:
+        _MAINTENANCE["running"]=False
+        _MAINTENANCE_LOCK.release()
+
+
+async def maintenance_scheduler():
+    import asyncio
+    from ..chat import runs
+    from ..daily_updates import service as daily
+    from ..runtime.db import get_setting
+    if os.getenv("PODA_BACKGROUND_SURFACES","1")=="0":
+        return
+    await asyncio.sleep(90)
+    while True:
+        try:
+            now=time.monotonic()
+            active=any(run.state=="running" or (run.finished_at and now-run.finished_at<90) for run in list(runs._runs.values()))
+            if get_setting("automatic_memory_distill","true")=="true" and not active and not daily._RUNNING and not inference._chat.lock.locked() and not _STATUS["running"]:
+                _MAINTENANCE["last_result"]=await asyncio.to_thread(maintain_one)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            _MAINTENANCE["last_result"]={"state":"deferred","reason":str(exc)[:200]}
+        await asyncio.sleep(600)
