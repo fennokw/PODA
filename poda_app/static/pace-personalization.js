@@ -30,7 +30,18 @@
             try{await api('/personalize/skills/'+encodeURIComponent(item.id),{method:'DELETE'});toast('Skill removed','ok');refreshSkills();}
             catch(e){toast(errorDetail(e).message,'danger');}
           }},'Delete');
-          skillList.append(el('div',{class:'row'},el('label',{class:'check'},toggle,item.name+' ('+item.category+')'),remove));
+          const evaluation=item.evaluation;
+          const result=el('p',{class:'small muted'},evaluation?
+            'Benchmark: '+evaluation.verdict.replace(/_/g,' ')+' · no skill '+evaluation.results.baseline.passed+'/'+evaluation.cases+
+            ' vs skill '+evaluation.results.with_skill.passed+'/'+evaluation.cases+' · '+
+            (evaluation.results.baseline.elapsed_ms/1000).toFixed(1)+'s → '+(evaluation.results.with_skill.elapsed_ms/1000).toFixed(1)+'s · '+evaluation.model+
+            ' · synthetic fixtures only':'Not evaluated. Use Evaluate before enabling a new skill.');
+          const evaluate=el('button',{class:'btn btn-sm',type:'button',onclick:async()=>{
+            evaluate.disabled=true;result.textContent='Evaluating both conditions using the same local model…';
+            try{await api('/personalize/skills/'+encodeURIComponent(item.id)+'/evaluate',{method:'POST',timeoutMs:600000});await refreshSkills();}
+            catch(e){result.textContent=errorDetail(e).message;evaluate.disabled=false;}
+          }},'Evaluate');
+          skillList.append(el('div',{class:'stack-sm'},el('div',{class:'row'},el('label',{class:'check'},toggle,item.name+' ('+item.category+')'),evaluate,remove),result));
         }
         if(!data.skills?.length)skillList.append(note('No custom skills.'));
       }catch(e){skillList.replaceChildren(note(errorDetail(e).message));}
