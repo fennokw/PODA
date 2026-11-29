@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from ..runtime import config
-from ..runtime.db import connect, now_iso, rows, one, get_setting
+from ..runtime.db import connect, now_iso, rows, one, get_setting, set_setting
 from . import store, layout, retrieval, surface
 from .embedding_jobs import enqueue as enqueue_embedding_jobs, refresh_pending as refresh_pending_embeddings, pending_count
 
@@ -322,7 +322,7 @@ def commit_transaction(req: MemoryCommitRequest) -> dict[str, Any]:
             conn.execute("DELETE FROM memory_embeddings WHERE node_id=?", (node_id,))
         for sid in touched_surfaces:
             if one(conn, "SELECT id FROM memory_nodes WHERE id=?", (sid,)):
-                surface.refresh_counts(conn, sid)
+                surface.refresh_counts(conn, sid, changed=True)
         # Position-only changes and deletes need no llama.cpp. Text changes are queued transactionally
         # and embedded AFTER commit; losing llama.cpp must not roll back a valid memory edit.
         enqueue_embedding_jobs(conn, changed_text)
@@ -458,7 +458,22 @@ def _surface_api(row: dict[str, Any]) -> dict[str, Any]:
 
 @router.get("/memory/surfaces/status")
 def surfaces_status() -> dict[str, Any]:
-    return surface.status()
+    return surface.maintenance_status()
+
+
+class SurfaceMaintenanceSettings(BaseModel):
+    enabled: bool
+
+
+@router.put("/memory/surfaces/maintenance")
+def maintenance_settings(req: SurfaceMaintenanceSettings):
+    set_setting("automatic_memory_distill","true" if req.enabled else "false")
+    return surface.maintenance_status()
+
+
+@router.post("/memory/surfaces/maintenance")
+def maintenance_run():
+    return surface.maintain_one()
 
 
 @router.get("/memory/surfaces")
