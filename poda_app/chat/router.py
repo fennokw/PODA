@@ -314,8 +314,12 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
     attachment = artifacts.requested_name(task_message) if not req.practice and not ephemeral and not blocked and (not previous_proposal or resume_archive) else None
     editing = (inputs.edit_target(task_message, new_files or input_files)
                if not req.practice and not blocked and not artifacts.external_destination(task_message) else None)
-    if sandbox_target and not input_files and not artifacts.creates_attachment(task_message):
+    exact_reexport = bool(not ephemeral and not previous_proposal and not input_files and
+                          artifacts.previous_reply_export(task_message))
+    if sandbox_target and not input_files and not artifacts.creates_attachment(task_message) and not exact_reexport:
         attachment = None
+    if exact_reexport and not attachment:
+        attachment = "poda-output.txt" if re.search(r"\.txt\b|\btext file\b",task_message,re.I) else "poda-output.md"
     if editing and (not attachment or attachment == "poda-output.md"):
         attachment = inputs.edited_name(editing)
     markdown_export = bool(attachment and attachment.lower().endswith((".md", ".mmd")))
@@ -379,7 +383,8 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                 if sandbox_file:
                     break
         filename = sandbox_file or "poda-response.md"
-        metadata = {"workflow_activity": activity, "download_name": "poda-response.md", "trace_id": trace.id}
+        metadata = {"workflow_activity": activity, "download_name": "poda-response.md", "trace_id": trace.id,
+                    "completed": completed}
         if widgets:
             metadata["learning_widgets"] = widgets
         if citations:
@@ -394,6 +399,26 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
 
     async def generate() -> AsyncIterator[str]:
         yield frame("session", {"session_id": session_id, "user_message_id": user_message_id, "build_id": config.BUILD_ID, "work_discussion": is_work, "discussion_mode": discussion_mode})
+        if exact_reexport and attachment and not blocked:
+            def previous_full_reply():
+                with closing(connect()) as db:
+                    return one(db, """SELECT content,metadata_json FROM messages
+                        WHERE session_id=? AND role='assistant' ORDER BY rowid DESC LIMIT 1""", (session_id,))
+            prior = await asyncio.to_thread(previous_full_reply)
+            if not prior:
+                yield frame("error", {"message":"No previous reply remains in this chat. Reopen the original Work Discussion or paste the original text."})
+                return
+            meta = json.loads(prior.get("metadata_json") or "{}")
+            if meta.get("completed") is False:
+                yield frame("error", {"message":"The previous reply was incomplete. Finish it before exporting."})
+                return
+            body = prior["content"]
+            if attachment.lower().endswith(".md"):
+                body = artifacts.markdown_body(body)
+            download = await save_response(body, "verified-export", attach=True, source=(body,"auto"))
+            yield frame("token", {"token":body})
+            yield frame("done", {"model":"verified-export","profile":"verified-tools","download":download,"answer":body})
+            return
         if folder_reply and not task_message:
             download = await save_response(folder_reply, "PODA Projects")
             yield frame("token", {"token": folder_reply})
@@ -736,7 +761,10 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                     system += (" Supply launchers matching the requested platform. If it is a browser-based app, "
                                "provide a self-contained root index.html and PODA will add launchers when missing.")
             else:
-                system += f" Put the complete file source in one fenced {language} code block."
+                if markdown_export and attachment.lower().endswith(".md") and not mermaid_export:
+                    system += " Return raw Markdown without an outer code fence. Preserve every section and use normal fenced code blocks for examples."
+                else:
+                    system += f" Put the complete file source in one fenced {language} code block."
                 if mermaid_export and attachment.lower().endswith(".md"):
                     system += " PODA will wrap the diagram in a Mermaid fence inside the Markdown file."
         user_content = ("Continue the remaining steps of this request using the action receipts: " + task_message if req.resume_workflow else task_message)
@@ -779,6 +807,8 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
             options["num_predict"] = min(int(options.get("num_predict") or 1200), 750)
         stream_options = {}
         progress_at = 0
+        if show_document and not study_mode:
+            options["num_predict"] = max(options.get("num_predict",0), min(12288,max(1200,int(profile["num_ctx"]*.50))))
         if show_archive:
             options["num_predict"] = max(options.get("num_predict", 0), min(12_288, max(2800, int(profile["num_ctx"] * .58))))
             stream_options["format"] = _ARCHIVE_FORMAT
@@ -833,6 +863,11 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                             return
                         yield frame("status", {"message": "saving_archive", "model": model})
                     if show_document:
+                        if chunk.get("done_reason") == "length":
+                            await save_response(final, model, completed=False)
+                            yield frame("token", {"token":final})
+                            yield frame("error", {"message":"The model reached its output limit. The draft was retained, but PODA did not publish it as a complete file. Use a larger model context or split the document."})
+                            return
                         source = artifacts.generated_source(final, attachment, mermaid=mermaid_export)
                         if not source:
                             yield frame("error", {"message": f"The model did not return valid content for {attachment}. Try the export again."})
@@ -847,12 +882,13 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                         final, widgets = learning.extract(final)
                         if not (folder_context and folder_context.get("task_id") and is_work):
                             widgets = [item for item in widgets if item["kind"] != "checklist"]
-                    download = await save_response(final, model, attach=not sandbox_write_proposed, source=source,
+                    download = await save_response(final, model, completed=chunk.get("done_reason") != "length",
+                                                   attach=not sandbox_write_proposed and chunk.get("done_reason") != "length", source=source,
                                                    widgets=widgets, citations=citations) if not ephemeral else None
                     if show_archive:
                         yield frame("token", {"token": download["error"] or _ARCHIVE_READY})
                     yield frame("done", {"model": model, "download": download, "profile": profile["profile"], "learning_widgets": widgets, "source_excerpts": citations,
-                                        "answer": final if (study_mode or turn_sources) and not attachment else None, "eval_count": chunk.get("eval_count"), "eval_duration_ms": round((chunk.get("eval_duration") or 0) / 1e6),
+                                        "answer": final if not show_archive else None, "eval_count": chunk.get("eval_count"), "eval_duration_ms": round((chunk.get("eval_duration") or 0) / 1e6),
                                        "prompt_eval_count": chunk.get("prompt_eval_count"), "speculation": chunk.get("speculation"),
                                         "done_reason": chunk.get("done_reason")})
                     if not ephemeral and profile.get("profile") in {"fast_coding", "deep_coding"} and chunk.get("done_reason") != "length":
