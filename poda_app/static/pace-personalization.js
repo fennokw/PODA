@@ -35,6 +35,7 @@
             'Benchmark: '+evaluation.verdict.replace(/_/g,' ')+' · no skill '+evaluation.results.baseline.passed+'/'+evaluation.cases+
             ' vs skill '+evaluation.results.with_skill.passed+'/'+evaluation.cases+' · '+
             (evaluation.results.baseline.elapsed_ms/1000).toFixed(1)+'s → '+(evaluation.results.with_skill.elapsed_ms/1000).toFixed(1)+'s · '+evaluation.model+
+            ' · mock workflow '+(evaluation.results.with_skill.workflow_passed===true?'passed':evaluation.results.with_skill.workflow_passed===false?'failed':'not tested')+
             ' · synthetic fixtures only':'Not evaluated. Use Evaluate before enabling a new skill.');
           const evaluate=el('button',{class:'btn btn-sm',type:'button',onclick:async()=>{
             evaluate.disabled=true;result.textContent='Evaluating both conditions using the same local model…';
