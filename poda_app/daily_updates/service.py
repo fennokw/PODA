@@ -44,6 +44,7 @@ def ensure_tables(conn):
         UNIQUE(prompt_id, slot_key))""")
     add_column(conn, "daily_prompt_runs", "message_delivery_status", "TEXT NOT NULL DEFAULT 'not_requested'")
     add_column(conn, "daily_prompt_runs", "message_delivery_detail", "TEXT")
+    add_column(conn, "daily_prompt_runs", "phase", "TEXT NOT NULL DEFAULT ''")
     add_column(conn, "daily_prompts", "calendar_write_target", "TEXT")
     add_column(conn, "daily_prompts", "permissions_json", "TEXT NOT NULL DEFAULT '[]'")
     add_column(conn, "daily_prompts", "mail_account_id", "TEXT")
@@ -243,6 +244,20 @@ finally { $icon.Dispose() }
         return False
 
 
+def _run_phase(run_id: str, phase: str) -> None:
+    # Persist only stable operational stage names, never message content.
+    name = re.sub(r'[^a-z_]', '', str(phase or '').lower())[:60]
+    if not name:
+        return
+    db = connect()
+    try:
+        ensure_tables(db)
+        db.execute("UPDATE daily_prompt_runs SET phase=? WHERE id=?", (name, run_id))
+        db.commit()
+    finally:
+        db.close()
+
+
 def _message_delivery_status(run_id: str, status: str, detail: str = '') -> None:
     db = connect()
     try:
@@ -330,6 +345,8 @@ async def execute(run_id:str,task:dict[str,Any]):
                     if line.startswith("data:"):
                         try: payload=json.loads(line[5:].strip())
                         except (ValueError,TypeError): pass
+                if kind=="status":
+                    await asyncio.to_thread(_run_phase, run_id, payload.get("message", ""))
                 if kind=="token": captured.append(str(payload.get("token") or ""))
                 if kind=="error": error=str(payload.get("message") or "Generation failed")
                 if kind=="done": got_done=True
