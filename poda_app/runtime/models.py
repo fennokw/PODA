@@ -192,6 +192,12 @@ def resolve(message: str, mode: str, thinking_level: str, reg: dict[str, Any] | 
     reg = reg or registry()
     profiles = reg["profiles"]
     profile_name = choose_profile(message, mode, thinking_level)
+    try:
+        from .adaptive_routing import select
+        profile_name = select(message, mode, thinking_level, profile_name, profiles)
+    except Exception:
+        # Telemetry cannot make the normal local model router unavailable.
+        pass
     if not profiles.get(profile_name, {}).get("model"):
         profile_name = next((role for role in ("balanced", "fast", "deep") if profiles[role].get("model")), "fast")
     profile = dict(profiles[profile_name])
