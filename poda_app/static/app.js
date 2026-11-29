@@ -63,12 +63,21 @@
 
   // ---------- Shared helpers ----------
   async function* chatEvents(runId, signal) {
-    let cursor = 0;
+    let cursor = 0, failures = 0;
     const path = '/chat/runs/' + encodeURIComponent(runId) + '/stream?after=';
-    for (let attempt = 0; attempt < 3; attempt++) {
-      let reader;
+    // The server emits a heartbeat every ten seconds, including while waiting
+    // for the model. A sliding inactivity watchdog replaces the total deadline.
+    while (!signal.aborted) {
+      let reader, timer, timedOut = false;
+      const connection = new AbortController();
+      const combined = AbortSignal.any([signal, connection.signal]);
+      const arm = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => { timedOut = true; connection.abort(); }, 60000);
+      };
       try {
-        const res = await api(path + cursor, { signal, raw: true });
+        arm();
+        const res = await api(path + cursor, { signal: combined, raw: true, timeoutMs: null });
         if (!res.ok || !res.body) {
           const detail = await res.json().catch(() => null);
           throw new ApiError(res.status, detail?.detail || `HTTP ${res.status}`);
@@ -77,8 +86,12 @@
         const decoder = new TextDecoder();
         let buffer = '';
         for (;;) {
+          arm();
           const { value, done } = await reader.read();
+          clearTimeout(timer);
           if (done) break;
+          if (!value?.length) continue;
+          failures = 0;
           buffer += decoder.decode(value, { stream: true });
           const frames = buffer.split('\n\n');
           buffer = frames.pop() || '';
@@ -98,16 +111,29 @@
           }
         }
       } catch (err) {
-        if (signal.aborted || err.name === 'AbortError' || (err instanceof ApiError && err.status < 500)) throw err;
+        if (signal.aborted || (err instanceof ApiError && err.status < 500 && err.status !== 408)) throw err;
+        if (err.name === 'AbortError' && !timedOut) throw err;
       } finally {
+        clearTimeout(timer);
+        connection.abort();
         await reader?.cancel().catch(() => {});
       }
-      if (attempt < 2) {
-        yield ['reconnecting', {}];
-        await new Promise((resolve) => setTimeout(resolve, 400 * (attempt + 1)));
+      if (signal.aborted) throw new DOMException('Subscription stopped', 'AbortError');
+      failures++;
+      yield ['reconnecting', {}];
+      // A successful heartbeat or token resets failures. Never stop a healthy
+      // long-running server job just because the connection was dropped.
+      if (failures >= 3) {
+        const state = await api('/chat/runs/' + encodeURIComponent(runId), {signal, timeoutMs: 10000}).catch(() => null);
+        if (state && ['running','completed','failed','cancelled'].includes(state.state) && (state.state === 'running' || state.last_event_id > cursor)) {
+          failures = 0;
+        } else if (failures >= 6 || state) {
+          throw new Error('The live connection was lost. Your server-owned response may be saved; reopen the chat to recover it.');
+        }
       }
+      await new Promise(resolve => setTimeout(resolve, Math.min(4000, 400 * Math.max(1, failures))));
     }
-    throw new Error('The chat connection dropped. Reopen this chat to reconnect to the running task.');
+    throw new DOMException('Subscription stopped', 'AbortError');
   }
 
   const chatPhase = {
