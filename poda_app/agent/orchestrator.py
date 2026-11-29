@@ -133,6 +133,10 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
     from ..connectors import research
     allow_public_web = research.should_plan(message, explicit_plugin=workflow_mode=="research")
     disabled = set() if allow_public_web else {name for name in tools.TOOLS if name.startswith("web_")}
+    # Desktop is a separate foreground-only privilege, even with broad file access.
+    desktop_intent = bool(re.search(r"\b(?:click|type into|open (?:the |my )?(?:app|application|browser)|minimi[sz]e|window|accessibility|desktop interaction)\b",message,re.I))
+    if unattended or not (desktop_intent or (allowed_tools and any(name.startswith("desktop_") for name in allowed_tools))):
+        disabled.update(name for name in tools.TOOLS if name.startswith("desktop_"))
     # Do not authorize publishing from a page or file.
     if unattended or not re.search(r"\b(?:push|publish|open|create|submit|raise|make)\b.*\b(?:pull request|draft pr|github|branch)\b", message, re.I | re.S):
         disabled.add("github_publish_patch")
@@ -341,7 +345,7 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
             step = {"tool": name, "args": args, "summary": tools.summarize_args(name, args), "requires_confirmation": bool(spec["requires_confirmation"]), "mutating": bool(spec["mutating"])}
             if spec["mutating"] or spec["requires_confirmation"]:
                 from . import grants
-                if not unattended and grants.broad_access_enabled():
+                if not unattended and not name.startswith("desktop_") and grants.broad_access_enabled():
                     run = tools.execute(name, args, approved=True, session_id=session_id)
                     _record_execution(out, step, run, emit)
                     payload = run["result"].get("result") if run["result"].get("ok") else {"error": run["result"].get("error")}
