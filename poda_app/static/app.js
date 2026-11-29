@@ -1860,14 +1860,17 @@
     setTitle('Messages'); setInspectorTitle('Conversation permissions'); $('#viewCrumb').textContent = 'Access · commands · notifications';
     inspector.replaceChildren(el('p',{class:'small muted'},'PODA sends through your own account. Other participants see your messages, command prefixes, and PODA replies. Contact names require macOS Contacts permission.'));
     const box=el('div',{class:'stack'}); view.append(el('div',{class:'screen stack'},box));
+    let activeSettingsGroup='Apple Messages';
     const label=(name,node)=>el('label',{class:'field'},el('span',{class:'label'},name),node);
     async function refresh(){
       const [state,monitorData]=await Promise.all([api('/messaging/status'),api('/messaging/monitors/config')]);
       box.replaceChildren();
       for(const provider of ['apple','groupme']){
         const saved=state.access[provider]||{chats:[],read:false,write:false};
-        const selected=new Map((saved.chats||[]).map(id=>[id,id]));
-        if(selected.size){try{const known=await api(`/messaging/${provider}/conversations?limit=10000`);for(const c of known.conversations)if(selected.has(c.id))selected.set(c.id,c.name);}catch{/* Keep IDs visible if Contacts or provider is unavailable. */}}
+        // Persisted recipient names are enough to paint the selected list.
+        // A full 10k-message database scan here made Messages and the
+        // Daily Automation recipient settings appear to hang.
+        const selected=new Map((saved.chats||[]).map(id=>[id,(saved.labels||{})[id]||id]));
         const chosen=el('div',{class:'stack-sm'}),found=el('div',{class:'stack-sm'});
         const search=el('input',{class:'input',placeholder:'Search contact name, phone number, or conversation', 'aria-label':`${provider} conversation search`});
         const read=el('input',{type:'checkbox',checked:!!saved.read}),write=el('input',{type:'checkbox',checked:!!saved.write});
@@ -1922,6 +1925,18 @@
       if(window.podaDesktop?.shutdown)background.append(el('button',{class:'btn btn-danger',onclick:async()=>{if(await confirmDialog({title:'Shut down PODA?',body:'Remote commands and scheduled work stop until PODA is reopened.',confirmLabel:'Shut down',danger:true}))await window.podaDesktop.shutdown();}},'Shut down PODA'));
       box.append(section('Background operation',null,background));
       box.append(section('Other messaging apps',null,el('p',{class:'small muted'},state.supported.whatsapp+' '+state.supported.instagram)));
+      const groups=['Apple Messages','GroupMe','Talk to PODA in a conversation','Text notifications','Background operation','Other messaging apps'];
+      const pages=Array.from(box.children);
+      const tabs=el('div',{class:'messages-settings-tabs',role:'tablist','aria-label':'Messages settings'});
+      const selectSettings=(name)=>{
+        activeSettingsGroup=name;
+        pages.forEach((page,index)=>{page.hidden=groups[index]!==name;});
+        for(const tab of tabs.children)tab.setAttribute('aria-selected',String(tab.dataset.category===name));
+      };
+      groups.forEach(name=>tabs.append(el('button',{class:'daily-editor-tab',type:'button',
+        role:'tab','data-category':name,onclick:()=>selectSettings(name)},name)));
+      box.prepend(tabs);
+      selectSettings(activeSettingsGroup);
     }
     try{await refresh();}catch(e){box.replaceChildren(errorNode(e));}
   });
