@@ -51,12 +51,18 @@ class Graph(BaseModel):
     rate: float = Field(ge=0.15, le=4)
 
 
+class Buckling(BaseModel):
+    """Dimensionless, illustrative cross-section diagram for Euler buckling."""
+    title: str = Field(min_length=1, max_length=160)
+    initial_ratio: float = Field(default=1.5, ge=0.3, le=3.0)
+
+
 class Checklist(BaseModel):
     items: list[str] = Field(min_length=1, max_length=50)
 
 
-BLOCK = re.compile(r"^```poda-(quiz|question|graph|plot|checklist)[ \t]*\n(.*?)^\s*```[ \t]*$", re.M | re.S)
-MODELS = {"quiz": Quiz, "question": Question, "graph": Graph, "plot": Plot, "checklist": Checklist}
+BLOCK = re.compile(r"^```poda-(quiz|question|graph|plot|buckling|checklist)[ \t]*\n(.*?)^\s*```[ \t]*$", re.M | re.S)
+MODELS = {"quiz": Quiz, "question": Question, "graph": Graph, "plot": Plot, "buckling": Buckling, "checklist": Checklist}
 QUESTION_LABEL = re.compile(r"\b(?:question|your turn|quick check|try this)[*: ]*:", re.I)
 OPTION = re.compile(r"(?<![^\s*])(?:\*{1,2})?([A-E])[.)](?:\*{1,2})?\s+")
 INTRO = re.compile(
@@ -88,6 +94,9 @@ Use distinct choices, a zero-based correct index, no spoilers in the surrounding
 Use dollar delimiters for math, with properly JSON-escaped backslashes inside a card.
 Include a visual when it clarifies the current step. Use Mermaid for a simple relationship or a fenced poda-plot
 with JSON {"title":"Stress along the bar","x_label":"Position","y_label":"Stress","points":[[0,1],[0.5,0.5],[1,0]]} for a quantitative plot, when you can justify the samples. The user can inspect points.
+For rectangular-column bending and weak-axis geometry, prefer the interactive fenced
+poda-buckling block {"title":"Explore rectangular section stiffness","initial_ratio":1.5}.
+It shows dimensionless hypothetical geometry ONLY; do not claim it copies the uploaded figure.
 For the normalized first-order step response only, use an interactive fenced poda-graph
 {"title":"First-order step response","rate":1.0} for 1-exp(-rate*t).
 """
