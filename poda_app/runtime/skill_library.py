@@ -52,7 +52,20 @@ def hint_for_task(task: str, *, coding: bool = False, categories: tuple[str, ...
 
 @router.get("")
 def list_skills():
-    return {"skills":library(), "policy":"Stored locally; only explicitly enabled markdown can guide routing; never executable"}
+    from .skill_evaluation import latest
+    return {"skills":[{**skill,"evaluation":latest(skill["id"])} for skill in library()],
+            "policy":"Stored locally; only explicitly enabled markdown can guide routing; never executable"}
+
+
+@router.post("/{skill_id}/evaluate")
+def evaluate_skill(skill_id: str):
+    from .skill_evaluation import evaluate
+    try:
+        return evaluate(skill_id)
+    except KeyError as exc:
+        raise HTTPException(404,str(exc)) from exc
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(409,str(exc)) from exc
 
 
 @router.post("")
@@ -128,6 +141,9 @@ def delete(skill_id: str):
     try:
         ensure_tables(db)
         result=db.execute("DELETE FROM user_skill_library WHERE id=?",(skill_id,))
+        from .skill_evaluation import ensure_tables as ensure_evaluations
+        ensure_evaluations(db)
+        db.execute("DELETE FROM skill_evaluations WHERE skill_id=?",(skill_id,))
         db.commit()
         if not result.rowcount:raise HTTPException(404,detail="Skill not found")
     finally:db.close()
