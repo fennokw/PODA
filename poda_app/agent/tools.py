@@ -188,7 +188,7 @@ def _load_extensions() -> None:
             "handler": research.search, "schema": _schema({"query": _str("Public search terms"), "limit": _int("Results to return", 1, 8)}, ["query"])},
     }, {
         "public_web": (lambda _: research.status()["enabled"] and not egress.offline_mode(), "Enable public web in Files & access and turn off offline mode."),
-        "public_search": (lambda _: all(research.status().values()) and not egress.offline_mode(), "Enable public web and configure an online search key in Files & access."),
+        "public_search": (lambda _: research.status()["enabled"] and research.status()["search"] and not egress.offline_mode(), "Enable public web and configure an online search key in Files & access."),
     })
     from ..connectors.messaging import tools as messaging_tools
     register_extension(messaging_tools.TOOLS, messaging_tools.NEEDS)
