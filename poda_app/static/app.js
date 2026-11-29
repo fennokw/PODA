@@ -282,8 +282,7 @@
     const slashMenu = window.PODAChatCommands?.mount(textarea, () => askState.sessionId);
     const voiceInput=el('input',{type:'file',accept:'.wav,audio/wav',hidden:true});
     const voiceBtn=el('button',{type:'button',class:'btn btn-ghost btn-sm',hidden:true,title:'Transcribe a local 16 kHz PCM WAV recording'},'Voice file');
-    let canSpeak=false;
-    api('/connections/voice').then(state=>{voiceBtn.hidden=!state.transcribe;canSpeak=state.speak;}).catch(()=>{});
+    const voiceState=api('/connections/voice').then(state=>{voiceBtn.hidden=!state.transcribe;return state;}).catch(()=>null);
     voiceBtn.onclick=()=>voiceInput.click();
     voiceInput.onchange=async()=>{
       const audio=voiceInput.files?.[0];voiceInput.value='';
@@ -294,11 +293,14 @@
     };
     function addSpeak(row,content){
       if(!content||row.querySelector('[data-speak]'))return;
+      const label=content.length>16000?'Read first 16,000 characters':'Read aloud';
       const button=el('button',{type:'button',class:'btn btn-ghost btn-sm','data-speak':'1',onclick:async()=>{
         button.disabled=true;button.textContent='Speaking…';
         try{await api('/connections/voice/speak',{method:'POST',body:{text:content.slice(0,16000)},timeoutMs:200000});}
-        catch(e){toast(errorDetail(e).message,'danger');}finally{button.disabled=false;button.textContent='Read aloud';}
-      }},'Read aloud');
+        catch(e){toast(errorDetail(e).message,'danger');}finally{button.disabled=false;button.textContent=label;}
+      }},label);
+      button.hidden=true;
+      voiceState.then(state=>{button.hidden=!state?.speak;});
       row.append(button);
     }
     const composer = el('form', { class: 'composer' }, fileInput, voiceInput, draftAttachments, slashMenu?.field || textarea,
