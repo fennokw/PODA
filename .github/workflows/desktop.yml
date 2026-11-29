@@ -48,13 +48,13 @@ jobs:
             exit 1
           }
           ditto -c -k --sequesterRsrc --keepParent "$bundle" ../dist/PODA-macOS-arm64.zip
-      - name: Validate daily automation and guided-learning regressions
+      - name: Validate automation, learning and OpenJarvis integration regressions
         env:
           PODA_DATA_DIR: ${{ runner.temp }}/poda-refinement-tests
           PODA_DB_KEY_HEX: '0000000000000000000000000000000000000000000000000000000000000001'
         run: |
           runtime="$(find "$RUNNER_TEMP/poda-mac-smoke/desktop-runtime" -name .ready -print -quit)"
-          "${runtime%/.ready}/bin/python" -m pytest -q tests/test_daily_learning_refinement.py
+          "${runtime%/.ready}/bin/python" -m pytest -q tests/test_daily_learning_refinement.py tests/test_openjarvis_integration.py tests/test_messaging.py tests/test_daily_automation_v091.py tests/test_daily_scheduling.py tests/test_software_skills.py
       - name: Verify managed Hindsight memory on macOS
         env:
           PODA_TEST_NATIVE_HINDSIGHT: '1'
