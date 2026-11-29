@@ -85,6 +85,8 @@ def remove(id:str):
 async def run_now(id:str):
     task=next((t for t in service.tasks() if t["id"]==id),None)
     if not task:raise HTTPException(status_code=404,detail="Daily prompt not found")
+    if not task["enabled"]:
+        raise HTTPException(status_code=409,detail="Resume the automation before running it.")
     if service.is_running(id):
         raise HTTPException(status_code=409,detail="This automation is already running. Check its run history.")
     run_id=str(uuid.uuid4())
@@ -96,7 +98,7 @@ async def run_now(id:str):
                    (run_id,id,"manual:"+run_id,datetime.now(timezone.utc).isoformat(),task["updated_at"]))
         db.commit()
     finally:db.close()
-    asyncio.create_task(service.execute(run_id,task),name="poda-daily-"+run_id[:8])
+    service.launch(run_id,task)
     return {"run_id":run_id,"state":"queued"}
 
 @router.get("/runs/{run_id}")
@@ -105,3 +107,15 @@ def result(run_id:str):
     match=next((r for r in runs if r["id"]==run_id),None)
     if not match:raise HTTPException(status_code=404,detail="Daily update run not found")
     return {"run":match}
+
+
+@router.post("/runs/{run_id}/resume")
+async def resume_run(run_id: str):
+    try:
+        task=service.claim_resume(run_id)
+    except KeyError as exc:
+        raise HTTPException(404,str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409,str(exc)) from exc
+    service.launch(run_id,task)
+    return {"run_id":run_id,"state":"queued"}
