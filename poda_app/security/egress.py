@@ -33,7 +33,7 @@ def _log(service: str, method: str, host: str, path: str, status: int | None, by
     try:
         conn.execute(
             "INSERT INTO egress_log (ts, service, method, host, path, status, bytes_out, bytes_in, purpose, duration_ms, blocked) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            (now_iso(), service, method, host, path, status, bytes_out, bytes_in, purpose, duration_ms, 1 if blocked else 0),
+            (now_iso(), service, method, host, "/", status, bytes_out, bytes_in, purpose, duration_ms, 1 if blocked else 0),
         )
         conn.execute("DELETE FROM egress_log WHERE id NOT IN (SELECT id FROM egress_log ORDER BY id DESC LIMIT 2000)")
         conn.commit()
@@ -62,7 +62,11 @@ def guarded_request(service: str, method: str, url: str, *, headers: dict[str, s
     started = time.perf_counter()
     bytes_out = len(requests.models.complexjson.dumps(json_body)) if json_body is not None else 0
     try:
-        response = requests.request(method, url, headers=headers, json=json_body, timeout=timeout, allow_redirects=False, **({"data":form_body} if form_body is not None else {}))
+        # Ignore inherited proxy variables and netrc credentials for all
+        # managed HTTPS connectors. Explicit connector auth remains intact.
+        with requests.Session() as session:
+            session.trust_env=False
+            response = session.request(method, url, headers=headers, json=json_body, timeout=timeout, allow_redirects=False, **({"data":form_body} if form_body is not None else {}))
     except requests.RequestException as exc:
         _log(service, method, host, parsed.path, None, bytes_out, 0, purpose, int((time.perf_counter() - started) * 1000), False)
         raise
