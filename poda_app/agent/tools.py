@@ -190,7 +190,7 @@ def _load_extensions() -> None:
             "handler": research.search, "schema": _schema({"query": _str("Public search terms"), "limit": _int("Results to return", 1, 8)}, ["query"])},
     }, {
         "public_web": (lambda _: research.status()["enabled"] and not egress.offline_mode(), "Enable public web in Files & access and turn off offline mode."),
-        "public_search": (lambda _: research.status()["enabled"] and research.status()["search"] and not egress.offline_mode(), "Enable public web and configure an online search key in Files & access."),
+        "public_search": (lambda _: research.status()["enabled"] and (research.status().get("provider","free")!="brave" or research.status()["search"]) and not egress.offline_mode(), "Enable public web; use free discovery, local SearXNG or an optional configured Brave key."),
     })
     from ..connectors import desktop_access
     register_extension({
