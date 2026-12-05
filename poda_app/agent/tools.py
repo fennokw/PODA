@@ -184,12 +184,23 @@ def _load_extensions() -> None:
     register_extension({
         "web_read": {"description": "Open an explicitly requested or relevant public HTTPS source. Returns the final URL and exact text excerpts. Use for evidence and versioned docs.", "mutating": False, "requires_confirmation": False, "needs": "public_web",
             "handler": research.read, "schema": _schema({"url": _str("Public HTTPS source URL"), "topic": _str("Question or relevant terms to select passages")}, ["url"])},
+        "web_weather": {"description": "Get a real public forecast for a city the user names; specify the requested city, not private coordinates or an address. Returns location and dated forecast. No search key required.", "mutating": False, "requires_confirmation": False, "needs": "public_web",
+            "handler": research.weather, "schema": _schema({"city": _str("Public city name, e.g. Boston"), "days": _int("Forecast days starting today", 1, 7)}, ["city"])},
         "web_search": {"description": "Search the public internet when requested. Use a minimal public query and never include private content or credentials. Open the main results for evidence.", "mutating": False, "requires_confirmation": False, "needs": "public_search",
             "handler": research.search, "schema": _schema({"query": _str("Public search terms"), "limit": _int("Results to return", 1, 8)}, ["query"])},
     }, {
         "public_web": (lambda _: research.status()["enabled"] and not egress.offline_mode(), "Enable public web in Files & access and turn off offline mode."),
-        "public_search": (lambda _: all(research.status().values()) and not egress.offline_mode(), "Enable public web and configure an online search key in Files & access."),
+        "public_search": (lambda _: research.status()["enabled"] and research.status()["search"] and not egress.offline_mode(), "Enable public web and configure an online search key in Files & access."),
     })
+    from ..connectors import desktop_access
+    register_extension({
+        "desktop_inspect":{"description":"Read window names or named accessible elements of an explicitly granted macOS app. Only for user-requested UI interaction.","mutating":False,"requires_confirmation":False,"needs":"native_desktop",
+            "handler":desktop_access.inspect,"schema":_schema({"app":_str("Exact granted app name"),"window":_str("Exact window title; omit to list windows")},["app"])},
+        "desktop_open":{"description":"Open an explicitly granted application. Always needs interactive approval.","mutating":True,"requires_confirmation":True,"needs":"native_desktop",
+            "handler":desktop_access.open_app,"schema":_schema({"app":_str("Exact granted app name")},["app"])},
+        "desktop_action":{"description":"Click a uniquely named accessible button, replace a uniquely named non-secure text field, or minimize a specific foreground window. Inspect first. Always requires interactive approval.","mutating":True,"requires_confirmation":True,"needs":"native_desktop",
+            "handler":desktop_access.act,"schema":_schema({"app":_str("Exact granted app name"),"window":_str("Exact foreground window title"),"action":{"type":"string","enum":["click","type","minimize"]},"element":_str("Exact accessibility name, except minimize"),"text":_str("Exact text for field replacement")},["app","window","action"])}
+    },{"native_desktop":(lambda _:desktop_access.available(),"Enable named apps in Files & access → Desktop interaction (macOS only).")})
     from ..connectors.messaging import tools as messaging_tools
     register_extension(messaging_tools.TOOLS, messaging_tools.NEEDS)
     from ..workload import tools as workload_tools

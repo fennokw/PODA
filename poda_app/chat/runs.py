@@ -48,6 +48,7 @@ class ChatRun:
     task: asyncio.Task | None = None
     condition: asyncio.Condition = field(default_factory=asyncio.Condition)
     partial: list[str] = field(default_factory=list)
+    terminal_seen: bool = False
 
     async def append(self, frame: str) -> None:
         if not frame:
@@ -67,6 +68,8 @@ class ChatRun:
             self.events.append((event_id, frame))
             if len(self.events) > MAX_EVENT_COUNT:
                 del self.events[:len(self.events) - MAX_EVENT_COUNT]
+            if header in {"event: done","event: error"}:
+                self.terminal_seen = True
             if frame.startswith("event: error"):
                 self.state = "failed"
             if frame.startswith("event: token"):
@@ -123,7 +126,10 @@ async def _generate(run: ChatRun, req: ChatRequest, files: tuple[InputFile, ...]
                 continue
             await run.append(frame)
         if run.state == "running":
-            run.state = "completed"
+            if not run.terminal_seen:
+                await run.append(sse("error", {"message":"The server response ended before its final result was available. Reopen the discussion to review any saved output."}))
+            else:
+                run.state = "completed"
     except asyncio.CancelledError:
         run.state = "cancelled"
         partial = "".join(run.partial).strip()

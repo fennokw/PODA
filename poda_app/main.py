@@ -17,6 +17,8 @@ from .runtime.router import router as runtime_router
 from .memory.router import router as memory_router
 from .memory.knowledge_router import router as knowledge_router
 from .connectors.research_router import router as research_router
+from .connectors.desktop_access import router as desktop_access_router
+from .connectors.voice import router as voice_router
 from .connectors.github.router import router as github_router
 from .chat import discussions
 from .chat.router import router as chat_router
@@ -69,6 +71,7 @@ async def lifespan(app: FastAPI):
     discussions.clear_old_caches()
     print(f"[PODA] v{config.VERSION} build {config.BUILD_ID} data={config.DATA_DIR} encryption={STARTUP_REPORT.get('encryption_status', {}).get('database_encrypted_on_disk')}")
     runner = asyncio.create_task(daily_service.scheduler(), name='poda-daily-scheduler')
+    surface_runner = asyncio.create_task(surface.maintenance_scheduler(),name="poda-memory-maintenance")
     memory_runner = asyncio.create_task(background_sync(),name='poda-hindsight-sync')
     message_runner = asyncio.create_task(messaging_scheduler(),name='poda-messaging-scheduler')
     notification_runner = asyncio.create_task(notification_scheduler(), name='poda-notification-scheduler')
@@ -77,11 +80,12 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         runner.cancel()
+        surface_runner.cancel()
         memory_runner.cancel()
         message_runner.cancel()
         notification_runner.cancel()
         capability_runner.cancel()
-        for running in (runner, memory_runner, message_runner, notification_runner, capability_runner):
+        for running in (runner, surface_runner, memory_runner, message_runner, notification_runner, capability_runner):
             try: await running
             except asyncio.CancelledError: pass
         await asyncio.to_thread(inference.shutdown)
@@ -90,7 +94,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title=config.APP_NAME, version=config.VERSION, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.middleware("http")(security_middleware)
 
-for r in (runtime_router, github_router, research_router, memory_router, chat_router, chat_runs_router, agent_router, sandbox_router, planner_router, pace_router, workload_router, privacy_router, notion_router, calendar_router, email_router, software_router, imports_router, project_manager_router, model_manager_router, daily_updates_router, skills_router, adaptive_router, hindsight_router, knowledge_router, messaging_router):
+for r in (runtime_router, github_router, research_router, desktop_access_router, voice_router, memory_router, chat_router, chat_runs_router, agent_router, sandbox_router, planner_router, pace_router, workload_router, privacy_router, notion_router, calendar_router, email_router, software_router, imports_router, project_manager_router, model_manager_router, daily_updates_router, skills_router, adaptive_router, hindsight_router, knowledge_router, messaging_router):
     app.include_router(r)
 
 

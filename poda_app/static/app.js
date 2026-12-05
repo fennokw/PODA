@@ -63,12 +63,21 @@
 
   // ---------- Shared helpers ----------
   async function* chatEvents(runId, signal) {
-    let cursor = 0;
+    let cursor = 0, failures = 0;
     const path = '/chat/runs/' + encodeURIComponent(runId) + '/stream?after=';
-    for (let attempt = 0; attempt < 3; attempt++) {
-      let reader;
+    // The server emits a heartbeat every ten seconds, including while waiting
+    // for the model. A sliding inactivity watchdog replaces the total deadline.
+    while (!signal.aborted) {
+      let reader, timer, timedOut = false;
+      const connection = new AbortController();
+      const combined = AbortSignal.any([signal, connection.signal]);
+      const arm = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => { timedOut = true; connection.abort(); }, 60000);
+      };
       try {
-        const res = await api(path + cursor, { signal, raw: true });
+        arm();
+        const res = await api(path + cursor, { signal: combined, raw: true, timeoutMs: null });
         if (!res.ok || !res.body) {
           const detail = await res.json().catch(() => null);
           throw new ApiError(res.status, detail?.detail || `HTTP ${res.status}`);
@@ -77,8 +86,11 @@
         const decoder = new TextDecoder();
         let buffer = '';
         for (;;) {
+          arm();
           const { value, done } = await reader.read();
+          clearTimeout(timer);
           if (done) break;
+          if (!value?.length) continue;
           buffer += decoder.decode(value, { stream: true });
           const frames = buffer.split('\n\n');
           buffer = frames.pop() || '';
@@ -93,21 +105,35 @@
             let data;
             try { data = JSON.parse(dataText); } catch { continue; }
             if (id) cursor = id;
+            failures = 0;
             yield [event, data];
             if (event === 'done' || event === 'error' || (event === 'status' && data.message === 'cancelled')) return;
           }
         }
       } catch (err) {
-        if (signal.aborted || err.name === 'AbortError' || (err instanceof ApiError && err.status < 500)) throw err;
+        if (signal.aborted || (err instanceof ApiError && err.status < 500 && err.status !== 408)) throw err;
+        if (err.name === 'AbortError' && !timedOut) throw err;
       } finally {
+        clearTimeout(timer);
+        connection.abort();
         await reader?.cancel().catch(() => {});
       }
-      if (attempt < 2) {
-        yield ['reconnecting', {}];
-        await new Promise((resolve) => setTimeout(resolve, 400 * (attempt + 1)));
+      if (signal.aborted) throw new DOMException('Subscription stopped', 'AbortError');
+      failures++;
+      yield ['reconnecting', {}];
+      // A successful heartbeat or token resets failures. Never stop a healthy
+      // long-running server job just because the connection was dropped.
+      if (failures >= 3) {
+        const state = await api('/chat/runs/' + encodeURIComponent(runId), {signal, timeoutMs: 10000}).catch(() => null);
+        if (state && ['running','completed','failed','cancelled'].includes(state.state) && (state.state === 'running' || state.last_event_id > cursor)) {
+          failures = 0;
+        } else if (failures >= 6 || state) {
+          throw new Error('The live connection was lost. Your server-owned response may be saved; reopen the chat to recover it.');
+        }
       }
+      await new Promise(resolve => setTimeout(resolve, Math.min(4000, 400 * Math.max(1, failures))));
     }
-    throw new Error('The chat connection dropped. Reopen this chat to reconnect to the running task.');
+    throw new DOMException('Subscription stopped', 'AbortError');
   }
 
   const chatPhase = {
@@ -254,8 +280,31 @@
     };
     const memoryToggle = el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: askState.useMemory, onchange: (e) => { askState.useMemory = e.target.checked; } }), 'Use memory');
     const slashMenu = window.PODAChatCommands?.mount(textarea, () => askState.sessionId);
-    const composer = el('form', { class: 'composer' }, fileInput, draftAttachments, slashMenu?.field || textarea,
-      el('div', { class: 'composer-bar' }, attachBtn, slashMenu?.trigger, slashMenu?.pluginTrigger,
+    const voiceInput=el('input',{type:'file',accept:'.wav,audio/wav',hidden:true});
+    const voiceBtn=el('button',{type:'button',class:'btn btn-ghost btn-sm',hidden:true,title:'Transcribe a local 16 kHz PCM WAV recording'},'Voice file');
+    const voiceState=api('/connections/voice').then(state=>{voiceBtn.hidden=!state.transcribe;return state;}).catch(()=>null);
+    voiceBtn.onclick=()=>voiceInput.click();
+    voiceInput.onchange=async()=>{
+      const audio=voiceInput.files?.[0];voiceInput.value='';
+      if(!audio||askState.controller)return;
+      const form=new FormData();form.append('file',audio,audio.name);voiceBtn.disabled=true;
+      try{const result=await api('/connections/voice/transcribe',{method:'POST',body:form,timeoutMs:240000});textarea.value+=(textarea.value?' ':'')+result.text;textarea.focus();toast('Local transcript ready. Review before sending.','ok');}
+      catch(e){toast(errorDetail(e).message,'danger');}finally{voiceBtn.disabled=false;}
+    };
+    function addSpeak(row,content){
+      if(!content||row.querySelector('[data-speak]'))return;
+      const label=content.length>16000?'Read first 16,000 characters':'Read aloud';
+      const button=el('button',{type:'button',class:'btn btn-ghost btn-sm','data-speak':'1',onclick:async()=>{
+        button.disabled=true;button.textContent='Speaking…';
+        try{await api('/connections/voice/speak',{method:'POST',body:{text:content.slice(0,16000)},timeoutMs:200000});}
+        catch(e){toast(errorDetail(e).message,'danger');}finally{button.disabled=false;button.textContent=label;}
+      }},label);
+      button.hidden=true;
+      voiceState.then(state=>{button.hidden=!state?.speak;});
+      row.append(button);
+    }
+    const composer = el('form', { class: 'composer' }, fileInput, voiceInput, draftAttachments, slashMenu?.field || textarea,
+      el('div', { class: 'composer-bar' }, attachBtn, voiceBtn, slashMenu?.trigger, slashMenu?.pluginTrigger,
         seg('Model', [['auto', 'Auto'], ['fast', 'Fast'], ['advanced', 'Advanced'], ['deep', 'Deep']], askState.mode, (v) => { askState.mode = v; }),
         (() => { const w = seg('Thinking', [['fast', 'Quick'], ['balanced', 'Balanced'], ['deep', 'Deep think']], askState.thinking, (v) => { askState.thinking = v; }); const deep = $$('button', w)[2]; if (deep) deep.title = 'Also reads in-depth memory (the full question and answer pairs behind each surface memory)'; return w; })(),
         memoryToggle, el('span', { class: 'spacer' }), el('button', { class: 'btn btn-ghost', type: 'button', title: 'Start a fresh conversation. Nothing is deleted: this chat stays in your memory web and can be recalled later.', onclick: () => newChat() }, 'New chat'), stopBtn, sendBtn));
@@ -550,7 +599,7 @@
       renderLearning(wrap, metaRow, m);
       if (!m.content && (m.widgets?.length || m.sources?.length)) $('.bubble', wrap)?.setAttribute('hidden', '');
       addDownload(metaRow, m.download, askState.sessionId);
-      if(m.role==='assistant')addTraceFeedback(metaRow,m.traceId);
+      if(m.role==='assistant'){addTraceFeedback(metaRow,m.traceId);addSpeak(metaRow,m.content);}
       return wrap;
     }
     let earlier;
@@ -829,6 +878,7 @@
                   } catch (error) { imageStatus.textContent = `Could not create PNG: ${error.message}`; addDownload(metaRow, data.download, askState.sessionId); }
                 } else addDownload(metaRow, data.download, askState.sessionId);
                 addTraceFeedback(metaRow,data.trace_id);
+                addSpeak(metaRow,full);
                 askState.transcript.push({ role: 'assistant', content: full, at: new Date().toISOString(), download: data.download, widgets:data.learning_widgets, sources:data.source_excerpts,
                   id:data.download?.message_id,traceId:data.trace_id });
                 break;
@@ -1023,6 +1073,18 @@
       el('div', { class: 'stack-sm' }, el('h3', {}, 'Supported exports'),
         el('p', { class: 'small muted' }, 'Official ChatGPT exports with conversations.json and Claude exports containing conversations/chat_messages. Nested JSON exports are detected heuristically. Attachments are ignored.')));
     await refreshHistory();
+    const maintenanceBox = el('div',{class:'stack-sm'});
+    view.querySelector('.screen')?.append(section('Memory freshness','Second Brain maintenance',maintenanceBox));
+    async function refreshMaintenance(){
+      await load(maintenanceBox,async()=>{
+        const state=await api('/memory/surfaces/status');
+        const toggle=el('input',{type:'checkbox',checked:state.enabled});
+        toggle.onchange=async()=>{try{await api('/memory/surfaces/maintenance',{method:'PUT',body:{enabled:toggle.checked}});await refreshMaintenance();}catch(e){toast(errorDetail(e).message,'danger');}};
+        const refresh=el('button',{class:'btn btn-sm',type:'button',onclick:async()=>{refresh.disabled=true;try{const result=await api('/memory/surfaces/maintenance',{method:'POST'});toast('Memory maintenance: '+result.state,'ok');}catch(e){toast(errorDetail(e).message,'danger');}finally{await refreshMaintenance();}}},'Refresh one stale memory now');
+        return el('div',{class:'stack-sm'},el('label',{class:'check'},toggle,'Refresh stale surface memories automatically during idle time'),kv([['Stale surfaces',String(state.stale)],['Total surfaces',String(state.surfaces)],['Last attempt',state.last_attempt?fmtTime(state.last_attempt):'Not run yet'],['Latest result',state.last_result?.state||'—']]),refresh,el('p',{class:'small muted'},'Uses the local model in bounded batches, preserves user-edited surfaces and source exchanges, and does not run a full graph rebuild.'));
+      });
+    }
+    refreshMaintenance();
     if (window.PODAPace?.mount) await window.PODAPace.mount(view, inspector);
   });
 
@@ -1524,7 +1586,31 @@
       try { await api('/agent/grants', { method: 'POST', body: { root_path: fd.get('root_path'), mode: fd.get('mode'), label: fd.get('label') || null, allow_execute: fd.get('allow_execute') === 'on', ttl_minutes: +fd.get('ttl_minutes') || null } }); form.reset(); syncGrantMode(); toast('Access granted.', 'ok'); refresh(); }
       catch (err) { toast(errorDetail(err).message, 'danger'); }
     });
-    const githubBox = el('div');
+    const githubBox = el('div'); const desktopAccessBox = el('div');
+    async function drawDesktopAccess(){
+      await load(desktopAccessBox,async()=>{
+        const state=await api('/connections/desktop');
+        if(!state.supported)return el('p',{class:'small muted'},'Native accessibility interaction is available only on macOS.');
+        const enabled=el('input',{type:'checkbox',checked:state.enabled});
+        const apps=el('textarea',{class:'input',rows:3,placeholder:'Calendar\nMail\nSafari'},(state.apps||[]).join('\n'));
+        const save=el('button',{type:'button',class:'btn btn-primary',onclick:async()=>{
+          if(enabled.checked&&!(await confirmDialog({title:'Allow native app inspection?',body:'PODA may inspect named UI elements of the selected apps. Every click, field change and app open still requires interactive confirmation. macOS may request Accessibility and Automation permissions.',confirmLabel:'Save scoped access'})))return;
+          try{await api('/connections/desktop',{method:'PUT',body:{enabled:enabled.checked,apps:apps.value.split('\n').map(s=>s.trim()).filter(Boolean)}});toast('Desktop scope saved','ok');drawDesktopAccess();}catch(e){toast(errorDetail(e).message,'danger');}
+        }},'Save desktop access');
+        return el('div',{class:'stack-sm'},el('label',{class:'check'},enabled,'Allow native desktop interaction'),el('label',{class:'field'},el('span',{class:'label'},'Exact application names (one per line)'),apps),el('p',{class:'small muted'},'Named accessibility controls only. Bring the intended app and window to the foreground before approving an action. No background control, password fields, arbitrary scripts, or global clicks.'),save);
+      });
+    }
+    drawDesktopAccess();
+    const voiceBox=el('div');
+    async function drawVoice(){
+      await load(voiceBox,async()=>{
+        const state=await api('/connections/voice');
+        const model=el('input',{class:'input',value:state.model_path||'',placeholder:'~/Models/ggml-base.en.bin'});
+        const save=el('button',{type:'button',class:'btn btn-primary',onclick:async()=>{try{await api('/connections/voice',{method:'PUT',body:{model_path:model.value}});toast('Local voice settings saved','ok');drawVoice();}catch(e){toast(errorDetail(e).message,'danger');}}},'Save voice settings');
+        return el('div',{class:'stack-sm'},kv([['Native read aloud',state.speak?'Available':'Unavailable'],['Whisper CLI',state.whisper_installed?'Installed':'Install whisper.cpp locally'],['Transcription',state.transcribe?'Ready':'Model needed']]),el('label',{class:'field'},el('span',{class:'label'},'Local Whisper GGML model path'),model),save,el('p',{class:'small muted'},'No cloud speech service. In Chat, use Voice file to transcribe a 16 kHz PCM WAV recording and review its text before sending. Read aloud uses the installed macOS voice. No passive microphone capture.'));
+      });
+    }
+    drawVoice();
     const webBox = el('div');
     function connectorForms() {
       return Promise.all([
@@ -1555,18 +1641,19 @@
           const state = await api('/connections/web');
           const form = el('form', {class:'stack-sm'},
             el('label', {class:'check'}, el('input', {type:'checkbox', name:'enabled', checked:state.enabled}), 'Read public web pages and PDFs'),
+            el('label', {class:'check'}, el('input', {type:'checkbox', name:'automatic', checked:state.automatic!==false}), 'Automatically use public web when helpful (no @web needed)'),
             el('label', {}, state.search ? 'Replace saved Brave Search API key' : 'Brave Search API key (optional)',
               el('input', {class:'input', type:'password', name:'search_key', autocomplete:'off'})),
-            el('p', {class:'small muted'}, 'Search sends the query to Brave. Page reading sends requests to the selected public sites. PODA inference stays local.'),
+            el('p', {class:'small muted'}, 'Search sends public query terms to Brave (a search key is needed for discovery). Page reading sends requests to public sites. Automatic mode uses the same permissions and respects Offline Mode. Say “do not browse” to opt out for a request. PODA inference stays local.'),
             el('div', {class:'row'}, el('button', {class:'btn btn-primary', type:'submit'}, 'Save web settings'),
               state.search ? el('button', {class:'btn btn-sm', type:'button', onclick:async () => {
-                try { await api('/connections/web', {method:'PUT', body:{enabled:form.elements.enabled.checked, search_key:''}}); connectorForms(); }
+                try { await api('/connections/web', {method:'PUT', body:{enabled:form.elements.enabled.checked, automatic:form.elements.automatic.checked, search_key:''}}); connectorForms(); }
                 catch (err) { toast(errorDetail(err).message, 'danger'); }
               }}, 'Remove search key') : null));
           form.onsubmit = async event => {
             event.preventDefault();
             const data = new FormData(form);
-            const body = {enabled:data.has('enabled')};
+            const body = {enabled:data.has('enabled'),automatic:data.has('automatic')};
             if (data.get('search_key')) body.search_key = data.get('search_key');
             try { await api('/connections/web', {method:'PUT', body}); toast('Web settings saved.', 'ok'); connectorForms(); }
             catch (err) { toast(errorDetail(err).message, 'danger'); }
@@ -1612,6 +1699,8 @@
         el('div', { class: 'row' }, upload, uploadButton), sandboxBox),
       el('div', { class: 'grid-main-side' }, section('File and path grants', 'scoped access to your files', grantsBox), section('Grant access', null, form)),
       el('div', { class: 'grid-2' }, section('GitHub workspace', null, githubBox), section('Web research', null, webBox)),
+      section('Desktop interaction', 'macOS foreground approval', desktopAccessBox),
+      section('Voice', 'on-device speech', voiceBox),
       el('div', { class: 'grid-2' }, section('Tool registry', 'what the agent can call', toolsBox), section('Pending proposals', 'awaiting your approval', proposalsBox)),
       section('Action history', null, receiptsBox),
       el('a', { class: 'btn text-link', href: '#/addons' }, 'Find program tools and skills in Add-ons')));

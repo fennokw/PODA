@@ -110,10 +110,9 @@ def generated_source(reply: str, name: str, *, mermaid: bool = False) -> tuple[s
     if ext == "zip":
         body = file_body(reply, "output.json")
         return (body, "auto") if body else None
-    if ext in {"md", "mmd"}:
+    if ext == "mmd" or (ext == "md" and mermaid):
         body = _mermaid_source(reply, markdown=ext == "md")
-        if body or mermaid or ext == "mmd":
-            return (body, "auto") if body else None
+        return (body, "auto") if body else None
     if ext in DOCUMENT_INPUT:
         fmt = "md" if DOCUMENT_INPUT[ext] == "markdown" else "csv"
         if ext == "xlsx":
@@ -140,7 +139,7 @@ def _mermaid_source(reply: str, *, markdown: bool) -> str | None:
         return diagrams[0] + "\n"
     # A Markdown wrapper is the requested document. Otherwise, use just the
     # diagram blocks and leave model commentary outside the exported file.
-    if any(block["language"].lower() in FORMATS["md"] for block in _FENCE.finditer(reply)) and _FENCE.search(body):
+    if re.match(r"^\s*(?:`{3,}|~{3,})(?:markdown|md)\s*\n",reply,re.I) and _FENCE.search(body):
         return body
     return "\n\n".join(f"```mermaid\n{diagram}\n```" for diagram in diagrams) + "\n"
 
@@ -150,11 +149,65 @@ def saved_filename(metadata: dict | None) -> str:
     return name if isinstance(name, str) and _NAME.fullmatch(name) and name.rsplit(".", 1)[-1].lower() in FORMATS else "poda-response.md"
 
 
+def markdown_body(content: str) -> str:
+    """Strip only a genuine outer Markdown wrapper, preserving nested examples.
+
+    Some small models open a triple-backtick markdown wrapper and then use
+    triple-backtick Python examples inside it. The outer closing fence is the
+    LAST standalone fence, not the closing delimiter of the first example.
+    Raw Markdown (including several code blocks) is never truncated.
+    """
+    raw = content.strip()
+    opening = re.match(r"^[ ]{0,3}(`{3,}|~{3,})(?:markdown|md)[ \t]*\r?\n", raw, re.I)
+    if not opening:
+        return content
+    fence = opening[1]
+    lines = raw[opening.end():].splitlines(keepends=True)
+    closing = re.compile(r"^[ ]{0,3}" + re.escape(fence[0]) + "{" + str(len(fence)) + r",}[ \t]*(?:\r?\n)?$")
+    # Accept a closing wrapper only at the end. Otherwise retain all material
+    # after the opener, including later headings, rather than dropping prose.
+    if lines and closing.fullmatch(lines[-1]):
+        candidate = "".join(lines[:-1])
+        # If removing the final fence leaves an inner example open, the outer
+        # wrapper was never closed. Keep the final inner closing fence instead.
+        if fences_balanced(candidate):
+            return candidate
+    return "".join(lines)
+
+
+def fences_balanced(text: str) -> bool:
+    active = None
+    for line in text.splitlines():
+        match = re.match(r"^[ ]{0,3}(`{3,}|~{3,})(.*)$", line)
+        if not match:
+            continue
+        marker, tail = match.groups()
+        if active is None:
+            active = marker
+        elif marker[0] == active[0] and len(marker) >= len(active) and not tail.strip():
+            active = None
+    return active is None
+
+
+def previous_reply_export(message: str) -> bool:
+    """An exact re-export, not a request to revise or produce new material."""
+    if external_destination(message) or re.search(r"\b(?:modify|revise|rewrite|change|expand|improve|update|add|remove|summarize|shorten|translate|research|new|include|based on)\b", message, re.I):
+        return False
+    format_requested = re.search(r"\b(?:markdown|md file|text file)\b|\.(?:md|txt)\b",message,re.I)
+    intent = re.search(r"\b(?:download(?:able)?|export|save|convert|give me|provide)\b",message,re.I)
+    explicit_previous = re.search(r"\b(?:this|that|it|above|previous|last|same)\b",message,re.I)
+    bare_followup = re.fullmatch(r"\s*(?:perfect[.!]?\s*|thanks[.!]?\s*)?(?:please\s+)?(?:give me|provide|download|export|save)\s+(?:a\s+|an\s+|the\s+)?(?:full\s+|complete\s+|downloadable\s+)*(?:markdown|\.md|md|text|\.txt)\s*(?:file)?\s*[.!?]?\s*",message,re.I)
+    return bool(format_requested and intent and (explicit_previous or bare_followup))
+
+
 def file_body(content: str, filename: str) -> str | None:
     ext = filename.rsplit(".", 1)[-1].lower()
     allowed = FORMATS.get(ext)
     if not allowed:
         return None
+    if ext == "md":
+        body = markdown_body(content)
+        return body if body.strip() else None
     blocks = list(_FENCE.finditer(content))
     matched = next((block["body"] for block in blocks if block["language"].lower() in allowed), None)
     if matched is None and ext not in {"md", "txt"} and len(blocks) == 1 and not blocks[0]["language"]:

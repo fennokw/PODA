@@ -180,7 +180,19 @@
 
       const save=el('button',{class:'btn btn-primary',type:'submit'},'Save automation');
       const cancel=button('Cancel',closeEditor);
+      const templates={
+        morning:{title:'Morning briefing',prompt:'Review unread emails received in the last 24 hours from the selected connected accounts. Read today’s calendar, deadlines and tracked project tasks. Summarize commitments, urgent messages and practical focus blocks; distinguish verified facts and suggested priorities. Do not send, archive or modify anything.'},
+        newsletters:{title:'Newsletter review',prompt:'Inspect the selected inboxes for recent newsletters. Group candidates by sender and list exact subject lines and dates. Recommend which ones to archive, but do not archive or modify any message until explicitly approved.'},
+        meeting:{title:'Meeting preparation',prompt:'Inspect the selected calendar for meetings in the next two hours. For each meeting, retrieve relevant correspondence from the selected accounts and associated project tasks. Prepare a concise brief with agenda, recent decisions, open questions and preparation actions. If there are no meetings, say so. Do not send invitations or emails.'}
+      };
+      const template=el('select',{class:'input'},el('option',{value:''},'Start from a blank prompt'),el('option',{value:'morning'},'Morning briefing'),el('option',{value:'newsletters'},'Newsletter review'),el('option',{value:'meeting'},'Meeting preparation'));
+      const applyTemplate=el('button',{type:'button',class:'btn btn-sm',onclick:async()=>{
+        const selected=templates[template.value];if(!selected)return;
+        if(prompt.value.trim()&&!(await confirmDialog({title:'Replace the current prompt?',body:'This inserts the reusable workflow instructions. Your selected inboxes, permissions and times are unchanged.'})))return;
+        title.value=selected.title;prompt.value=selected.prompt;
+      }},'Use template');
       const scheduleFields=el('section',{class:'daily-editor-panel'},
+        el('div',{class:'row'},template,applyTemplate),
         field('Name',title),field('Automation prompt',prompt),
         field('Run times (24-hour, comma-separated)',times),field('Time zone',tz),
         el('label',{class:'check'},enabled,'Active'));

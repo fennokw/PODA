@@ -54,6 +54,8 @@ NOTION_KEYCHAIN_ACCOUNT = "primary"
 EGRESS_ALLOWLIST = {
     "github": {"api.github.com"},
     "brave_search": {"api.search.brave.com"},
+    "public_weather_geo": {"geocoding-api.open-meteo.com"},
+    "public_weather_forecast": {"api.open-meteo.com"},
     "google_calendar": {"oauth2.googleapis.com", "www.googleapis.com"},
     "addon_catalog": {"raw.githubusercontent.com"},
     "notion": {"api.notion.com"},
