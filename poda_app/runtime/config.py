@@ -54,6 +54,8 @@ NOTION_KEYCHAIN_ACCOUNT = "primary"
 EGRESS_ALLOWLIST = {
     "github": {"api.github.com"},
     "brave_search": {"api.search.brave.com"},
+    "public_wikipedia": {"en.wikipedia.org"},
+    "public_github_discovery": {"api.github.com"},
     "public_weather_geo": {"geocoding-api.open-meteo.com"},
     "public_weather_forecast": {"api.open-meteo.com"},
     "google_calendar": {"oauth2.googleapis.com", "www.googleapis.com"},
@@ -62,7 +64,7 @@ EGRESS_ALLOWLIST = {
     "groupme": {"api.groupme.com"},
 }
 
-_SOURCE_GLOBS = ("poda_app/**/*.py", "poda_app/connectors/notion/bestnds-v1.json", "poda_app/static/**/*", "*.cmd", "*.ps1", "requirements.txt")
+_SOURCE_GLOBS = ("poda_app/**/*.py", "poda_app/connectors/notion/bestnds-v1.json", "poda_app/static/**/*", "*.cmd", "*.ps1", "requirements.txt", "desktop/native/*.swift", "poda-native")
 
 
 def compute_build_id() -> str:
