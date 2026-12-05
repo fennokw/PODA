@@ -131,7 +131,9 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
     """Return {needs_tools, steps, rationale, executed:[{step, receipt, result}], flagged:[...], proposal_id|None}."""
     specs = tools.model_tool_specs(snapshot)
     from ..connectors import research
-    allow_public_web = research.should_plan(message, explicit_plugin=workflow_mode=="research")
+    from ..security.public_research import ResearchScope
+    research_scope=ResearchScope(message)
+    allow_public_web = research.should_plan(message, explicit_plugin=workflow_mode=="research" or bool(allowed_tools and any(name.startswith("web_") for name in allowed_tools)))
     disabled = set() if allow_public_web else {name for name in tools.TOOLS if name.startswith("web_")}
     # Desktop is a separate foreground-only privilege, even with broad file access.
     desktop_intent = bool(re.search(r"\b(?:click|type into|open (?:the |my )?(?:app|application|browser)|minimi[sz]e|window|accessibility|desktop interaction)\b",message,re.I))
@@ -313,6 +315,13 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
                 out["flagged"].append({"name": name, "reason": str(exc)})
                 tool_results_for_model.append({"role": "tool", "content": json.dumps({"error": str(exc)})})
                 continue
+            if name.startswith("web_"):
+                try:
+                    args=research_scope.validate(name,args)
+                except (PermissionError,ValueError) as exc:
+                    out["flagged"].append({"name":name,"reason":str(exc)})
+                    tool_results_for_model.append({"role":"tool","content":json.dumps({"error":str(exc)})})
+                    continue
             if tool_guard is not None:
                 permitted, reason = tool_guard(name, args)
                 if not permitted:
@@ -345,7 +354,7 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
             step = {"tool": name, "args": args, "summary": tools.summarize_args(name, args), "requires_confirmation": bool(spec["requires_confirmation"]), "mutating": bool(spec["mutating"])}
             if spec["mutating"] or spec["requires_confirmation"]:
                 from . import grants
-                if not unattended and not name.startswith("desktop_") and grants.broad_access_enabled():
+                if not unattended and not name.startswith(("desktop_","github_publish")) and grants.broad_access_enabled():
                     run = tools.execute(name, args, approved=True, session_id=session_id)
                     _record_execution(out, step, run, emit)
                     payload = run["result"].get("result") if run["result"].get("ok") else {"error": run["result"].get("error")}
@@ -370,6 +379,8 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
             run = tools.execute(name, args, approved=False, session_id=session_id)
             _record_execution(out, step, run, emit)
             payload = run["result"].get("result") if run["result"].get("ok") else {"error": run["result"].get("error")}
+            if run["result"].get("ok"):
+                research_scope.record(name,payload)
             tool_results_for_model.append({"role": "tool", "content": json.dumps(payload, default=str)[:6000]})
         history.append([{"role": "assistant", "content": text[:1200],
                          "tool_calls": (reply.get("tool_calls") or [])[:len(tool_results_for_model)]},
