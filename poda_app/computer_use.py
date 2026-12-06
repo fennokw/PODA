@@ -715,6 +715,17 @@ def _tile(visual,x,y):
     return tiles[index]
 
 @router.post("/sessions/{key}/point")
+def preflight_failure(error):
+    match=re.search(r"NO_INPUT_RETRY:(geometry|stale|busy|occluded):",str(error or ""))
+    return match.group(1) if match else None
+
+def recoverable_point_failure(owner,scope):
+    with _LOCK:
+        s=active_session(owner)
+        if not s or s["id"]!=scope: return None
+        failure=s.get("preflight_failure")
+        return dict(failure) if failure else None
+
 def graphical_action(key:str,req:Point):
     with _LOCK:
         s=_get(key)
@@ -732,10 +743,21 @@ def graphical_action(key:str,req:Point):
         s["actions"]+=1
         try:
             result=guarded(payload,epoch=s["epoch"])
-        except HTTPException:
-            s["state"]="paused"
-            s["delegated"]=False
+        except HTTPException as exc:
+            # Only the driver's explicit pre-dispatch errors are safe to replan.
+            # An unknown error, interrupted drag or timeout may have sent input.
+            code=preflight_failure(exc.detail)
+            if code and s["epoch"]==_STOP_EPOCH:
+                previous=s.get("preflight_failure") or {}
+                s["preflight_failure"]={"code":code,"attempts":previous.get("attempts",0)+1,
+                    "x":req.x,"y":req.y,"reason":req.reason,"gesture":req.gesture}
+                s["history"].append({"action":req.gesture,"submitted":False,"verified":False,"detail":str(exc.detail)[:240]})
+            else:
+                s["state"]="paused"
+                s["delegated"]=False
+                s["foreground"]=False
             raise
+        s.pop("preflight_failure",None)
         if s.get("delegated"): s["expires"]=time.monotonic()+_TTL
         if result.get("submitted"):
             s["pending_observation"]={"before":{k:visual.get(k) for k in ("geometry","tiles","ocr")},
