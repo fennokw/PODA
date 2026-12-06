@@ -92,9 +92,9 @@ def get_proposal(proposal_id: str) -> dict[str, Any]:
 
 
 @router.post("/agent/proposals/{proposal_id}/approve")
-def approve_proposal(proposal_id: str, auto_ok: bool = False, foreground: bool = False) -> dict[str, Any]:
+def approve_proposal(proposal_id: str, auto_ok: bool = False, foreground: bool = False, local_approval: str = "once") -> dict[str, Any]:
     try:
-        return orchestrator.approve(proposal_id, auto_ok=auto_ok, foreground=foreground)
+        return orchestrator.approve(proposal_id, auto_ok=auto_ok, foreground=foreground, local_approval=local_approval)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except KeyError:
