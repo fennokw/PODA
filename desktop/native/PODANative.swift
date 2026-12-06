@@ -147,8 +147,14 @@ func patchMatches(_ image:CGImage,_ x:Double,_ y:Double,_ expected:String)->Bool
     let recognition=VNRecognizeTextRequest()
     recognition.recognitionLevel = .fast
     try? VNImageRequestHandler(cgImage:image,options:[:]).perform([recognition])
-    let lines=(recognition.results ?? []).prefix(60).compactMap{$0.topCandidates(1).first?.string}
-    return ["image":png.base64EncodedString(),"ocr":lines.joined(separator:"\n").prefix(4000).description,
+    let regions:[[String:Any]]=(recognition.results ?? []).prefix(120).compactMap { observation in
+        guard let text=observation.topCandidates(1).first?.string else {return nil}
+        let bounds=observation.boundingBox
+        return ["text":text,"x":Double(bounds.minX),"y":Double(1-bounds.maxY),
+                "w":Double(bounds.width),"h":Double(bounds.height)]
+    }
+    let lines=regions.compactMap{$0["text"] as? String}
+    return ["image":png.base64EncodedString(),"ocr":lines.joined(separator:"\n").prefix(4000).description,"ocr_regions":regions,
             "width":image.width,"height":image.height,"window":"cg:"+String(w.id),"geometry":geometry(w),
             "tiles":(0..<(tileCount*tileCount)).map{tileSignature(image,$0%tileCount,$0/tileCount)?.base64EncodedString() ?? ""}]
 }
