@@ -282,6 +282,12 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                 return candidate
         if s["mode"]=="graphical":
             context=message[:2400]
+            failure=native.recoverable_point_failure(session_id,s["id"])
+            if failure:
+                if failure["attempts"]>=3:
+                    return blocked("Warning: no input was sent in three consecutive preflight attempts. The authorized window is still obstructed, changing, or busy. Bring it into view, dismiss any covering dialogs, and retry. No unverified click was replayed.")
+                status("Recovering from a rejected preflight: no input was sent. Capturing the authorized window again.")
+                context+="\nThe last proposed input was NOT dispatched: "+failure["code"]+". Inspect the fresh UI; choose a safe visible target. Do not assume any effect from the rejected action."
             prior=[a.get("args",{}) for a in (previous_steps or []) if a.get("tool")=="desktop_native_point"]
             if prior:
                 context+="\nPreviously dispatched actions (not proof of success): "+json.dumps([a.get("reason","") for a in prior[:6]])[:1000]
@@ -312,6 +318,8 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                         if effect.get("changed"): break
                         recent_unchanged.append(effect)
                     repeated_without_target_effect=sum(1 for e in effects[-5:] if _same_control(e,args) and not e.get("ocr_changed") and not e.get("target_tiles_changed"))
+                    if failure and failure["code"]=="occluded" and not s.get("foreground"):
+                        return propose("desktop_native_point",args,"The background target was obstructed before any input was sent. Approve foreground control to bring the exact authorized window forward, then revalidate and attempt: "+args["reason"],foreground_required=True)
                     if not any(_same_control(e,args) for e in recent_unchanged) and repeated_without_target_effect<2:
                         return propose("desktop_native_point",args,"In "+s["label"]+": "+args["gesture"].replace("_"," ")+" — "+args["reason"]+". Review the marked window preview before approving.")
                     first_stalled=args
@@ -363,6 +371,11 @@ def plan_until_checkpoint(message,session_id,model,emit=None,stop=None,continuat
             if emit:
                 emit("tool",{"name":step["tool"],"args_summary":step["summary"],"receipt_id":receipt["id"],"outcome":receipt["outcome"],"verification":receipt.get("verification")})
         if accepted["status"]!="executed":
+            if step["tool"]=="desktop_native_point" and native.recoverable_point_failure(session_id,step["args"]["scope"]):
+                history.insert(0,step)
+                continuation_of=pid
+                if emit: emit("status",{"message":"native_computer_access","detail":"Input was rejected before dispatch. Replanning from a fresh observation."})
+                continue
             return {"rationale":"Warning: task completion is not verified. Delegated action stopped: "+("; ".join(str(r.get("error") or r.get("verification") or r["outcome"]) for r in accepted.get("receipts",[])) or accepted["status"])+". Inspect the target before retrying.","steps":[]}
         history.insert(0,step)
         continuation_of=pid
