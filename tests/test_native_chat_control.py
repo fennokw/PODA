@@ -382,7 +382,7 @@ def test_custom_electron_launcher_resolves_window_by_title(client,driver,monkeyp
     launcher.parent.mkdir()
     launcher.write_text("#!/bin/bash\nexit 0\n")
     launcher.chmod(0o700)
-    monkeypatch.setattr(grants,"resolve",lambda path,need:(launcher,{}))
+    monkeypatch.setattr(grants,"resolve",lambda path,need:(__import__("pathlib").Path(path).resolve(),{}))
     calls=[]
     monkeypatch.setattr(native.subprocess,"run",lambda args,**kw:(calls.append(args) or SimpleNamespace(returncode=0,stderr="")))
     electron={"name":"Electron","bundle":"com.github.Electron","pid":8765}
@@ -392,6 +392,7 @@ def test_custom_electron_launcher_resolves_window_by_title(client,driver,monkeyp
         if payload["op"]=="apps": return {"apps":[electron]}
         if payload["op"]=="find_window":
             assert payload["label"]=="VJ Studio"
+            assert payload["project_root"]==str(launcher.parent.resolve())
             return {"apps":[{**electron,"matched_window":venue}]}
         if payload["op"]=="windows":
             assert payload["bundle"]==electron["bundle"]
@@ -510,3 +511,54 @@ def test_graphical_http_route_uses_action_handler():
     from poda_app import computer_use
     matching=[route for route in computer_use.router.routes if route.path=="/computer-use/sessions/{key}/point"]
     assert len(matching)==1 and matching[0].endpoint is computer_use.graphical_action
+
+
+def test_foreground_occlusion_stops_after_two_and_exports_driver_reason(client,driver,monkeypatch):
+    from fastapi import HTTPException
+    original=native.guarded
+    attempted=[]
+    detail="NO_INPUT_RETRY:occluded: target=99, covering=Example pid=555 window=12 layer=0, point=40,70, mode=foreground. No input sent."
+    def call(payload,**kw):
+        if payload["op"]=="point":
+            attempted.append(payload)
+            assert payload["foreground"] and not payload["delegated"]
+            raise HTTPException(409,detail)
+        return original(payload,**kw)
+    monkeypatch.setattr(native,"guarded",call)
+    sid=work(client)
+    first=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":PROMPT,"record_diagnostics":True})),"proposal")
+    approved=client.post("/agent/proposals/"+first["proposal_id"]+"/approve?auto_ok=true&foreground=true").json()
+    assert approved["delegation_granted"]
+    second=events(client.post("/chat/stream",json={"session_id":sid,"message":"Continue","continuation_of":first["proposal_id"],"resume_workflow":True,"record_diagnostics":True}))
+    assert len(attempted)==2
+    assert "covering=Example" in get_event(second,"done")["answer"]
+    report=client.get("/chat/session/"+sid+"/diagnostics").json()
+    assert report["schema"]=="poda.chat.diagnostic.v1"
+    assert len(report["recorded_runs"])==2
+    assert any(r["tool"]=="desktop_native_point" and "covering=Example" in r["error"] for r in report["receipts"])
+    assert all("session_id" not in r or r["session_id"]==sid for r in report["receipts"])
+
+
+def test_chat_diagnostics_ordinary_chat_redaction_and_clear(client):
+    from poda_app.chat.diagnostics import Recording
+    from poda_app.memory import store
+    from poda_app.agent import receipts
+    sid=str(uuid4())
+    other=str(uuid4())
+    store.save_message("user","Diagnostic ordinary chat example",session_id=sid,provenance="ordinary-chat",defer_memory=True)
+    store.save_message("user","Other chat",session_id=other,provenance="ordinary-chat",defer_memory=True)
+    rid=receipts.open_receipt("example_tool",None,{"password":"not-a-real-secret","path":"~/example"},session_id=sid)
+    receipts.close_receipt(rid,"failed","not executed",error="example failure")
+    rec=Recording(True,sid,"fixture-trace","Diagnostic example")
+    rec.record("thought",{"token":"Visible local model thought text"})
+    rec.record("proposal",{"steps":[{"args":{"ticket":"private-ticket","password":"private-password"}}]})
+    rec.save()
+    report=client.post("/chat/session/"+sid+"/diagnostics",json={"visible_transcript":[{"role":"user","content":"Current visible chat"}]}).json()
+    assert report["messages"][0]["content"]=="Diagnostic ordinary chat example"
+    assert report["receipts"][0]["args"]["password"]=="[REDACTED]"
+    assert report["visible_transcript"][0]["content"]=="Current visible chat"
+    assert report["recorded_runs"][0]["payload"]["events"][0]["data"]["text"]=="Visible local model thought text"
+    assert "private-ticket" not in json.dumps(report)
+    assert "Other chat" not in json.dumps(report)
+    assert client.delete("/chat/session/"+sid+"/diagnostics").json()["cleared"]
+    assert client.get("/chat/session/"+sid+"/diagnostics").json()["recorded_runs"]==[]
