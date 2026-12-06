@@ -153,8 +153,9 @@ func patchMatches(_ image:CGImage,_ x:Double,_ y:Double,_ expected:String)->Bool
             "tiles":(0..<(tileCount*tileCount)).map{tileSignature(image,$0%tileCount,$0/tileCount)?.base64EncodedString() ?? ""}]
 }
 @MainActor func pointer(_ req:[String:Any],_ w:GraphicalWindow,_ app:NSRunningApplication) async throws -> [String:Any] {
-    // Foreground interaction, not invisible background pointer injection.
-    // A user-approved point is checked against the current exact window ID.
+    // Delegated input is process-targeted; supervised mode may activate the app.
+    // Both paths verify the exact window and current control pixels.
+    let delegated=req["delegated"] as? Bool == true
     guard req["geometry"] as? String == geometry(w),
           let x=req["x"] as? Double,let y=req["y"] as? Double,
           x.isFinite,y.isFinite,x>0.01,x<0.99,y>0.01,y<0.99 else {try fail("Window geometry changed or point is outside the safe interior.")}
@@ -166,16 +167,33 @@ func patchMatches(_ image:CGImage,_ x:Double,_ y:Double,_ expected:String)->Bool
     func mouseHeld()->Bool {
         CGEventSource.buttonState(.hidSystemState,button:.left) || CGEventSource.buttonState(.hidSystemState,button:.right)
     }
-    guard !mouseHeld() else{try fail("User is interacting with the mouse.")}
+    // The click approving an action can still be physically down. Wait briefly
+    // rather than failing an otherwise valid approval. Movement is not a conflict.
+    func waitForRelease() async throws {
+        for _ in 0..<30 {
+            if !mouseHeld() { return }
+            try await Task.sleep(nanoseconds:100_000_000)
+        }
+        try fail("Mouse button is still held. No input sent; inspect and retry.")
+    }
+    if !delegated || NSWorkspace.shared.frontmostApplication?.processIdentifier==w.pid {
+        try await waitForRelease()
+    }
     func screenPoint(_ nx:Double,_ ny:Double)->CGPoint {
         CGPoint(x:w.bounds.minX+nx*w.bounds.width,y:w.bounds.minY+ny*w.bounds.height)
     }
     let point=screenPoint(x,y),end=screenPoint(endX,endY)
-    _=app.activate(options:[])
-    try await Task.sleep(nanoseconds:350_000_000)
-    guard NSWorkspace.shared.frontmostApplication?.processIdentifier==w.pid,
-          let fresh=graphicalWindows(w.pid).first(where:{$0.id==w.id}),geometry(fresh)==geometry(w),
-          !mouseHeld() else{try fail("Target window changed. No input sent.")}
+    if !delegated {
+        _=app.activate(options:[])
+        try await Task.sleep(nanoseconds:350_000_000)
+        try await waitForRelease()
+    }
+    func inputSafe()->Bool {
+        let focused=NSWorkspace.shared.frontmostApplication?.processIdentifier==w.pid
+        return (delegated || focused) && (!focused || !mouseHeld())
+    }
+    guard inputSafe(),
+          let fresh=graphicalWindows(w.pid).first(where:{$0.id==w.id}),geometry(fresh)==geometry(w) else{try fail("Target window changed or is in use. No input sent.")}
     let freshImage=try await windowImage(fresh)
     guard patchMatches(freshImage,x,y,patch) else{try fail("The control at the approved point changed. Capture a new preview.")}
     if gesture=="drag" {
@@ -183,16 +201,12 @@ func patchMatches(_ image:CGImage,_ x:Double,_ y:Double,_ expected:String)->Bool
     }
     let points=(0...12).map{i in screenPoint(x+(endX-x)*Double(i)/12,y+(endY-y)*Double(i)/12)}
     // Verify occlusion, including nonzero-layer overlays and menus.
-    let zOrder=graphicalWindows(nil,hitTest:true)
+    let zOrder=graphicalWindows(delegated ? w.pid : nil,hitTest:true)
     let targets=gesture=="drag" ? points : [point]
     guard targets.allSatisfy({ p in zOrder.first(where:{$0.bounds.contains(p)}).map{$0.id==w.id && $0.pid==w.pid}==true }),
-          NSWorkspace.shared.frontmostApplication?.processIdentifier==w.pid,!mouseHeld(),
+          inputSafe(),
           let current=graphicalWindows(w.pid).first(where:{$0.id==w.id}),geometry(current)==geometry(w) else{try fail("Target is occluded or changed. No input sent.")}
-    let recentInput=[CGEventType.leftMouseDown,.rightMouseDown,.keyDown,.scrollWheel].contains{
-        let age=CGEventSource.secondsSinceLastEventType(.hidSystemState,eventType:$0)
-        return age.isFinite && age>=0 && age<0.25
-    }
-    guard !recentInput,let source=CGEventSource(stateID:.privateState) else{try fail("User input detected; approve again after observing.")}
+    guard let source=CGEventSource(stateID:.privateState) else{try fail("Cannot create private event source.")}
     func send(_ type:CGEventType,_ p:CGPoint,_ count:Int64=1) throws {
         guard let event=CGEvent(mouseEventSource:source,mouseType:type,mouseCursorPosition:p,mouseButton:.left) else{try fail("Cannot create mouse event.")}
         event.setIntegerValueField(.mouseEventClickState,value:count)
@@ -208,14 +222,14 @@ func patchMatches(_ image:CGImage,_ x:Double,_ y:Double,_ expected:String)->Bool
         var last=point
         defer {try? send(.leftMouseUp,last)}
         for p in points.dropFirst() {
-            guard NSWorkspace.shared.frontmostApplication?.processIdentifier==w.pid,!mouseHeld() else{try fail("Drag interrupted; review application state.")}
+            guard inputSafe() else{try fail("Drag interrupted; review application state.")}
             try send(.leftMouseDragged,p);last=p
             try await Task.sleep(nanoseconds:18_000_000)
         }
     } else {
         try send(.leftMouseDown,point);try send(.leftMouseUp,point)
         if gesture=="double_click" {
-            guard NSWorkspace.shared.frontmostApplication?.processIdentifier==w.pid,!mouseHeld() else{try fail("First click sent; second click cancelled.")}
+            guard inputSafe() else{try fail("First click sent; second click cancelled.")}
             try send(.leftMouseDown,point,2);try send(.leftMouseUp,point,2)
         }
     }

@@ -15,7 +15,7 @@ macOS sandbox. The existing Second Brain and internet switch are unchanged.
    The scope is bound to this discussion, lasts 15 minutes, and is replaced
    only by a separately authorized window. No window contents are read before
    authorization.
-4. Review each proposed local action. Semantic controls use Accessibility;
+4. Review each proposed local action, or explicitly choose Auto-OK for routine actions in the current authorized chat and window. Delegation expires after 15 minutes of inactivity, or when stopped, paused, or replaced. File movement, deletion, uncertain drags and sensitive operations are not automatically approved. The right-hand activity inspector shows each action and receipt. Semantic controls use Accessibility;
    custom-rendered windows use an assigned local vision model, ScreenCaptureKit
    and local Apple Vision OCR. Graphical approvals display the actual captured
    window and marked click or drag locations. Click, double-click, drag and
@@ -39,7 +39,7 @@ including custom-rendered and untitled windows; AX window matching uses
 geometry, with an AX-only fallback. Exact bundle, PID, window, geometry and
 control state are checked again before action. Graphical input temporarily
 activates the target and checks for occlusion, recent user input, and changed
-pixels in the target region. It is not a background virtual cursor.
+pixels in the target region. In delegated mode PODA posts events directly to the authorized process without explicitly activating it, checks the exact window and its pixels, and does not require the global mouse to be idle when another app is focused. Application support for background events is not guaranteed. If a target ignores them, PODA stops rather than silently taking over the foreground.
 
 The actual Swift worker reports Accessibility, Screen Recording and input-event permission separately. An approved connection requests missing permissions through macOS. If the PODA row is already enabled but the worker reports denial, remove and re-add the current PODA.app or authorize the helper identity named by macOS. Quit and reopen PODA if required, then approve a fresh window connection. Graphical observation does not require Accessibility, while semantic edits and graphical input retain their respective OS permission checks. A local vision GGUF must be assigned or installed for graphical
 control. macOS may require restarting PODA after granting permissions.

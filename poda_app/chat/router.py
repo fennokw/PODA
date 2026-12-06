@@ -454,7 +454,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                     loop.call_soon_threadsafe(queue.put_nowait,(event,data))
                 async def execute_native():
                     try:
-                        return await asyncio.to_thread(native_workflow.plan,task_message,session_id,"PODA Native",
+                        return await asyncio.to_thread(native_workflow.plan_until_checkpoint,task_message,session_id,"PODA Native",
                             native_emit,native_stop,req.continuation_of if req.resume_workflow else None,previous_steps)
                     finally:
                         queue.put_nowait(None)

@@ -130,3 +130,41 @@ def test_graphical_validation_and_intent():
     assert not native._valid_point(native.Point(visual_id="test",x=.5,y=.5,gesture="drag"))
     assert native._valid_point(native.Point(visual_id="test",x=.5,y=.5,gesture="drag",x2=.8,y2=.7))
     assert not native._valid_point(native.Point(visual_id="test",x=.5,y=.5,gesture="scroll",delta=100))
+
+
+def test_delegated_chat_continues_without_step_approval(client,driver):
+    sid=work(client)
+    first=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":PROMPT})),"proposal")
+    grant=client.post("/agent/proposals/"+first["proposal_id"]+"/approve?auto_ok=true").json()
+    assert grant["status"]=="executed"
+    assert grant["delegation_granted"] is True
+    assert native.active_session(sid)["delegated"] is True
+    second=events(client.post("/chat/stream",json={"session_id":sid,"message":"Continue",
+                  "continuation_of":first["proposal_id"],"resume_workflow":True}))
+    assert not any(e=="proposal" for e,_ in second)
+    assert any(e=="status" and "Delegated:" in v.get("detail","") for e,v in second)
+    assert "Local visual observation" in get_event(second,"done")["answer"]
+    points=[x for x in driver if x["op"]=="point"]
+    assert len(points)==1 and points[0]["delegated"] is True
+    assert native.active_session("different-chat") is None
+    client.post("/computer-use/stop-all").raise_for_status()
+    assert native.active_session(sid) is None
+
+
+def test_delegation_requires_review_for_risky_or_ambiguous_actions(client,driver):
+    sid=work(client)
+    first=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":PROMPT})),"proposal")
+    assert client.post("/agent/proposals/"+first["proposal_id"]+"/approve?auto_ok=true").json()["delegation_granted"]
+    # Generate a preview only, without running the delegated loop.
+    from poda_app.agent import native_workflow
+    planned=native_workflow.plan(PROMPT,sid,"PODA Native",previous_steps=first["steps"])
+    step=planned["steps"][0]
+    assert step["tool"]=="desktop_native_point"
+    assert native.delegation_allowed(sid,step,PROMPT)
+    assert not native.delegation_allowed("different-chat",step,PROMPT)
+    assert not native.delegation_allowed(sid,step,"Move a file")
+    assert not native.delegation_allowed(sid,{**step,"args":{**step["args"],"reason":"Delete a file"}},PROMPT)
+    assert not native.delegation_allowed(sid,{**step,"args":{**step["args"],"gesture":"drag"}},PROMPT)
+    client.post("/computer-use/stop-all").raise_for_status()
+    assert not native.delegation_allowed(sid,step,PROMPT)
+    assert not any(x["op"]=="point" for x in driver)
