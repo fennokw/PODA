@@ -423,7 +423,7 @@ def action(key:str, req:Action):
         _validate(s,req)
         s["actions"]+=1
         try:
-            result=guarded({"op":"action",**_target(s),**req.model_dump()},epoch=s["epoch"])
+            result=guarded({"op":"action",**_target(s),**req.model_dump(),"foreground":bool(s.get("foreground"))},epoch=s["epoch"])
         except HTTPException:
             s["state"]="paused"
             s["delegated"]=False
