@@ -615,7 +615,7 @@ def graphical_action(key:str,req:Point):
             s["actions"]>=MAX_ACTIONS or not _valid_point(req)):
             raise HTTPException(409,"Graphical approval or window preview expired. Capture a new preview.")
         payload={"op":"point",**_target(s),"geometry":visual["geometry"],"x":req.x,"y":req.y,"action":req.gesture,
-                 "patch":_tile(visual,req.x,req.y),"delta":req.delta,"delegated":bool(s.get("delegated") and not s.get("foreground"))}
+                 "patch":_tile(visual,req.x,req.y),"delta":req.delta,"delegated":bool(s.get("delegated") and not s.get("foreground")),"foreground":bool(s.get("foreground"))}
         if req.gesture=="drag":
             payload.update(x2=req.x2,y2=req.y2,end_patch=_tile(visual,req.x2,req.y2))
         s["visual"]=None
