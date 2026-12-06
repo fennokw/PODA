@@ -392,7 +392,7 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
             step = {"tool": name, "args": args, "summary": tools.summarize_args(name, args), "requires_confirmation": bool(spec["requires_confirmation"]), "mutating": bool(spec["mutating"])}
             if spec["mutating"] or spec["requires_confirmation"]:
                 from . import grants
-                if not unattended and not name.startswith(("desktop_","github_publish")) and grants.broad_access_enabled():
+                if not unattended and grants.broad_access_enabled() and (grants.routine_local_action(name,args) or grants.remembered_approval(session_id,name,args)):
                     run = tools.execute(name, args, approved=True, session_id=session_id)
                     _record_execution(out, step, run, emit)
                     payload = run["result"].get("result") if run["result"].get("ok") else {"error": run["result"].get("error")}
@@ -556,7 +556,7 @@ def reject(proposal_id: str) -> dict[str, Any]:
     return get_proposal(proposal_id) or {}
 
 
-def approve(proposal_id: str, *, auto_ok: bool = False, delegated: bool = False, foreground: bool = False) -> dict[str, Any]:
+def approve(proposal_id: str, *, auto_ok: bool = False, delegated: bool = False, foreground: bool = False, local_approval: str = "once") -> dict[str, Any]:
     """Atomically claim the exact reviewed plan and stop at its first failure."""
     prop = get_proposal(proposal_id)
     if not prop:
@@ -616,6 +616,10 @@ def approve(proposal_id: str, *, auto_ok: bool = False, delegated: bool = False,
     if foreground and status=="executed" and native_steps[0]["tool"]=="desktop_native_connect" and results:
         from .. import computer_use as native
         native.enable_foreground(prop["session_id"],(results[0].get("result") or {}).get("session_id"))
+    if local_approval in {"15m","chat"} and status=="executed":
+        from . import grants
+        for step in native_steps:
+            grants.remember_approval(prop["session_id"],step["tool"],step["args"],local_approval)
     delegation_granted=False
     if auto_ok and status=="executed" and prop["plan"].get("native") and len(native_steps)==1:
         from .. import computer_use as native
