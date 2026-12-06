@@ -73,6 +73,24 @@ def privacy_offline(req: OfflineRequest) -> dict[str, Any]:
     return {"offline_mode": req.enabled}
 
 
+@router.get("/privacy/internet")
+def internet_state():
+    from ..connectors import research
+    return {"online":not egress.offline_mode(),"research":research.status()}
+
+
+@router.put("/privacy/internet")
+def internet_switch(req: OfflineRequest):
+    # enabled means internet ON, unlike the legacy offline endpoint.
+    if req.enabled:
+        set_setting("public_web","true")
+        set_setting("automatic_public_web","true")
+        set_setting("offline_mode","0")
+    else:
+        set_setting("offline_mode","1")
+    return internet_state()
+
+
 @router.post("/privacy/backup")
 def privacy_backup() -> dict[str, Any]:
     try:

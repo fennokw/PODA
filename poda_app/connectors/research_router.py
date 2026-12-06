@@ -12,6 +12,8 @@ class WebSettings(BaseModel):
     enabled: bool
     automatic: bool | None = None
     search_key: SecretStr | None = None
+    provider: str | None = None
+    searxng_port: int | None = None
 
 
 @router.get("")
@@ -21,6 +23,14 @@ def status():
 
 @router.put("")
 def configure(req: WebSettings):
+    if req.provider is not None and req.provider not in {"free","searxng","brave"}:
+        raise HTTPException(422,"Unsupported public search provider.")
+    if req.searxng_port is not None and not 1024<=req.searxng_port<=65535:
+        raise HTTPException(422,"Choose a local port between 1024 and 65535.")
+    if req.provider is not None:
+        set_setting("public_search_provider",req.provider)
+    if req.searxng_port is not None:
+        set_setting("local_searxng_port",str(req.searxng_port))
     if req.search_key is not None:
         value = req.search_key.get_secret_value().strip()
         try:

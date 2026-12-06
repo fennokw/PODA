@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/static/workload.css?v=0.8.0" />
   <link rel="stylesheet" href="/static/project-manager.css?v=0.8.0" />
   <link rel="stylesheet" href="/static/daily-updates.css?v=0.9.13" />
+  <link rel="stylesheet" href="/static/computer-use.css?v=1" />
 </head>
 <body>
   <a class="skip-link" href="#view">Skip to content</a>
@@ -29,6 +30,7 @@
             <summary>Work Discussions</summary>
             <div id="workDiscussionLinks"></div>
           </details>
+          <button class="nav-item" data-route="computer"><span>Computer Use</span></button>
           <button class="nav-item" id="memoryBtn" data-route="memory"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="12" cy="12" r="2.2"/><circle cx="5" cy="7" r="1.4"/><circle cx="19" cy="6" r="1.4"/><circle cx="18" cy="18" r="1.4"/><circle cx="6" cy="18" r="1.4"/><path d="M12 12L5 7m7 5l7-6m-7 6l6 6m-6-6l-6 6"/></svg><span>Memory</span><kbd class="nav-key">2</kbd></button>
           <button class="nav-item" data-route="projects"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 7h7l2 2h9v10H3z"/><path d="M3 7V5h8l2 2h8"/><path d="M8 13h8m-8 3h5"/></svg><span>Projects</span><kbd class="nav-key">3</kbd></button>
           <button class="nav-item" data-route="daily"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="4" y="5" width="16" height="16" rx="2"/><path d="M4 10h16M8 3v4m8-4v4m-8 8h8m-8 3h4"/></svg><span>Daily Automation</span><kbd class="nav-key">0</kbd></button>
@@ -60,6 +62,7 @@
         <h1 id="viewTitle">Chat</h1>
         <span class="crumb" id="viewCrumb"></span>
         <div class="topbar-actions">
+          <button class="btn internet-master" id="internetMaster" role="switch" aria-checked="false" type="button" disabled>INTERNET · Checking…</button>
           <button class="btn btn-ghost btn-sm" id="paletteBtn" aria-label="Open command palette"><span class="kbd">⌘K</span>&nbsp;Commands</button>
           <button class="btn btn-ghost btn-sm" id="developerToggle" aria-pressed="false" type="button" title="Show technical details and raw errors">Developer mode</button>
           <button class="btn btn-ghost btn-sm inspector-toggle" id="inspectorToggle" aria-controls="inspector" aria-expanded="false" type="button">Details</button>
@@ -88,6 +91,7 @@
   <script src="/static/calendar-setup.js"></script>
   <script src="/static/chat-commands.js"></script>
   <script src="/static/learning.js?v=0.9.13"></script>
-  <script src="/static/app.js?v=0.9.17"></script>
+  <script src="/static/computer-use.js?v=1"></script>
+  <script src="/static/app.js?v=0.9.18"></script>
 </body>
 </html>

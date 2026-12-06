@@ -69,7 +69,7 @@ def test_desktop_requires_token_and_local_session(tmp_path):
                 assert http.get(f"/chat/session/{session}/header").json()["title"] == "Homework"
                 assert http.get(f"/chat/session/{session}/messages").json()["work_discussion"]
                 assert http.get("/connections/github").json()["repo"] == ""
-                assert http.get("/connections/web").json() == {"enabled": False, "search": False}
+                assert http.get("/connections/web").json() == {"enabled": False, "search": False, "automatic": True, "provider": "free", "searxng_port": "8888"}
                 preset_response = http.post("/notion/mapping/bestnds", json={})
                 assert preset_response.status_code == 400
                 assert "No Notion data source" in preset_response.json()["detail"]["message"]

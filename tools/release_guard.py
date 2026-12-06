@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ALLOWED_TOP_FILES = {
     ".gitignore", ".gitattributes", "README.md", "SECURITY.md", "CONTRIBUTING.md",
-    "LICENSE", "LICENSE-PODA", "PODA_VERSION.txt", "requirements.txt",
+    "LICENSE", "LICENSE-PODA", "THIRD_PARTY_NOTICES.md", "PODA_VERSION.txt", "requirements.txt",
     "Install-PODA.command", "Install-PODA.cmd", "Install-PODA.ps1",
 }
 ALLOWED_DIRS = {"poda_app", "tests", "tools", "desktop", ".github"}
@@ -52,7 +52,7 @@ def shipping_paths() -> list[Path]:
                     raise ValueError(f"Refusing symlink: {rel}")
                 if not path.is_file():
                     continue
-                if path.suffix.lower() not in ALLOWED_EXT:
+                if path.suffix.lower() not in ALLOWED_EXT and rel != Path("desktop/native/PODANative.swift"):
                     raise ValueError(f"Unexpected file type in authored tree: {rel}")
                 result.append(path)
     return result
