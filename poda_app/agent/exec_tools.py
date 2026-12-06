@@ -106,6 +106,8 @@ def run_python(cwd: str, path: str | None = None, code: str | None = None, args:
             return _fail(str(exc))
         if not script.is_file():
             return _fail(f"Script not found: {script}")
+        if script.suffix.lower() not in {".py",".pyw"}:
+            return _fail("run_python accepts Python files only. For a user-specified macOS .command launcher, use the native launcher approval flow.")
         return _run([python, str(script), *args], workdir, timeout)
     if code is not None:
         if len(code) > 200_000:
