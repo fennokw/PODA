@@ -60,7 +60,7 @@ def broad_access(req: BroadAccessRequest) -> dict[str, Any]:
     if req.enabled and not req.confirm:
         raise HTTPException(400, "Confirm broad access before turning it on.")
     set_broad_access(req.enabled)
-    return {"enabled": req.enabled, "limitations": "Runs as the current operating-system user; operating-system privacy permissions, connected-account scopes, offline mode, and add-on settings still apply. Running actions are not stopped by disabling this setting."}
+    return {"enabled": req.enabled, "limitations": "Broad local file scope only; routine edits may run automatically. Serious actions require approval, and disabling revokes remembered local approvals. OS permissions, connected-account scopes, offline mode, and add-on settings still apply. Running actions are not stopped by disabling this setting."}
 
 
 class OfflineRequest(BaseModel):
