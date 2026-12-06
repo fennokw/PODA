@@ -543,7 +543,7 @@ def discover_project_launchers(name):
                 for base in (folder,folder/"scripts"):
                     if base.is_symlink() or not base.is_dir(): continue
                     for p in base.glob("*.command"):
-                        if p.is_symlink(): continue
+                        if p.is_symlink() or re.match(r"^(?:install|setup|uninstall|reset|test|update|build)(?:[-_. ]|$)",p.stem,re.I): continue
                         try:
                             meta=launcher_metadata(str(p))
                             found[meta["path"]]=meta
@@ -553,7 +553,9 @@ def discover_project_launchers(name):
                     if child.name.startswith(".") or child.name.lower() in {"node_modules","tests","test","fixtures","dist","build","library","vendor","venv"} or child.suffix.lower()==".app": continue
                     if child.is_dir() and not child.is_symlink(): queue.append((child,depth+1))
         except (OSError,ValueError,PermissionError): continue
-    return sorted(found.values(),key=lambda a:a["path"])
+    launchers=sorted(found.values(),key=lambda a:a["path"])
+    preferred=[a for a in launchers if re.match(r"^(?:start|launch|open|run)(?:[-_. ]|$)",Path(a["path"]).stem,re.I)]
+    return preferred or launchers
 
 def launcher_metadata(path):
     from .agent import grants
@@ -810,6 +812,12 @@ def _visual(key,objective,read_only=False):
         if read_only or s["mode"]=="observe":
             raise PermissionError("Read-only window inspection cannot propose changes.")
         target=proposal.get("target_id")
+        if type(target) is not int and proposal["action"] in {"click","double_click"}:
+            # A small vision model often omits the target ID but names a quoted
+            # control. Ground only an exact unique recognized label.
+            labels=re.findall(r"[\u0027\u2018\u201c\u0022]([^\u0027\u2019\u201d\u0022]{3,100})[\u0027\u2019\u201d\u0022]",str(proposal.get("reason","")))
+            hits=[i for i,r in enumerate(indexed) if any(r["text"].strip().casefold()==v.strip().casefold() for v in labels)]
+            if len(hits)==1: target=hits[0]
         if type(target) is int and 0<=target<len(indexed) and proposal["action"] in {"click","double_click"}:
             proposal["x"],proposal["y"]=indexed[target]["center"]
             anchor={"text":indexed[target]["text"],"x":proposal["x"],"y":proposal["y"]}
