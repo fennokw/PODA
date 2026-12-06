@@ -7,12 +7,12 @@ from ..security.redact import redact_obj
 
 MAX_RUN_BYTES=2_000_000
 MAX_EVENTS=8000
-HIDDEN_KEYS={"ticket","authorization","password","api_key","cookie","cookies","access_token","refresh_token","private_key","image","images","tiles","patch","end_patch"}
+HIDDEN_KEYS={"ticket","token","secret","key","app_password","authorization","password","api_key","cookie","cookies","access_token","refresh_token","private_key","image","images","tiles","patch","end_patch"}
 
 def clean(value):
     if isinstance(value,dict):
         return {k:("[REDACTED]" if k.lower() in HIDDEN_KEYS else clean(v)) for k,v in value.items()}
-    if isinstance(value,list): return [clean(v) for v in value]
+    if isinstance(value,(list,tuple)): return [clean(v) for v in value]
     return redact_obj(value)
 
 def decode(value):
