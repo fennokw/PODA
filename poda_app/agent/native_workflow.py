@@ -129,14 +129,24 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
             out["rationale"]="Computer Use stopped. Pending native permissions and actions were invalidated."
             return out
         script=native.launcher_request(message)
+        project=native.project_launcher_name(message)
         launched_script=any(x["tool"]=="desktop_native_launch_script" for x in previous_steps or [])
-        if script and not launched_script:
-            args=native.launcher_metadata(script)
+        if (script or project) and not launched_script:
+            if script:
+                args=native.launcher_metadata(script)
+            else:
+                status("Searching granted project folders for real executable launchers (filenames only).")
+                choices=native.discover_project_launchers(project)
+                if not choices:
+                    return blocked("No executable .command file found in accessible matching project folders for "+project+". Supply the exact launcher path or enable execution access to its project folder.")
+                if len(choices)>1:
+                    return blocked("Multiple executable launchers match "+project+". Specify the exact path: "+", ".join(x["path"] for x in choices[:8]))
+                args=choices[0]
             args["ticket"]=native.issue_ticket(session_id,"launch_script",args,epoch)
             return propose("desktop_native_launch_script",args,"Open the exact launcher "+args["path"]+" in Terminal. This runs your script with normal OS permissions outside the code-testing sandbox. Approve only if you trust it; PODA will then look for the requested app.")
         status("Finding the requested local application (names only)")
         apps=run("desktop_native_discover",{})["apps"]
-        app_request=native.launcher_app_name(message) if script else message
+        app_request=native.launcher_app_name(message) if (script or project) else message
         matches=_named_apps(app_request,apps)
         if launched_script and not app_request:
             return blocked("The exact launcher was submitted. Its exit or resulting application was not independently verified; specify the program/window name if you want PODA to continue interacting with it.")
@@ -288,13 +298,14 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
             context=message[:2400]
             failure=native.recoverable_point_failure(session_id,s["id"])
             if failure:
-                if failure["attempts"]>=3:
-                    return blocked("Warning: no input was sent in three consecutive preflight attempts. The authorized window is still obstructed, changing, or busy. Bring it into view, dismiss any covering dialogs, and retry. No unverified click was replayed.")
+                status("Native preflight: "+failure.get("detail",failure["code"]))
+                if failure["attempts"]>=4:
+                    return blocked("Warning: no input was sent after bounded recovery. Exact driver reason: "+failure.get("detail",failure["code"])+". Bring the exact window into view or dismiss its covering dialog; no unverified click was replayed.")
                 status("Recovering from a rejected preflight: no input was sent. Capturing the authorized window again.")
                 context+="\nThe last proposed input was NOT dispatched: "+failure["code"]+". Inspect the fresh UI; choose a safe visible target. Do not assume any effect from the rejected action."
             prior=[a.get("args",{}) for a in (previous_steps or []) if a.get("tool")=="desktop_native_point"]
             if prior:
-                context+="\nPreviously dispatched actions (not proof of success): "+json.dumps([a.get("reason","") for a in prior[:6]])[:1000]
+                context+="\nPreviously attempted actions (may have been rejected before dispatch; not proof of success): "+json.dumps([a.get("reason","") for a in prior[:6]])[:1000]
             result=None
             first_stalled=None
             for attempt in range(3):
@@ -322,8 +333,8 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                         if effect.get("changed"): break
                         recent_unchanged.append(effect)
                     repeated_without_target_effect=sum(1 for e in effects[-5:] if _same_control(e,args) and not e.get("ocr_changed") and not e.get("target_tiles_changed"))
-                    if failure and failure["code"]=="occluded" and not s.get("foreground"):
-                        return propose("desktop_native_point",args,"The background target was obstructed before any input was sent. Approve foreground control to bring the exact authorized window forward, then revalidate and attempt: "+args["reason"],foreground_required=True)
+                    if failure and not s.get("foreground") and (failure["code"]=="occluded" or failure["attempts"]>=2):
+                        return propose("desktop_native_point",args,"Background preflight rejected input ("+failure["code"]+"). Approve foreground control to bring the exact authorized window forward, then revalidate and attempt: "+args["reason"],foreground_required=True)
                     if not any(_same_control(e,args) for e in recent_unchanged) and repeated_without_target_effect<2:
                         return propose("desktop_native_point",args,"In "+s["label"]+": "+args["gesture"].replace("_"," ")+" — "+args["reason"]+". Review the marked window preview before approving.")
                     first_stalled=args
@@ -373,12 +384,13 @@ def plan_until_checkpoint(message,session_id,model,emit=None,stop=None,continuat
             return result
         for receipt in accepted.get("receipts",[]):
             if emit:
-                emit("tool",{"name":step["tool"],"args_summary":step["summary"],"receipt_id":receipt["id"],"outcome":receipt["outcome"],"verification":receipt.get("verification")})
+                emit("tool",{"name":step["tool"],"args_summary":step["summary"],"receipt_id":receipt["id"],"outcome":receipt["outcome"],"verification":receipt.get("verification"),"error":receipt.get("error")})
         if accepted["status"]!="executed":
-            if step["tool"]=="desktop_native_point" and native.recoverable_point_failure(session_id,step["args"]["scope"]):
+            failure=native.recoverable_point_failure(session_id,step["args"]["scope"]) if step["tool"]=="desktop_native_point" else None
+            if failure:
                 history.insert(0,step)
                 continuation_of=pid
-                if emit: emit("status",{"message":"native_computer_access","detail":"Input was rejected before dispatch. Replanning from a fresh observation."})
+                if emit: emit("status",{"message":"native_computer_access","detail":"Input was rejected before dispatch: "+failure.get("detail","unknown preflight")+". Replanning from a fresh observation."})
                 continue
             return {"rationale":"Warning: task completion is not verified. Delegated action stopped: "+("; ".join(str(r.get("error") or r.get("verification") or r["outcome"]) for r in accepted.get("receipts",[])) or accepted["status"])+". Inspect the target before retrying.","steps":[]}
         history.insert(0,step)

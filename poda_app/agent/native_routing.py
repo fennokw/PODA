@@ -3,9 +3,20 @@ import re
 
 TCC_BUNDLES = ("com.fennokw.poda", "com.fennokw.poda.native")
 
+def launch_text(message):
+    return re.sub(r"^\s*(?:(?:ok(?:ay)?|sure|yes|alright|now)[,.!]?\s+)+","",message or "",flags=re.I)
+
+def project_launcher_name(message):
+    """Explicit request to run a named app via a .command file, not source text."""
+    text=launch_text(message)
+    match=re.match(r"^\s*(?:please\s+)?(?:open|launch|start|run)\s+(?:up\s+)?(.{1,100}?)\s+(?:using|via|with|from|in)\s+(?:the\s+)?(?:[\w.-]+)?\.command\b",text,re.I)
+    if not match: return ""
+    return match.group(1).strip("\"“”' ")
+
 def launcher_request(message):
     """Extract a literal launcher only from an explicit current launch request."""
-    if not re.match(r"^\s*(?:please\s+)?(?:open|launch|start|run)\b",message or "",re.I):
+    message=launch_text(message)
+    if not re.match(r"^\s*(?:please\s+)?(?:open|launch|start|run)\b",message,re.I):
         return None
     # Supports open up NAME in PATH, using/via/with PATH, direct PATH,
     # quoted names, and paths containing spaces. Never interpret shell syntax.
@@ -17,8 +28,9 @@ def launcher_request(message):
     return path
 
 def launcher_app_name(message):
+    message=launch_text(message)
     path=launcher_request(message)
-    if not path: return ""
+    if not path: return project_launcher_name(message)
     prefix=message[:message.index(path)].strip().rstrip("\"“'")
     prefix=re.sub(r"^\s*(?:please\s+)?(?:open|launch|start|run)(?:\s+up)?(?:\s+|$)","",prefix,flags=re.I)
     prefix=re.sub(r"\s+(?:in|using|via|with|from|at)\s*$","",prefix,flags=re.I).strip("\"“”' ")
@@ -48,3 +60,10 @@ def preflight_failure(error):
     match=re.search(r"NO_INPUT_RETRY:(geometry|stale|busy|occluded):",str(error or ""))
     return match.group(1) if match else None
 
+
+
+def project_folder_matches(name,folder):
+    norm=lambda value: re.sub(r"[^\w]","",value.casefold()).replace("_","")
+    wanted=norm(name)
+    actual=norm(folder)
+    return len(wanted)>=3 and actual in {wanted,wanted+"main",wanted+"master",wanted+"develop",wanted+"dev",wanted+"source"}

@@ -456,3 +456,57 @@ def test_uncertain_input_error_is_not_recoverable(client,driver,monkeypatch):
     assert not any(e=="proposal" for e,_ in second)
     assert len(attempted)==1 and native.active_session(sid) is None
     assert "not verified" in get_event(second,"done")["answer"]
+
+
+def test_named_project_launcher_discovers_real_file_not_source_fixture(client,driver,monkeypatch,tmp_path):
+    from poda_app.agent import grants
+    root=tmp_path/"Desktop"
+    project=root/"VJ-Studio-main"
+    project.mkdir(parents=True)
+    launcher=project/"Start-Mac.command"
+    launcher.write_text("#!/bin/bash\nexit 0\n")
+    launcher.chmod(0o700)
+    installer=project/"Install-Mac.command"
+    installer.write_text("#!/bin/bash\nexit 0\n")
+    installer.chmod(0o700)
+    unrelated=root/"PODA-main"/"tests"
+    unrelated.mkdir(parents=True)
+    (unrelated/"example.py").write_text("example = 'VJ Studio/Start-Mac.command'")
+    monkeypatch.setattr(grants,"list_grants",lambda:[{"root_path":str(root),"allow_execute":True,"target_kind":"directory"}])
+    monkeypatch.setattr(grants,"broad_access_enabled",lambda:False)
+    monkeypatch.setattr(grants,"resolve",lambda path,need:(__import__("pathlib").Path(path).resolve(),{}))
+    assert [x["path"] for x in native.discover_project_launchers("VJ Studio")]==[str(launcher)]
+    sid=work(client)
+    prompt="Ok. Open up VJ Studio using the .command file in my file and go to the rehearsal venue"
+    first=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":prompt})),"proposal")
+    assert first["steps"][0]["tool"]=="desktop_native_launch_script"
+    assert first["steps"][0]["args"]["path"]==str(launcher)
+
+
+def test_repeated_stale_preflight_escalates_instead_of_third_background_retry(client,driver,monkeypatch):
+    from fastapi import HTTPException
+    original=native.guarded
+    attempted=[]
+    def call(payload,**kw):
+        if payload["op"]=="point":
+            attempted.append(payload)
+            if not payload.get("foreground"):
+                raise HTTPException(409,"NO_INPUT_RETRY:stale: Control fingerprint changed. No input sent.")
+        return original(payload,**kw)
+    monkeypatch.setattr(native,"guarded",call)
+    sid=work(client)
+    first=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":PROMPT})),"proposal")
+    assert client.post("/agent/proposals/"+first["proposal_id"]+"/approve?auto_ok=true").json()["delegation_granted"]
+    second=events(client.post("/chat/stream",json={"session_id":sid,"message":"Continue","continuation_of":first["proposal_id"],"resume_workflow":True}))
+    checkpoint=get_event(second,"proposal")
+    assert checkpoint["steps"][0]["foreground_required"]
+    assert len(attempted)==2
+    assert any(e=="status" and "Control fingerprint changed" in v.get("detail","") for e,v in second)
+    assert client.post("/agent/proposals/"+checkpoint["proposal_id"]+"/approve?foreground=true").json()["status"]=="executed"
+    assert attempted[-1]["foreground"] is True
+
+
+def test_graphical_http_route_uses_action_handler():
+    from poda_app import computer_use
+    matching=[route for route in computer_use.router.routes if route.path=="/computer-use/sessions/{key}/point"]
+    assert len(matching)==1 and matching[0].endpoint is computer_use.graphical_action
