@@ -165,7 +165,7 @@ func patchMatches(_ image:CGImage,_ x:Double,_ y:Double,_ expected:String)->Bool
     let foreground=req["foreground"] as? Bool == true && !delegated
     guard req["geometry"] as? String == geometry(w),
           let x=req["x"] as? Double,let y=req["y"] as? Double,
-          x.isFinite,y.isFinite,x>0.01,x<0.99,y>0.01,y<0.99 else {try fail("Window geometry changed or point is outside the safe interior.")}
+          x.isFinite,y.isFinite,x>0.01,x<0.99,y>0.01,y<0.99 else {try fail("NO_INPUT_RETRY:geometry: Window geometry changed or point is outside the safe interior.")}
     let gesture=req["action"] as? String ?? ""
     guard ["click","double_click","drag","scroll"].contains(gesture),
           let patch=req["patch"] as? String else{try fail("Unsupported or unreviewed graphical action.")}
@@ -181,7 +181,7 @@ func patchMatches(_ image:CGImage,_ x:Double,_ y:Double,_ expected:String)->Bool
             if !mouseHeld() { return }
             try await Task.sleep(nanoseconds:100_000_000)
         }
-        try fail("Mouse button is still held. No input sent; inspect and retry.")
+        try fail("NO_INPUT_RETRY:busy: Mouse button is still held. No input sent.")
     }
     if !delegated || NSWorkspace.shared.frontmostApplication?.processIdentifier==w.pid {
         try await waitForRelease()
@@ -192,7 +192,13 @@ func patchMatches(_ image:CGImage,_ x:Double,_ y:Double,_ expected:String)->Bool
     let point=screenPoint(x,y),end=screenPoint(endX,endY)
     if !delegated {
         _=app.activate(options:[])
-        try await Task.sleep(nanoseconds:350_000_000)
+        // Raise only the approved window when AX can map it unambiguously.
+        if AXIsProcessTrusted() {
+            let ax=AXUIElementCreateApplication(w.pid)
+            let candidates=elements(ax,"AXWindows").filter{matchesAX($0,w)}
+            if candidates.count==1 { _=AXUIElementPerformAction(candidates[0],kAXRaiseAction as CFString) }
+        }
+        try await Task.sleep(nanoseconds:500_000_000)
         try await waitForRelease()
     }
     func inputSafe()->Bool {
@@ -200,19 +206,28 @@ func patchMatches(_ image:CGImage,_ x:Double,_ y:Double,_ expected:String)->Bool
         return (delegated || focused) && (!focused || !mouseHeld())
     }
     guard inputSafe(),
-          let fresh=graphicalWindows(w.pid).first(where:{$0.id==w.id}),geometry(fresh)==geometry(w) else{try fail("Target window changed or is in use. No input sent.")}
+          let fresh=graphicalWindows(w.pid).first(where:{$0.id==w.id}),geometry(fresh)==geometry(w) else{try fail("NO_INPUT_RETRY:geometry: Target window changed or is in use. No input sent.")}
     let freshImage=try await windowImage(fresh)
-    guard patchMatches(freshImage,x,y,patch) else{try fail("The control at the approved point changed. Capture a new preview.")}
+    guard patchMatches(freshImage,x,y,patch) else{try fail("NO_INPUT_RETRY:stale: The control at the approved point changed. No input sent.")}
     if gesture=="drag" {
-        guard let endPatch=req["end_patch"] as? String,patchMatches(freshImage,endX,endY,endPatch) else{try fail("Drag destination changed.")}
+        guard let endPatch=req["end_patch"] as? String,patchMatches(freshImage,endX,endY,endPatch) else{try fail("NO_INPUT_RETRY:stale: Drag destination changed. No input sent.")}
     }
     let points=(0...12).map{i in screenPoint(x+(endX-x)*Double(i)/12,y+(endY-y)*Double(i)/12)}
     // Verify occlusion, including nonzero-layer overlays and menus.
     let zOrder=graphicalWindows(delegated ? w.pid : nil,hitTest:true)
     let targets=gesture=="drag" ? points : [point]
-    guard targets.allSatisfy({ p in zOrder.first(where:{$0.bounds.contains(p)}).map{$0.id==w.id && $0.pid==w.pid}==true }),
-          inputSafe(),
-          let current=graphicalWindows(w.pid).first(where:{$0.id==w.id}),geometry(current)==geometry(w) else{try fail("Target is occluded or changed. No input sent.")}
+    guard inputSafe(),let current=graphicalWindows(w.pid).first(where:{$0.id==w.id}),geometry(current)==geometry(w) else{
+        try fail("NO_INPUT_RETRY:geometry: Target changed before input. No input sent.")
+    }
+    for p in targets {
+        guard let top=zOrder.first(where:{$0.bounds.contains(p)}) else {
+            try fail("NO_INPUT_RETRY:occluded: Target is not hittable at the approved point. No input sent.")
+        }
+        guard top.id==w.id && top.pid==w.pid else {
+            let owner=top.pid==w.pid ? "another surface of the authorized app" : "another application"
+            try fail("NO_INPUT_RETRY:occluded: Target is covered by \(owner). No input sent.")
+        }
+    }
     guard let source=CGEventSource(stateID:.privateState) else{try fail("Cannot create private event source.")}
     func dispatch(_ event:CGEvent) {
         if foreground { event.post(tap:.cghidEventTap) }
@@ -259,7 +274,10 @@ func installedApps()->[[String:Any]] {
                       !["com.fennokw.poda","com.fennokw.poda.native"].contains(id),
                       bundle.executableURL != nil else {continue}
                 seen.insert(id)
-                result.append(["bundle":id,"name":bundle.object(forInfoDictionaryKey:"CFBundleDisplayName") as? String ?? bundle.object(forInfoDictionaryKey:"CFBundleName") as? String ?? url.deletingPathExtension().lastPathComponent,"path":url.path])
+                let names=[bundle.object(forInfoDictionaryKey:"CFBundleDisplayName") as? String,
+                           bundle.object(forInfoDictionaryKey:"CFBundleName") as? String,
+                           url.deletingPathExtension().lastPathComponent].compactMap{$0}.filter{!$0.isEmpty}
+                result.append(["bundle":id,"name":names.first ?? id,"aliases":names,"path":url.path])
             } else if depth>0,let values=try? url.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey]),values.isDirectory==true,values.isSymbolicLink != true {
                 scan(url,depth-1)
             }
@@ -291,13 +309,37 @@ func accessibilityDenied() throws -> Never {
         if !CGPreflightScreenCaptureAccess() { _=CGRequestScreenCaptureAccess() }
         return permissionStatus()
     }
-    if op == "installed" { return ["apps":installedApps().map{["bundle":$0["bundle"] ?? "", "name":$0["name"] ?? ""]}] }
+    if op == "installed" { return ["apps":installedApps()] }
+    if op == "find_window" {
+        guard let label=req["label"] as? String,label.count<=120 else {try fail("Specify the requested application name.")}
+        func normalize(_ value:String)->String {
+            String(value.lowercased().filter{$0.isLetter || $0.isNumber})
+        }
+        let needle=normalize(label)
+        guard needle.count>=3 else {try fail("Application name is too short.")}
+        var matches:[[String:Any]]=[]
+        // Metadata only: only return titles matching the user's requested app.
+        // Dev Electron applications may advertise "Electron" as process name.
+        for w in graphicalWindows() {
+            guard !w.title.isEmpty, normalize(w.title).hasPrefix(needle),
+                  let app=NSRunningApplication(processIdentifier:w.pid),
+                  !app.isTerminated,let id=app.bundleIdentifier,
+                  !["com.fennokw.poda","com.fennokw.poda.native"].contains(id) else {continue}
+            matches.append(["bundle":id,"name":app.localizedName ?? id,"pid":Int(w.pid),
+                            "matched_window":["id":"cg:"+String(w.id),"title":w.title,"source":"window-server",
+                                              "width":Int(w.bounds.width),"height":Int(w.bounds.height)]])
+        }
+        return ["apps":matches]
+    }
     if op == "launch" {
         guard let bundle=req["bundle"] as? String,
-              let item=installedApps().first(where:{$0["bundle"] as? String==bundle}),
-              let path=item["path"] as? String,
-              Bundle(url:URL(fileURLWithPath:path))?.bundleIdentifier==bundle else {try fail("Installed application no longer matches.")}
-        let url=URL(fileURLWithPath:path)
+              !["com.fennokw.poda","com.fennokw.poda.native"].contains(bundle) else {try fail("Invalid application identity.")}
+        let path=req["path"] as? String ?? installedApps().first(where:{$0["bundle"] as? String==bundle})?["path"] as? String
+        guard let path=path else {try fail("Installed application no longer matches.")}
+        let url=URL(fileURLWithPath:path).resolvingSymlinksInPath()
+        guard url.pathExtension.lowercased()=="app",let local=Bundle(url:url),
+              local.bundleIdentifier==bundle,let executable=local.executableURL,
+              FileManager.default.isExecutableFile(atPath:executable.path) else {try fail("Installed application identity or executable changed.")}
         let config=NSWorkspace.OpenConfiguration()
         config.activates=true
         let app=try await NSWorkspace.shared.openApplication(at:url,configuration:config)
@@ -307,7 +349,8 @@ func accessibilityDenied() throws -> Never {
     if op == "apps" {
         return ["apps":NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap { a -> [String:Any]? in
             guard let id = a.bundleIdentifier, let name = a.localizedName else { return nil }
-            return ["bundle":id,"name":name,"pid":Int(a.processIdentifier)]
+            let aliases=[name,a.bundleURL?.deletingPathExtension().lastPathComponent].compactMap{$0}
+            return ["bundle":id,"name":name,"aliases":aliases,"pid":Int(a.processIdentifier)]
         }]
     }
     guard let bundle = req["bundle"] as? String, let pid = req["pid"] as? Int,
