@@ -295,3 +295,47 @@ def test_native_public_recovery_search_never_sends_private_task(monkeypatch):
     assert queries==["VirtualDJ official documentation browser load deck play music"]
     assert native_workflow._public_help("Confidential internal application",private)==""
     assert len(queries)==1
+
+
+def test_explicit_command_launcher_then_window_authorization(client,driver,monkeypatch,tmp_path):
+    from poda_app.agent import grants
+    from types import SimpleNamespace
+    script=tmp_path/"Start-Mac.command"
+    script.write_text("#!/bin/bash\nexit 0\n")
+    script.chmod(0o700)
+    monkeypatch.setattr(grants,"resolve",lambda path,need:(script,{}))
+    calls=[]
+    monkeypatch.setattr(native.subprocess,"run",lambda args,**kw:(calls.append(args) or SimpleNamespace(returncode=0,stderr="")))
+    sid=work(client)
+    prompt="Open VirtualDJ using "+str(script)+" and play a song"
+    first=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":prompt})),"proposal")
+    assert first["steps"][0]["tool"]=="desktop_native_launch_script"
+    assert calls==[]
+    approval=client.post("/agent/proposals/"+first["proposal_id"]+"/approve").json()
+    assert approval["status"]=="executed"
+    assert calls==[["/usr/bin/open","-a","Terminal",str(script)]]
+    second=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":"Continue","continuation_of":first["proposal_id"],"resume_workflow":True})),"proposal")
+    assert second["steps"][0]["tool"]=="desktop_native_connect"
+    assert not any(x["op"]=="observe" for x in driver)
+
+
+def test_broad_access_is_not_blanket_auto_approval(tmp_path,monkeypatch):
+    from poda_app.agent import grants
+    settings={}
+    monkeypatch.setattr(grants,"get_setting",lambda key,default=None:settings.get(key,default))
+    monkeypatch.setattr(grants,"set_setting",lambda key,value:settings.__setitem__(key,value))
+    grants.set_broad_access(True)
+    args={"src":str(tmp_path/"a.txt"),"dst":str(tmp_path/"b.txt")}
+    assert grants.routine_local_action("fs_write",{"path":str(tmp_path/"new.txt")})
+    assert not grants.routine_local_action("fs_write",{"path":str(tmp_path/"new.txt"),"overwrite":True})
+    assert not grants.routine_local_action("run_python",{"cwd":str(tmp_path)})
+    assert not grants.routine_local_action("mail_send",{})
+    assert not grants.remembered_approval("chat-one","fs_move",args)
+    assert grants.remember_approval("chat-one","fs_move",args,"chat")
+    assert grants.remembered_approval("chat-one","fs_move",args)
+    assert not grants.remembered_approval("chat-two","fs_move",args)
+    assert not grants.remembered_approval("chat-one","fs_move",{**args,"dst":str(tmp_path/"other"/"b.txt")})
+    assert not grants.remembered_approval("chat-one","fs_trash",{"path":args["src"]})
+    grants.set_broad_access(False)
+    grants.set_broad_access(True)
+    assert not grants.remembered_approval("chat-one","fs_move",args)
