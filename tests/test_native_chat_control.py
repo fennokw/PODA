@@ -248,3 +248,50 @@ def test_frame_delta_distinguishes_observed_change():
     assert not native._progress_changed(native._frame_delta(before,before))
     assert native._progress_changed(native._frame_delta(before,{**before,"ocr":"folder song"}))
     assert native._progress_changed(native._frame_delta(before,{**before,"tiles":["b"]*2+["a"]*254}))
+
+
+def test_stalled_click_recovers_with_different_visible_action(client,driver,monkeypatch):
+    original=native.guarded
+    def capture_state(payload,**kw):
+        if payload["op"]=="capture":
+            driver.append(dict(payload))
+            count=sum(x["op"]=="point" for x in driver)
+            return {**SHOT,"ocr":"Track loaded and playing 00:10"} if count>=2 else SHOT.copy()
+        return original(payload,**kw)
+    monkeypatch.setattr(native,"guarded",capture_state)
+    def vision(messages,*a,**k):
+        count=sum(x["op"]=="point" for x in driver)
+        context=messages[-1]["content"]
+        if count>=2:
+            value={"action":"done","reason":"Track loaded and playing 00:10 is visible."}
+        elif "RECOVERY:" in context:
+            value={"action":"click","x":.7,"y":.6,"reason":"Select the visible alternate Play control"}
+        else:
+            value={"action":"click","x":.5,"y":.6,"reason":"Press the visible local deck Play button"}
+        return {"message":{"content":json.dumps(value)}}
+    monkeypatch.setattr(inference,"chat",vision)
+    sid=work(client)
+    first=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":PROMPT})),"proposal")
+    assert client.post("/agent/proposals/"+first["proposal_id"]+"/approve?auto_ok=true").json()["delegation_granted"]
+    second=events(client.post("/chat/stream",json={"session_id":sid,"message":"Continue",
+                  "continuation_of":first["proposal_id"],"resume_workflow":True}))
+    assert not any(e=="proposal" for e,_ in second)
+    assert "Local visual observation" in get_event(second,"done")["answer"]
+    assert [x["x"] for x in driver if x["op"]=="point"]==[.5,.7]
+
+
+def test_native_public_recovery_search_never_sends_private_task(monkeypatch):
+    from poda_app.agent import native_workflow
+    from poda_app.connectors import research
+    queries=[]
+    monkeypatch.setattr(research,"permits_web",lambda message:True)
+    def search(query,limit):
+        queries.append(query)
+        return {"result":{"results":[{"url":"https://example.org/manual"}]}}
+    monkeypatch.setattr(research,"search",search)
+    monkeypatch.setattr(research,"read",lambda url,topic:{"result":{"url":url,"excerpt":"Public playback help"}})
+    private="Find a song in /Users/private-person/private-folder"
+    assert "Public playback help" in native_workflow._public_help("VirtualDJ",private)
+    assert queries==["VirtualDJ official documentation browser load deck play music"]
+    assert native_workflow._public_help("Confidential internal application",private)==""
+    assert len(queries)==1
