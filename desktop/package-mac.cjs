@@ -34,7 +34,14 @@ async function build() {
     for (const directory of output) {
       const bundle = path.join(directory, 'PODA.app');
       if (process.platform === 'darwin') {
-        execFileSync('codesign', ['--force', '--deep', '--sign', '-', bundle], { stdio: 'inherit' });
+        // A real signing identity preserves designated requirements across upgrades.
+        // Ad-hoc remains available for source builds; permission repair is needed
+        // when macOS retains a stale grant for a changed signature.
+        const identity = process.env.PODA_CODESIGN_IDENTITY || '-';
+        const helper = path.join(bundle, 'Contents', 'Resources', 'backend', 'PODA Native.app');
+        execFileSync('/usr/bin/codesign', ['--force', '--sign', identity, helper], { stdio: 'inherit' });
+        execFileSync('/usr/bin/codesign', ['--force', '--deep', '--sign', identity, bundle], { stdio: 'inherit' });
+        execFileSync('/usr/bin/codesign', ['--verify', '--strict', helper], { stdio: 'inherit' });
         execFileSync('codesign', ['--verify', '--deep', '--strict', bundle], { stdio: 'inherit' });
       }
       console.log(bundle);
