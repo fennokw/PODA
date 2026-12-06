@@ -2,3 +2,5 @@
 .native-preview{display:block;max-width:100%;max-height:500px;object-fit:contain;align-self:flex-start;border:1px solid #4c6077;border-radius:8px}
 
 .native-chat-notice{background:#102a3c;border:1px solid #285979;color:#a9dbf5;padding:10px 14px;border-radius:9px;margin:6px 0;font-weight:650;font-size:13px}.native-chat-proposal{border:1px solid #316a8d!important}.native-point-preview{margin:12px 0}.native-point-frame{position:relative;display:inline-block;max-width:100%;line-height:0}.native-point-frame img{display:block;max-width:100%;height:auto;border-radius:6px}.native-point-marker{position:absolute;width:24px;height:24px;border:3px solid #ffb04f;border-radius:50%;box-shadow:0 0 0 2px #111;transform:translate(-50%,-50%);pointer-events:none}.native-chat-proposal pre{white-space:pre-wrap;overflow-wrap:anywhere}
+
+.native-end-marker{border-color:#76e4aa}.native-chat-proposal button{margin:4px 6px 4px 0}

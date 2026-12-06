@@ -850,6 +850,14 @@
                 badges.appendChild(el('span', { class: 'receipt-chip', title: data.args_summary || '' }, pill(data.outcome || 'ran', ok ? 'ok' : data.outcome === 'failed' ? 'danger' : 'accent'), el('span', {}, data.name), data.verification ? el('span', { class: 'mono' }, data.verification) : null, data.receipt_id ? el('span', { class: 'mono' }, `#${String(data.receipt_id).slice(0, 8)}`) : null)); break;
               }
               case 'receipt': badges.appendChild(el('span', { class: 'receipt-chip' }, pill(data.outcome || 'receipt', data.outcome === 'success' ? 'ok' : 'accent'), el('span', {}, data.tool || 'action'), el('span', { class: 'mono' }, `#${String(data.id || data.receipt_id || '').slice(0, 8)}`))); break;
+              case 'native_choices': {
+                const chooser=el('div',{class:'proposal native-chat-proposal'},el('strong',{},'Select a '+data.app+' window'));
+                for(const w of data.windows||[])chooser.append(el('button',{type:'button',class:'btn btn-sm',onclick:async()=>{
+                  if(askState.controller){toast('Wait for the current response to finish first.','warn');return;}
+                  chooser.remove();await send(data.objective+' [window: '+w.id+']');
+                }},w.title));
+                wrap.append(chooser);break;
+              }
               case 'proposal':
                 addActivity('Waiting for approval of ' + (data.steps || []).length + ' actions');
                 if (!proposalCards.has(data.proposal_id)) renderProposal(wrap, data, addActivity);
@@ -935,7 +943,7 @@
     function renderProposal(wrap, data, addActivity = () => {}) {
       const status = data.status || 'pending';
       const nativeStep=(data.steps||[]).find(step=>step.tool.startsWith('desktop_native_'));
-      const nativeAccess=nativeStep?.tool==='desktop_native_connect';
+      const nativeAccess=['desktop_native_connect','desktop_native_launch'].includes(nativeStep?.tool);
       const card = el('div', { class: 'proposal'+(nativeStep?' native-chat-proposal':''), role: 'group', 'aria-label': nativeStep?'Local computer use approval':'Workflow proposal' },
         el('div', { class: 'row-between' }, el('strong', {}, status === 'pending' ? (nativeAccess?'PODA requests application access':nativeStep?'PODA requests a local action':'PODA proposes these actions') : 'Workflow checkpoint'),
           pill(status === 'pending' ? 'needs approval' : status, status === 'executed' ? 'ok' : 'lav')),
@@ -954,7 +962,7 @@
       if (status === 'pending') {
         if(nativeStep){
           const args=nativeStep.args||{};
-          card.append(el('p',{class:'small muted'},nativeAccess?'The selected app/window will be inspected locally only after approval. The permission lasts 15 minutes and is bound to this chat. Other apps may have their own cloud/network behavior.':'Review the exact operation. A graphical action may bring the app to the foreground. No screenshot is sent outside PODA.'));
+          card.append(el('p',{class:'small muted'},nativeAccess?'Approval allows this exact application operation only. A window session lasts 15 minutes and is bound to this chat; authorizing another window replaces the previous scope. Other apps may independently sync data.':'Review the exact operation. A graphical action may bring the app to the foreground. No screenshot is sent outside PODA.'));
           if(nativeStep.tool==='desktop_native_action'&&args.action_name==='set_text')card.append(el('pre',{},args.text||''));
           if(nativeStep.tool==='desktop_native_point'){
             const preview=el('div',{class:'native-point-preview'},el('p',{class:'small muted'},'Loading the exact local preview…'));

@@ -304,13 +304,13 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                                      r".{0,150}\b(?:events?|meetings?|appointments?)\b.{0,120}\bcalendar\b",
                                      task_message, re.I | re.S))
     schedule_now = datetime.now(ZoneInfo(unattended_timezone)) if unattended_timezone else None
-    snapshot = await asyncio.to_thread(capability.sync_ledger)
-    sandbox_target, recent_file = (False, None) if ephemeral else await asyncio.to_thread(_sandbox_files_for_chat, task_message, session_id)
     from .. import computer_use
     native_requested = bool(not ephemeral and not req.practice and
         ((selected_plugin and selected_plugin.name=="desktop") or
-         (req.resume_workflow and previous_proposal and previous_proposal["plan"].get("native")) or
+         (previous_proposal and previous_proposal["plan"].get("native")) or
          (not selected_plugin and not previous_proposal and await asyncio.to_thread(computer_use.intent,task_message,session_id))))
+    snapshot = {} if native_requested else await asyncio.to_thread(capability.sync_ledger)
+    sandbox_target, recent_file = (False, None) if ephemeral or native_requested else await asyncio.to_thread(_sandbox_files_for_chat, task_message, session_id)
     blocked = None if schedule_review or native_requested else gate.unsupported_action_response(
         task_message, snapshot, sandbox_target=sandbox_target or bool(input_files))
     resume_archive = bool(req.resume_workflow and sandbox_checkpoint and previous_proposal["status"] == "executed"
@@ -437,6 +437,44 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
             return
         if folder_reply:
             yield frame("status", {"message": folder_reply})
+        if native_requested:
+            # Never send a native observation to general tool planning, mail,
+            # web research, memory recall or the final answer model.
+            from ..agent import native_workflow
+            if previous_proposal and not req.resume_workflow:
+                summary="Computer Use action receipt: "+("; ".join(
+                    (r.get("verification") or r.get("error") or r.get("outcome") or "unknown") for r in proposal_receipts) or "No action receipt.")
+                if previous_proposal["status"]!="executed":
+                    summary+="\nThe action was not verified. Inspect the application before retrying."
+            else:
+                loop=asyncio.get_running_loop()
+                queue=asyncio.Queue()
+                native_stop=Event()
+                def native_emit(event,data):
+                    loop.call_soon_threadsafe(queue.put_nowait,(event,data))
+                async def execute_native():
+                    try:
+                        return await asyncio.to_thread(native_workflow.plan,task_message,session_id,"PODA Native",
+                            native_emit,native_stop,req.continuation_of if req.resume_workflow else None,previous_steps)
+                    finally:
+                        queue.put_nowait(None)
+                pending=asyncio.create_task(execute_native())
+                try:
+                    while (event:=await queue.get()) is not None:
+                        yield frame(*event)
+                    planned=await pending
+                finally:
+                    native_stop.set()
+                    if not pending.done():
+                        pending.cancel()
+                summary=planned.get("rationale") or "No verified application result."
+                if planned.get("proposal_id"):
+                    yield frame("proposal",{"proposal_id":planned["proposal_id"],"steps":planned["steps"],"rationale":summary,"model":"PODA Native"})
+                    summary+="\n\nReview the application access or action card below. Nothing in this proposal has executed yet."
+            download=await save_response(summary,"PODA Native")
+            yield frame("token",{"token":summary})
+            yield frame("done",{"model":"PODA Native","profile":"verified-tools","download":download,"answer":summary})
+            return
         if not ephemeral and not previous_proposal and req.session_id and not input_files and _diagram_photo_request(req.message):
             diagram = await asyncio.to_thread(_recent_diagram, session_id)
             if diagram:

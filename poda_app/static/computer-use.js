@@ -50,16 +50,30 @@
       const objective=el('textarea',{class:'input',rows:3},session.objective||'');
       controls.replaceChildren(el('h3',{},'Live instructions'),objective,
         btn('Update objective',()=>run(async()=>{session=await api(endpoint('/instruction'),{method:'POST',body:{objective:objective.value}});proposal=null;drawSession();})),
-        note('Use a local model to propose the next step. Each change requires your confirmation. Emergency stop: Cmd+Shift+Esc in the desktop app. No background autonomous execution in this preview.'),
+        note('Use a local model to propose the next step. Each change requires your confirmation. Emergency stop: Cmd+Shift+Esc. You can also request local application work directly in Chat without visiting this page.'),
         btn('Suggest next action',()=>run(async()=>{
           proposal=await api(endpoint('/suggest'),{method:'POST',timeoutMs:90000});drawProposal();
-        }),{disabled:session.mode!=='edit'||session.state!=='active'}));
+        }),{disabled:!['edit','graphical'].includes(session.mode)||session.state!=='active'}));
       const planBox=el('div',{class:'stack-sm'});controls.append(planBox);
       function drawProposal(){
         planBox.replaceChildren();
         if(!proposal)return;
         planBox.append(el('strong',{},proposal.reason||proposal.action));
-        if(proposal.action!=='done')planBox.append(el('pre',{},JSON.stringify({action:proposal.action,element:proposal.element,text:proposal.text},null,2)),
+        if(proposal.action==='done'||proposal.action==='blocked')return;
+        if(session.mode==='graphical'){
+          const p=proposal;
+          const local=el('div',{class:'native-point-preview'});planBox.append(local);
+          api(endpoint('/preview/'+encodeURIComponent(p.visual_id))).then(shot=>{
+            const image=el('img',{src:'data:image/png;base64,'+shot.image,alt:'Reviewed window'});
+            const marker=el('span',{class:'native-point-marker',style:{left:p.x*100+'%',top:p.y*100+'%'}});
+            const end=p.gesture==='drag'?el('span',{class:'native-point-marker native-end-marker',style:{left:p.x2*100+'%',top:p.y2*100+'%'}}):null;
+            local.append(el('div',{class:'native-point-frame'},image,marker,end),btn('Approve '+p.gesture,()=>run(async()=>{
+              if(!await confirmDialog({title:'Apply this exact graphical action?',body:p.reason,confirmLabel:'Apply'}))return;
+              const result=await api(endpoint('/point'),{method:'POST',body:p});toast(result.detail,'warn');
+              session=(await api('/computer-use/sessions')).find(s=>s.id===session.id);await refresh();
+            }),{class:'btn btn-primary'}));
+          }).catch(e=>{local.textContent=errorDetail(e).message;});
+        }else planBox.append(el('pre',{},JSON.stringify({action:proposal.action,element:proposal.element,text:proposal.text},null,2)),
           btn('Review and apply',()=>run(()=>apply(proposal)),{class:'btn btn-primary'}));
       }
       drawProposal();
