@@ -62,7 +62,8 @@ test('closing or retrying a macOS window keeps the backend, and quitting waits f
     app.emit('before-quit', {preventDefault() { prevented = true; }});
     if (!prevented) exited++;
   };
-  const observations = {starts:0, probes:0, closedPipes:0, dialogs:0};
+  const observations = {starts:0, probes:0, closedPipes:0, dialogs:0, emergencyStops:0};
+  let emergencyStop;
   const windows = [];
   let failNextLoad = false;
   class BrowserWindow extends EventEmitter {
@@ -98,6 +99,7 @@ test('closing or retrying a macOS window keeps the backend, and quitting waits f
   });
   const localSession = {
     async setProxy() {}, setPermissionRequestHandler() {}, setPermissionCheckHandler() {},
+    async fetch(url,opts) { assert.equal(new URL(url).pathname,'/computer-use/stop-all');assert.equal(opts.method,'POST');observations.emergencyStops++;return {ok:true}; },
     webRequest:{onBeforeRequest() {}, onBeforeSendHeaders() {}},
   };
   const mocks = {
@@ -105,6 +107,7 @@ test('closing or retrying a macOS window keeps the backend, and quitting waits f
       dialog:{showMessageBox:async()=>{observations.dialogs++;return {response:1};}},
       ipcMain:{handle() {}}, session:{fromPartition:()=>localSession}, shell:{},
       powerMonitor:new EventEmitter(),
+      globalShortcut:{register(accelerator,callback){assert.equal(accelerator,'CommandOrControl+Shift+Escape');emergencyStop=callback;return true;},unregisterAll(){}},
       powerSaveBlocker:{start:()=>1,isStarted:()=>true,stop() {}},
     },
     'node:child_process':{spawn() {
@@ -124,6 +127,7 @@ test('closing or retrying a macOS window keeps the backend, and quitting waits f
 
   await until(() => windows[0]?.url);
   assert.equal(observations.starts,1);
+  assert.equal(typeof emergencyStop,'function');emergencyStop();await until(()=>observations.emergencyStops===1);
   windows[0].destroy();
   assert.equal(observations.closedPipes,0);
   assert.equal(exited,0);
