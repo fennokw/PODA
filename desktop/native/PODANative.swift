@@ -394,6 +394,7 @@ func accessibilityDenied() throws -> Never {
         // Metadata only: only return titles matching the user's requested app.
         // Dev Electron applications may advertise "Electron" as process name.
         let all=graphicalWindows(nil,hitTest:true).filter{$0.bounds.width>=100 && $0.bounds.height>=70}
+        let projectRoot=(req["project_root"] as? String).map{URL(fileURLWithPath:$0).resolvingSymlinksInPath().path}
         var titles:[CGWindowID:String]=[:]
         if CGPreflightScreenCaptureAccess(), #available(macOS 14.0, *) {
             if let content=try? await SCShareableContent.excludingDesktopWindows(true,onScreenWindowsOnly:false) {
@@ -408,6 +409,9 @@ func accessibilityDenied() throws -> Never {
             guard let app=NSRunningApplication(processIdentifier:w.pid),
                   !app.isTerminated,let id=app.bundleIdentifier,
                   !["com.fennokw.poda","com.fennokw.poda.native"].contains(id) else {continue}
+            let insideProject=projectRoot.map{root in
+                app.bundleURL?.resolvingSymlinksInPath().path.hasPrefix(root+"/") == true
+            } ?? false
             var names=[w.title,titles[w.id] ?? ""]
             if AXIsProcessTrusted() && !names.contains(where:{normalize($0).hasPrefix(needle)}) {
                 let ax=AXUIElementCreateApplication(w.pid)
@@ -415,7 +419,9 @@ func accessibilityDenied() throws -> Never {
                 let axWindows=elements(ax,"AXWindows").filter{matchesAX($0,w)}
                 if axWindows.count==1 {names.append(string(axWindows[0],"AXTitle"))}
             }
-            guard let title=names.first(where:{!$0.isEmpty && normalize($0).hasPrefix(needle)}) else{continue}
+            let matchedTitle=names.first(where:{!$0.isEmpty && normalize($0).hasPrefix(needle)})
+            guard matchedTitle != nil || insideProject else{continue}
+            let title=matchedTitle ?? label+" — project-local window "+String(w.id)
             // Same eligibility as the actual connect path.
             guard graphicalWindows(w.pid).contains(where:{$0.id==w.id}) else{continue}
             matches.append(["bundle":id,"name":app.localizedName ?? id,"pid":Int(w.pid),
