@@ -40,7 +40,7 @@ SANDBOX = Path("/usr/bin/sandbox-exec")
 SANDBOX_PROFILE = "(version 1) (allow default) (deny network*)"
 
 def binary():
-    path = config.PACKAGE_DIR.parent / "poda-native"
+    path = config.PACKAGE_DIR.parent / "PODA Native.app" / "Contents" / "MacOS" / "poda-native"
     return path if sys.platform == "darwin" and path.is_file() and os.access(path, os.X_OK) and SANDBOX.is_file() else None
 
 def call(payload, *, epoch=None):
@@ -129,6 +129,46 @@ def status():
     return {"available":supported,"driver":guarded({"op":"status"}) if supported else {}, "network_sandbox":"deny network* (native helper only)",
         "supported_edit_apps":sorted(LOCAL_APPS),
         "sessions":sessions()}
+
+# Only reset these application identities and computer-use services. Never
+# reset TCC globally, edit its database, or remove PODA's persistent data.
+TCC_BUNDLES = ("com.fennokw.poda", "com.fennokw.poda.native")
+TCC_SERVICES = ("Accessibility", "PostEvent", "ScreenCapture")
+
+@router.post("/permissions/reset")
+def reset_permissions():
+    if not binary():
+        raise HTTPException(409,"Install the packaged macOS build first.")
+    stop_all()
+    results=[]
+    for bundle in TCC_BUNDLES:
+        for service in TCC_SERVICES:
+            try:
+                proc=subprocess.run(["/usr/bin/tccutil","reset",service,bundle],
+                                    capture_output=True,text=True,timeout=10)
+                results.append({"bundle":bundle,"service":service,"ok":proc.returncode==0,
+                                "detail":(proc.stderr or proc.stdout).strip()[:300]})
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                results.append({"bundle":bundle,"service":service,"ok":False,"detail":str(exc)[:300]})
+    return {"results":results,"restart_required":True}
+
+@router.post("/permissions/request")
+def request_permissions():
+    # This endpoint is called by an explicit user button, not exposed as an LLM tool.
+    return guarded({"op":"request_permissions"})
+
+@router.get("/installed")
+def installed_apps():
+    return guarded({"op":"installed"})
+
+class LaunchRequest(BaseModel):
+    bundle: str = Field(min_length=1,max_length=200)
+
+@router.post("/launch")
+def launch_application(req:LaunchRequest):
+    if req.bundle in TCC_BUNDLES:
+        raise HTTPException(403,"PODA cannot launch its own permission interface.")
+    return guarded({"op":"launch","bundle":req.bundle})
 
 @router.get("/apps")
 def apps():
