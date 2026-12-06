@@ -50,7 +50,7 @@
       const objective=el('textarea',{class:'input',rows:3},session.objective||'');
       controls.replaceChildren(el('h3',{},'Live instructions'),objective,
         btn('Update objective',()=>run(async()=>{session=await api(endpoint('/instruction'),{method:'POST',body:{objective:objective.value}});proposal=null;drawSession();})),
-        note('Use a local model to propose the next step. Each change requires your confirmation. No background autonomous execution in this preview.'),
+        note('Use a local model to propose the next step. Each change requires your confirmation. Emergency stop: Cmd+Shift+Esc in the desktop app. No background autonomous execution in this preview.'),
         btn('Suggest next action',()=>run(async()=>{
           proposal=await api(endpoint('/suggest'),{method:'POST',timeoutMs:90000});drawProposal();
         }),{disabled:session.mode!=='edit'||session.state!=='active'}));
