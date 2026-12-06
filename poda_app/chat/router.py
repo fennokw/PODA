@@ -308,7 +308,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
     native_requested = bool(not ephemeral and not req.practice and
         ((selected_plugin and selected_plugin.name=="desktop") or
          (previous_proposal and previous_proposal["plan"].get("native")) or
-         (not previous_proposal and computer_use.launcher_request(task_message)) or
+         (not previous_proposal and (computer_use.launcher_request(task_message) or computer_use.project_launcher_name(task_message))) or
          (not selected_plugin and not previous_proposal and await asyncio.to_thread(computer_use.intent,task_message,session_id))))
     snapshot = {} if native_requested else await asyncio.to_thread(capability.sync_ledger)
     sandbox_target, recent_file = (False, None) if ephemeral or native_requested else await asyncio.to_thread(_sandbox_files_for_chat, task_message, session_id)
