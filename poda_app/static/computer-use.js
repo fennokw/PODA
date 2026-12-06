@@ -1,0 +1,137 @@
+/* PODA Native: explicit user-scoped local sessions, no remote driver. */
+(() => {
+  const { $, el, api, route, toast, confirmDialog, errorDetail }=window.PODA;
+  const master=$('#internetMaster');
+  let updating=false;
+  async function updateInternet(){
+    if(updating)return;
+    try{
+      const state=await api('/privacy/internet');
+      master.disabled=false;master.setAttribute('aria-checked',String(state.online));
+      master.textContent=state.online?'INTERNET ON · Auto research':'INTERNET OFF · Local';
+      master.title='Controls PODA network permissions; does not disconnect other applications.';
+    }catch{master.disabled=true;master.textContent='INTERNET · Unavailable';}
+  }
+  master.onclick=async()=>{
+    if(updating)return;updating=true;master.disabled=true;
+    const online=master.getAttribute('aria-checked')!=='true';
+    try{await api('/privacy/internet',{method:'PUT',body:{enabled:online}});}
+    catch(e){toast(errorDetail(e).message,'danger');}
+    finally{updating=false;await updateInternet();}
+  };
+  updateInternet();setInterval(updateInternet,5000);
+  window.addEventListener('focus',updateInternet);
+  const btn=(label,fn,extra={})=>el('button',{type:'button',class:'btn',onclick:fn,...extra},label);
+  const note=text=>el('p',{class:'small muted'},text);
+  route('computer',async({view,inspector,setTitle,setInspectorTitle})=>{
+    setTitle('Computer Use');setInspectorTitle('Local driver');
+    const root=el('div',{class:'screen stack native-screen'});
+    view.append(root);
+    const panel=el('div',{class:'card stack'}), controls=el('div',{class:'card stack'}), results=el('div',{class:'card stack'});
+    root.append(panel,controls,results);
+    let session=null,observation=null,proposal=null,busy=false;
+    const report=e=>toast(errorDetail(e).message,'danger');
+    const run=async(fn)=>{if(busy)return;busy=true;try{await fn();}catch(e){report(e);}finally{busy=false;}};
+    const endpoint=suffix=>'/computer-use/sessions/'+session.id+suffix;
+    const refresh=async()=>{
+      observation=await api(endpoint('/observe'),{method:'POST'});proposal=null;drawSession();
+    };
+    const stop=async()=>{
+      await api(endpoint(''),{method:'DELETE'});session=observation=proposal=null;await setup();
+    };
+    function drawSession(){
+      panel.replaceChildren(el('h2',{},'Authorized window'),el('p',{},session.window),
+        note(session.bundle+' · '+session.mode+' · '+session.state+' · '+session.actions+'/50 actions'),
+        el('div',{class:'row'},btn('Stop session',async()=>{try{await api('/computer-use/stop-all',{method:'POST'});session=observation=proposal=null;await setup();}catch(e){report(e);}},{class:'btn btn-danger'}),
+          btn(session.state==='paused'?'Resume':'Pause',async()=>{try{
+            session=await api(endpoint(session.state==='paused'?'/resume':'/pause'),{method:'POST'});
+            if(session.state==='active')await refresh();else{observation=proposal=null;drawSession();}
+          }catch(e){report(e);}}),btn('Refresh observation',()=>run(refresh))));
+      const objective=el('textarea',{class:'input',rows:3},session.objective||'');
+      controls.replaceChildren(el('h3',{},'Live instructions'),objective,
+        btn('Update objective',()=>run(async()=>{session=await api(endpoint('/instruction'),{method:'POST',body:{objective:objective.value}});proposal=null;drawSession();})),
+        note('Use a local model to propose the next step. Each change requires your confirmation. Emergency stop: Cmd+Shift+Esc in the desktop app. No background autonomous execution in this preview.'),
+        btn('Suggest next action',()=>run(async()=>{
+          proposal=await api(endpoint('/suggest'),{method:'POST',timeoutMs:90000});drawProposal();
+        }),{disabled:session.mode!=='edit'||session.state!=='active'}));
+      const planBox=el('div',{class:'stack-sm'});controls.append(planBox);
+      function drawProposal(){
+        planBox.replaceChildren();
+        if(!proposal)return;
+        planBox.append(el('strong',{},proposal.reason||proposal.action));
+        if(proposal.action!=='done')planBox.append(el('pre',{},JSON.stringify({action:proposal.action,element:proposal.element,text:proposal.text},null,2)),
+          btn('Review and apply',()=>run(()=>apply(proposal)),{class:'btn btn-primary'}));
+      }
+      drawProposal();
+      results.replaceChildren(el('h3',{},'Observed interface'),
+        note('Only the selected window is inspected. Secure accessibility fields are excluded. If the interface changes, the driver refuses stale actions.'));
+      const visual=el('div',{class:'stack-sm'});
+      results.append(btn('Capture local window preview',()=>run(async()=>{
+        const shot=await api(endpoint('/capture'),{method:'POST'});
+        visual.replaceChildren(el('img',{class:'native-preview',src:'data:image/png;base64,'+shot.image,alt:'Selected window snapshot'}),note('Local OCR'),el('pre',{},shot.ocr||'No text detected.'));
+      }),{disabled:session.state!=='active'}),visual);
+      if(!observation)return;
+      if(observation.frontmost)results.append(note('Switch back to PODA before applying an edit.'));
+      for(const node of observation.elements||[]){
+        const row=el('div',{class:'native-element stack-sm'},el('strong',{},node.title||node.description||node.role),
+          note(node.id+' · '+node.role),node.value?el('pre',{},node.value):null);
+        if(session.mode==='edit'&&session.state==='active'&&node.enabled){
+          if(session.bundle==='com.apple.calculator'&&node.actions?.includes('AXPress'))row.append(btn('Press',()=>run(()=>apply({snapshot:observation.snapshot,element:node.id,action:'press',text:''}))));
+          if(node.writable&&['AXTextField','AXTextArea'].includes(node.role)){
+            const field=el('textarea',{class:'input',rows:2,placeholder:'Enter full replacement text'});
+            row.append(field,btn('Replace field',()=>run(()=>apply({snapshot:observation.snapshot,element:node.id,action:'set_text',text:field.value}))));
+          }
+        }
+        results.append(row);
+      }
+      const history=el('div',{class:'stack-sm'},el('h3',{},'Session receipts'));
+      for(const item of session.history||[])history.append(note(item.action+' · '+(item.verified?'Verified':item.submitted?'Submitted, verify outcome':'Not verified')+' · '+item.detail));
+      results.append(history);
+    }
+    async function apply(action){
+      const node=observation?.elements?.find(n=>n.id===action.element);
+      if(!node)return;
+      if(!await confirmDialog({title:'Apply this exact local action?',body:session.window+' · '+(node.title||node.description||node.role)+' · '+action.action+(action.action==='set_text'?' · Replace with: '+action.text:''),confirmLabel:'Apply action'}))return;
+      try{
+        const result=await api(endpoint('/action'),{method:'POST',body:{snapshot:action.snapshot,element:action.element,action:action.action,text:action.text||''}});
+        toast(result.detail,result.verified?'ok':'warn');
+      }finally{
+        const list=await api('/computer-use/sessions');
+        const id=session?.id;
+        session=list.find(s=>s.id===id);
+        if(session){await refresh();}
+      }
+    }
+    async function setup(){
+      const state=await api('/computer-use');
+      panel.replaceChildren(el('h2',{},'PODA Native'),note('Local accessibility driver · no third-party computer-control service · native network sandbox'));
+      controls.replaceChildren();results.replaceChildren();
+      if(!state.available){panel.append(note('Install the packaged macOS build to use the native helper.'));return;}
+      if(!state.driver.trusted){panel.append(note('Allow PODA in System Settings → Privacy & Security → Accessibility, then refresh.'),btn('Refresh',()=>run(setup)));return;}
+      if(state.sessions?.length){session=state.sessions[0];await refresh();return;}
+      const data=await api('/computer-use/apps');
+      const appSelect=el('select',{class:'input'},el('option',{value:''},'Select a running application'),
+        ...(data.apps||[]).map((app,i)=>el('option',{value:String(i)},app.name)));
+      const windowSelect=el('select',{class:'input'},el('option',{value:''},'Select a window'));
+      const mode=el('select',{class:'input'},el('option',{value:'observe'},'Observe only'),el('option',{value:'edit'},'Supervised edit'));
+      const objective=el('textarea',{class:'input',rows:3,placeholder:'What should PODA do?'});
+      let picked=null;
+      appSelect.onchange=()=>run(async()=>{
+        picked=data.apps[Number(appSelect.value)];
+        windowSelect.replaceChildren(el('option',{value:''},'Select a window'));
+        if(!appSelect.value||!picked){picked=null;return;}
+        const data2=await api('/computer-use/windows',{method:'POST',body:{bundle:picked.bundle,pid:picked.pid}});
+        for(const w of data2.windows||[])if(w.title)windowSelect.append(el('option',{value:w.title},w.title));
+        mode.value='observe';mode.options[1].disabled=!state.supported_edit_apps.includes(picked.bundle);
+      });
+      panel.append(note('Choose a running app and one window. Editing preview supports Calculator and TextEdit; other apps are observation-only. Use local documents, not cloud-synced files.'),appSelect,windowSelect,mode,objective,
+        btn('Authorize window',()=>run(async()=>{
+          if(!picked||!windowSelect.value)return toast('Choose an open window.','warn');
+          if(!await confirmDialog({title:'Authorize local window access?',body:picked.name+' · '+windowSelect.value+' · '+mode.value+'. Window contents stay in local memory. The session expires after 15 minutes. Other applications may have independent sync behavior.',confirmLabel:'Authorize'}))return;
+          const response=await api('/computer-use/sessions',{method:'POST',body:{bundle:picked.bundle,pid:picked.pid,window:windowSelect.value,mode:mode.value,objective:objective.value}});
+          session=response.session;observation=response.observation;drawSession();
+        }),{class:'btn btn-primary'}));
+    }
+    try{await setup();}catch(e){panel.append(note(errorDetail(e).message));}
+  });
+})();

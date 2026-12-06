@@ -56,10 +56,18 @@ def stage(target: Path) -> None:
                     str(target / "poda_app/static/chat-vendor")], cwd=ROOT, check=True)
     runtime = target / "llama-runtime"
     subprocess.run([sys.executable, "-m", "poda_app.runtime.llama_install", str(runtime)], cwd=ROOT, check=True)
+    native_source = target / "desktop/native/PODANative.swift"
+    native_source.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(HERE / "native/PODANative.swift", native_source)
     if sys.platform == "darwin":
         materialize_engine_aliases(runtime)
+        subprocess.run(["/usr/bin/xcrun", "swiftc", "-O", "-parse-as-library",
+                        str(HERE / "native/PODANative.swift"), "-o",
+                        str(target / "poda-native")], check=True)
     for name in APP_FILES:
         shutil.copy2(ROOT / name, target / name)
+    if (ROOT / "THIRD_PARTY_NOTICES.md").is_file():
+        shutil.copy2(ROOT / "THIRD_PARTY_NOTICES.md", target / "THIRD_PARTY_NOTICES.md")
     if (ROOT / "LICENSE-PODA").is_file():
         shutil.copy2(ROOT / "LICENSE-PODA", target / "LICENSE-PODA")
     for name in ("desktop_backend.py", *json.loads((HERE / "package.json").read_text(encoding="utf-8"))["podaSetupFiles"]):

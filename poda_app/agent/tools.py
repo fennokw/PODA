@@ -190,8 +190,15 @@ def _load_extensions() -> None:
             "handler": research.search, "schema": _schema({"query": _str("Public search terms"), "limit": _int("Results to return", 1, 8)}, ["query"])},
     }, {
         "public_web": (lambda _: research.status()["enabled"] and not egress.offline_mode(), "Enable public web in Files & access and turn off offline mode."),
-        "public_search": (lambda _: research.status()["enabled"] and research.status()["search"] and not egress.offline_mode(), "Enable public web and configure an online search key in Files & access."),
+        "public_search": (lambda _: research.status()["enabled"] and (research.status().get("provider","free")!="brave" or research.status()["search"]) and not egress.offline_mode(), "Enable public web; use free discovery, local SearXNG or an optional configured Brave key."),
     })
+    from .. import computer_use
+    register_extension({
+        "desktop_native_observe":{"description":"Inspect the active, explicitly authorized PODA Native window and get snapshot/element identifiers. Only use when the user requests computer interaction.","mutating":False,"requires_confirmation":False,"needs":"native_session",
+            "handler":computer_use.chat_observe,"schema":_schema({},[])},
+        "desktop_native_action":{"description":"Propose one scoped native action on the observed snapshot. User approval is required. Use action_name press or set_text, with exact identifiers from desktop_native_observe.","mutating":True,"requires_confirmation":True,"needs":"native_session",
+            "handler":computer_use.chat_action,"schema":_schema({"scope":_str("Authorized native session identifier"),"snapshot":_str("Exact snapshot identifier"),"element":_str("Observed element id"),"action_name":{"type":"string","enum":["press","set_text"]},"text":_str("Exact replacement text for set_text")},["scope","snapshot","element","action_name"])}
+    },{"native_session":(lambda _:computer_use.active_session() is not None,"Authorize a window in Computer Use first.")})
     from ..connectors import desktop_access
     register_extension({
         "desktop_inspect":{"description":"Read window names or named accessible elements of an explicitly granted macOS app. Only for user-requested UI interaction.","mutating":False,"requires_confirmation":False,"needs":"native_desktop",
