@@ -962,7 +962,8 @@
             api('/computer-use/sessions/'+encodeURIComponent(args.scope)+'/preview/'+encodeURIComponent(args.visual_id)).then(shot=>{
               const image=el('img',{src:'data:image/png;base64,'+shot.image,alt:'Window at time of proposed action'});
               const mark=el('span',{class:'native-point-marker',style:{left:(args.x*100)+'%',top:(args.y*100)+'%'},title:args.reason||'Proposed click'});
-              preview.replaceChildren(el('div',{class:'native-point-frame'},image,mark),el('p',{class:'small muted'},args.reason||'Proposed click'));
+              const end=args.gesture==='drag'?el('span',{class:'native-point-marker native-end-marker',style:{left:(args.x2*100)+'%',top:(args.y2*100)+'%'},title:'Drag destination'}):null;
+              preview.replaceChildren(el('div',{class:'native-point-frame'},image,mark,end),el('p',{class:'small muted'},(args.gesture||'click').replaceAll('_',' ')+' · '+(args.reason||'')+(args.gesture==='scroll'?' · '+args.delta+' lines':'')));
               approve.disabled=false;
             }).catch(()=>{preview.textContent='Preview expired. Reject and request a fresh observation.';approve.disabled=true;});
           }
