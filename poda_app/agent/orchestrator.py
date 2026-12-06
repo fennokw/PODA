@@ -209,6 +209,8 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
     if execution_context:
         messages[0]["content"] += "\nTrusted execution permissions:\n" + execution_context
     remote_retry = False
+    completion_review = False
+    recovery_attempted = False
     history: list[list[dict]] = []
     if emit:
         emit("status", {"message": "planner_ready", "model": model,
@@ -292,6 +294,33 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
                     "Using ONLY verified email evidence, either invoke calendar tools for confirmed meetings "
                     "or explain that no meeting had a verifiable date/time. Do not stop after only reviewing emails."}])
                 continue
+            # A read/dispatch is not the end of a compound action request.
+            # Give the planner one explicit completion pass over the receipts.
+            # This may plan another approved action but cannot replay writes.
+            failures=[item for item in out["executed"] if not item["result"].get("ok")]
+            if not unattended and not completion_review and not pending_mutations and (
+                    failures or previous_steps or (out["executed"] and re.search(r"\b(?:and then|then|after that|all|complete|finish|entire)\b",message,re.I))):
+                completion_review=True
+                if emit: emit("status",{"message":"planner_recovery","detail":"Checking outstanding task requirements against actual receipts"})
+                if not allow_public_web and allowed_tools is None and research.permits_web(message):
+                    # The existing ResearchScope still restricts public vocabulary
+                    # and source URLs. Never transmit tool results or recall.
+                    web_specs=[spec for spec in tools.model_tool_specs(snapshot)
+                               if spec["function"]["name"] in {"web_search","web_read"}]
+                    if web_specs:
+                        disabled.difference_update(spec["function"]["name"] for spec in web_specs)
+                        specs.extend(web_specs)
+                history.append([{"role":"assistant","content":text[:1200] or "No further tools proposed"},
+                    {"role":"user","content":"Recheck the ORIGINAL request against actual tool receipts. Identify every unfinished requirement. If possible use a different authorized tool or fresh read to finish it. For missing public technical knowledge, use web search/read only if available, with short public terms from the request; never include private data. Never repeat an uncertain mutation or bypass an approval. If no authorized recovery exists, return the best supported partial result and explicitly identify what remains unverified."}])
+                continue
+            if completion_review and not recovery_attempted and failures and not pending_mutations:
+                recovery_attempted=True
+                if emit: emit("status",{"message":"planner_recovery","detail":"Final bounded recovery attempt"})
+                history.append([{"role":"assistant","content":text[:1200]},
+                    {"role":"user","content":"Make one final safe attempt to address any unresolved failure using a different approach. If blocked, explain limitations and distinguish results from estimates. Do not repeat a failed or uncertain write."}])
+                continue
+            if failures and completion_review:
+                out["flagged"].append({"name":"completion","reason":"One or more tool operations failed; report verified progress and explicitly qualify any remaining unverified requirements."})
             break
         out["needs_tools"] = True
         tool_results_for_model = []
@@ -407,6 +436,8 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
     if stop and stop.is_set():
         return out
     out["steps"] = pending_mutations
+    if completion_review and not pending_mutations and text:
+        out["rationale"]=text[:1200]
     if pending_mutations:
         pid = str(uuid.uuid4())
         conn = connect()
