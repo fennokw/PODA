@@ -238,20 +238,29 @@ func patchMatches(_ image:CGImage,_ x:Double,_ y:Double,_ expected:String)->Bool
 func installedApps()->[[String:Any]] {
     let dirs=["/Applications","/System/Applications","/System/Applications/Utilities",NSHomeDirectory()+"/Applications"]
     var result:[[String:Any]]=[],seen=Set<String>()
-    for path in dirs {
-        let urls=(try? FileManager.default.contentsOfDirectory(at:URL(fileURLWithPath:path),includingPropertiesForKeys:nil,options:[.skipsHiddenFiles])) ?? []
-        for url in urls where url.pathExtension=="app" {
-            guard let bundle=Bundle(url:url),let id=bundle.bundleIdentifier,!seen.contains(id) else {continue}
-            seen.insert(id)
-            result.append(["bundle":id,"name":bundle.object(forInfoDictionaryKey:"CFBundleDisplayName") as? String ?? url.deletingPathExtension().lastPathComponent])
+    // Include apps installed inside vendor folders (e.g. Native Instruments),
+    // but do not descend into app bundles, hidden directories, or symlinks.
+    func scan(_ root:URL,_ depth:Int) {
+        let urls=(try? FileManager.default.contentsOfDirectory(at:root,includingPropertiesForKeys:[.isDirectoryKey,.isSymbolicLinkKey],options:[.skipsHiddenFiles])) ?? []
+        for url in urls.sorted(by:{$0.path<$1.path}) {
+            if url.pathExtension.lowercased()=="app" {
+                guard let bundle=Bundle(url:url),let id=bundle.bundleIdentifier,!seen.contains(id),
+                      !["com.fennokw.poda","com.fennokw.poda.native"].contains(id),
+                      bundle.executableURL != nil else {continue}
+                seen.insert(id)
+                result.append(["bundle":id,"name":bundle.object(forInfoDictionaryKey:"CFBundleDisplayName") as? String ?? bundle.object(forInfoDictionaryKey:"CFBundleName") as? String ?? url.deletingPathExtension().lastPathComponent,"path":url.path])
+            } else if depth>0,let values=try? url.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey]),values.isDirectory==true,values.isSymbolicLink != true {
+                scan(url,depth-1)
+            }
         }
     }
+    for path in dirs {scan(URL(fileURLWithPath:path),2)}
     return result
 }
 // Probe the actual worker, not the Electron host or a cached Settings row.
 func permissionStatus() -> [String:Any] {
     ["trusted":AXIsProcessTrusted(),"screen_recording":CGPreflightScreenCaptureAccess(),
-     "post_events":CGPreflightPostEventAccess(),"helper_path":CommandLine.arguments[0]]
+     "post_events":CGPreflightPostEventAccess(),"helper_path":CommandLine.arguments[0],"helper_bundle":Bundle.main.bundleIdentifier ?? "unbundled","helper_app":Bundle.main.bundleURL.path]
 }
 func accessibilityDenied() throws -> Never {
     try fail("Native worker lacks Accessibility. Remove and re-add the current PODA.app in Privacy & Security > Accessibility, then quit and reopen PODA. If macOS names another helper, authorize that identity.")
@@ -263,11 +272,21 @@ func accessibilityDenied() throws -> Never {
         status["version"]=1; status["transport"]="stdio"; status["network"]=false
         return status
     }
-    if op == "installed" { return ["apps":installedApps()] }
+    if op == "request_permissions" {
+        if !AXIsProcessTrusted() {
+            _=AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String:true] as CFDictionary)
+        }
+        if !CGPreflightPostEventAccess() { _=CGRequestPostEventAccess() }
+        if !CGPreflightScreenCaptureAccess() { _=CGRequestScreenCaptureAccess() }
+        return permissionStatus()
+    }
+    if op == "installed" { return ["apps":installedApps().map{["bundle":$0["bundle"] ?? "", "name":$0["name"] ?? ""]}] }
     if op == "launch" {
-        guard let bundle=req["bundle"] as? String, installedApps().contains(where:{$0["bundle"] as? String==bundle}),
-              let url=NSWorkspace.shared.urlForApplication(withBundleIdentifier:bundle),
-              Bundle(url:url)?.bundleIdentifier==bundle else {try fail("Installed application no longer matches.")}
+        guard let bundle=req["bundle"] as? String,
+              let item=installedApps().first(where:{$0["bundle"] as? String==bundle}),
+              let path=item["path"] as? String,
+              Bundle(url:URL(fileURLWithPath:path))?.bundleIdentifier==bundle else {try fail("Installed application no longer matches.")}
+        let url=URL(fileURLWithPath:path)
         let config=NSWorkspace.OpenConfiguration()
         config.activates=true
         let app=try await NSWorkspace.shared.openApplication(at:url,configuration:config)
@@ -342,6 +361,7 @@ func accessibilityDenied() throws -> Never {
                 _ = CGRequestScreenCaptureAccess()
             }
             if mode == "graphical" && !CGPreflightPostEventAccess() {
+                if !AXIsProcessTrusted() { _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String:true] as CFDictionary) }
                 _ = CGRequestPostEventAccess()
             }
         }
