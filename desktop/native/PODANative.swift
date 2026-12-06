@@ -326,10 +326,16 @@ func stableTextAnchor(_ image:CGImage,_ req:[String:Any],_ x:Double,_ y:Double)-
             try await Task.sleep(nanoseconds:18_000_000)
         }
     } else {
-        try send(.leftMouseDown,point);try send(.leftMouseUp,point)
+        try send(.leftMouseDown,point)
+        do {try await Task.sleep(nanoseconds:45_000_000)} catch {try? send(.leftMouseUp,point);throw error}
+        try send(.leftMouseUp,point)
         if gesture=="double_click" {
             guard inputSafe() else{try fail("First click sent; second click cancelled.")}
-            try send(.leftMouseDown,point,2);try send(.leftMouseUp,point,2)
+            try await Task.sleep(nanoseconds:70_000_000)
+            guard inputSafe() else{try fail("First click sent; second click cancelled.")}
+            try send(.leftMouseDown,point,2)
+            do {try await Task.sleep(nanoseconds:45_000_000)} catch {try? send(.leftMouseUp,point,2);throw error}
+            try send(.leftMouseUp,point,2)
         }
     }
     return ["submitted":true,"verified":false,"detail":"Graphical \(gesture) submitted to the authorized process; observe the resulting window to verify the task."]
@@ -462,6 +468,13 @@ func accessibilityDenied() throws -> Never {
     if axTrusted {
         let ax=AXUIElementCreateApplication(pid_t(pid))
         AXUIElementSetMessagingTimeout(ax,1.5)
+        // Electron may withhold its Chromium AX tree until assistive access
+        // is enabled. Only request this after explicit window approval.
+        if op == "observe" && req["request_permissions"] as? Bool == true &&
+            (bundle=="com.github.Electron" || app.localizedName=="Electron" ||
+             app.bundleURL.map{FileManager.default.fileExists(atPath:$0.appendingPathComponent("Contents/Frameworks/Electron Framework.framework").path)}==true) {
+            _=AXUIElementSetAttributeValue(ax,"AXManualAccessibility" as CFString,true as CFTypeRef)
+        }
         windows=elements(ax,"AXWindows")
     } else { windows=[] }
     let titles = windows.map { string($0,"AXTitle") }
@@ -551,8 +564,10 @@ func accessibilityDenied() throws -> Never {
           node.data["enabled"] as? Bool == true else { try fail("Interface changed or element unavailable. Observe again.") }
     // Public AX actions are non-focus-stealing, but if the human owns this app
     // in the foreground, wait. No synthetic global input, clipboard, or scripts.
-    guard NSWorkspace.shared.frontmostApplication?.processIdentifier != pid_t(pid) else {
-        try fail("The selected application is in the foreground. Switch back to PODA before approving.")
+    let foregroundApproved=req["foreground"] as? Bool == true
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier != pid_t(pid) ||
+          (foregroundApproved && !CGEventSource.buttonState(.hidSystemState,button:.left) && !CGEventSource.buttonState(.hidSystemState,button:.right)) else {
+        try fail("The selected application is in use or foreground control is not approved.")
     }
     let action = req["action"] as? String ?? ""
     let role = node.data["role"] as? String ?? ""
