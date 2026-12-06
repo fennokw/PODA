@@ -133,7 +133,7 @@ def status():
 
 # Only reset these application identities and computer-use services. Never
 # reset TCC globally, edit its database, or remove PODA's persistent data.
-from .agent.native_routing import TCC_BUNDLES, launcher_request, launcher_app_name, app_name_matches, preflight_failure
+from .agent.native_routing import TCC_BUNDLES, launcher_request, launcher_app_name, app_name_matches, preflight_failure, project_launcher_name, project_folder_matches
 TCC_SERVICES = ("Accessibility", "PostEvent", "ScreenCapture")
 
 @router.post("/permissions/reset")
@@ -518,6 +518,43 @@ def active_session(owner=None):
 _ACTION = re.compile(r"\b(?:open|launch|start|play|pause|stop|inspect|look at|check|click|drag|type|edit|change|modify|adjust|use|control|work in|find|select|load|switch|navigate|read|show)\b",re.I)
 _DESKTOP = re.compile(r"\b(?:computer use|control (?:my |the )?computer|on my computer|local (?:app|application|program)|desktop app|virtual\s*dj|ableton|textedit|calculator|blender|photoshop|final cut|logic pro)\b",re.I)
 
+def discover_project_launchers(name):
+    """Discover executable files by actual filesystem metadata, never test/code snippets."""
+    from .agent import grants
+    roots=[Path(g["root_path"]) for g in grants.list_grants() if g.get("allow_execute") and g.get("target_kind","directory")=="directory"]
+    if grants.broad_access_enabled():
+        roots += [Path.home()/p for p in ("Desktop","Documents","Downloads","Projects","Developer","Applications")]
+    roots=[r for r in roots if r!=Path(r.anchor) and r!=Path.home()]
+    seen=set()
+    found={}
+    queue=[(r,0) for r in roots]
+    inspected=0
+    while queue and inspected<1800:
+        folder,depth=queue.pop(0)
+        try:
+            if folder.is_symlink() or not folder.is_dir(): continue
+            folder,_=grants.resolve(str(folder),"read")
+            if folder in seen: continue
+            seen.add(folder); inspected+=1
+            if folder==config.DATA_DIR or folder.is_relative_to(config.DATA_DIR): continue
+            if project_folder_matches(name,folder.name):
+                # Only real launchers at project root or scripts/; no tests,
+                # generated examples, dependencies, or recursive source search.
+                for base in (folder,folder/"scripts"):
+                    if base.is_symlink() or not base.is_dir(): continue
+                    for p in base.glob("*.command"):
+                        if p.is_symlink(): continue
+                        try:
+                            meta=launcher_metadata(str(p))
+                            found[meta["path"]]=meta
+                        except (OSError,ValueError,PermissionError): continue
+            elif depth<3:
+                for child in sorted(folder.iterdir()):
+                    if child.name.startswith(".") or child.name.lower() in {"node_modules","tests","test","fixtures","dist","build","library","vendor","venv"} or child.suffix.lower()==".app": continue
+                    if child.is_dir() and not child.is_symlink(): queue.append((child,depth+1))
+        except (OSError,ValueError,PermissionError): continue
+    return sorted(found.values(),key=lambda a:a["path"])
+
 def launcher_metadata(path):
     from .agent import grants
     target,_=grants.resolve(path,"execute")
@@ -549,7 +586,7 @@ def intent(message,owner=None):
         return False
     if re.match(r"^\s*(?:how (?:do|can|should) I|what is|explain how)\b",message,re.I):
         return False
-    if launcher_request(message):
+    if launcher_request(message) or project_launcher_name(message):
         return True
     if _DESKTOP.search(message):
         return True
@@ -679,7 +716,6 @@ def _tile(visual,x,y):
         raise HTTPException(409,"The selected control has no current pixel fingerprint.")
     return tiles[index]
 
-@router.post("/sessions/{key}/point")
 def recoverable_point_failure(owner,scope):
     with _LOCK:
         s=active_session(owner)
@@ -687,6 +723,7 @@ def recoverable_point_failure(owner,scope):
         failure=s.get("preflight_failure")
         return dict(failure) if failure else None
 
+@router.post("/sessions/{key}/point")
 def graphical_action(key:str,req:Point):
     with _LOCK:
         s=_get(key)
