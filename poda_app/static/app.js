@@ -974,6 +974,7 @@
         }));
       const proposalUrl = '/agent/proposals/' + encodeURIComponent(data.proposal_id);
       const autoOk=el('input',{type:'checkbox'});
+      const foregroundOk=el('input',{type:'checkbox'});
       if (status === 'pending') {
         if(nativeStep){
           const args=nativeStep.args||{};
@@ -994,7 +995,9 @@
         const approve = el('button', { class: 'btn btn-primary btn-sm',disabled:nativeStep?.tool==='desktop_native_point' }, nativeAccess?'Allow access and continue':nativeStep?'Approve local action':'Approve and run');
         const reject = el('button', { class: 'btn btn-ghost btn-sm' }, 'Reject');
         if(nativeStep && nativeStep.tool!=='desktop_native_launch' && nativeStep.args?.mode!=='observe')card.append(el('label',{class:'check'},autoOk,'Auto-OK routine actions for this chat and authorized window (15 min idle expiry). Risky or ambiguous actions still require review. Delegated graphical control may not work in every app.'));
+        if(nativeStep&&(nativeStep.tool==='desktop_native_point'||nativeStep.tool==='desktop_native_connect'&&nativeStep.args?.mode==='graphical'))card.append(el('label',{class:'check'},foregroundOk,nativeStep.foreground_required?'Required for this recovery: allow PODA to bring the authorized app forward and use foreground input.':'Allow foreground input in this authorized window (may interrupt your current app).'));
         async function decide(approved) {
+          if(approved&&nativeStep?.foreground_required&&!foregroundOk.checked){toast('Explicitly allow foreground input for this retry, or reject.','warn');return;}
           if(askState.controller){toast('Wait for the current response to finish first.','warn');return;}
           const sessionId = askState.sessionId;
           approve.disabled = reject.disabled = true;
@@ -1002,7 +1005,7 @@
             approve.textContent=nativeAccess?'Accessing authorized application…':'Executing approved local action…';
           }
           try {
-            const result = await api(proposalUrl + (approved ? '/approve'+(nativeStep&&autoOk.checked?'?auto_ok=true':'') : '/reject'), { method: 'POST' });
+            const result = await api(proposalUrl + (approved ? '/approve?auto_ok='+Boolean(nativeStep&&autoOk.checked)+'&foreground='+Boolean(nativeStep&&foregroundOk.checked) : '/reject'), { method: 'POST' });
             if(result.delegation_granted)nativeActivity('Auto-OK enabled for this chat and window.');
             if(nativeStep && approved && autoOk.checked && !result.delegation_granted)nativeActivity('Auto-OK not granted; supervised approval remains active.');
             const nextStatus = result.proposal?.status || result.status;
