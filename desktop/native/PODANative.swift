@@ -5,6 +5,9 @@ import Foundation
 import AppKit
 import ApplicationServices
 import CryptoKit
+import ScreenCaptureKit
+import Vision
+import CoreGraphics
 
 struct DriverError: Error { let message: String; init(_ s: String) { message = s } }
 func fail(_ s: String) throws -> Never { throw DriverError(s) }
@@ -60,7 +63,7 @@ func collect(_ root: AXUIElement) -> [Node] {
     walk(root,"0",0)
     return result
 }
-func run(_ req: [String:Any]) throws -> [String:Any] {
+@MainActor func run(_ req: [String:Any]) async throws -> [String:Any] {
     let op = req["op"] as? String ?? ""
     if op == "status" { return ["trusted":AXIsProcessTrusted(),"version":1,"transport":"stdio","network":false] }
     if op == "apps" {
@@ -81,6 +84,28 @@ func run(_ req: [String:Any]) throws -> [String:Any] {
     guard let title = req["window"] as? String, !title.isEmpty,
           titles.filter({$0 == title}).count == 1,
           let i = titles.firstIndex(of:title) else { try fail("Select a uniquely named open window.") }
+    if op == "capture" {
+        guard #available(macOS 14.0, *) else { try fail("Window previews require macOS 14 or later.") }
+        guard CGPreflightScreenCaptureAccess() else { try fail("Allow Screen Recording for PODA in System Settings before capturing a window.") }
+        let content = try await SCShareableContent.excludingDesktopWindows(true,onScreenWindowsOnly:false)
+        let matching = content.windows.filter { $0.owningApplication?.processID == pid_t(pid) && $0.title == title }
+        guard matching.count == 1, let selected = matching.first else { try fail("The selected window is not uniquely available for capture.") }
+        let filter = SCContentFilter(desktopIndependentWindow:selected)
+        let conf = SCStreamConfiguration()
+        let scale = min(1.0, 1200.0 / max(selected.frame.width,selected.frame.height,1))
+        conf.width = max(1,Int(selected.frame.width*scale))
+        conf.height = max(1,Int(selected.frame.height*scale))
+        conf.showsCursor = false
+        let image = try await SCScreenshotManager.captureImage(contentFilter:filter,configuration:conf)
+        guard let png = NSBitmapImageRep(cgImage:image).representation(using:.png,properties:[:]),
+              png.count <= 2_500_000 else { try fail("Window image exceeds the preview size limit.") }
+        let recognition = VNRecognizeTextRequest()
+        recognition.recognitionLevel = .fast
+        try? VNImageRequestHandler(cgImage:image,options:[:]).perform([recognition])
+        let lines = (recognition.results ?? []).prefix(60).compactMap { $0.topCandidates(1).first?.string }
+        return ["image":png.base64EncodedString(),"ocr":lines.joined(separator:"\n").prefix(4000).description,
+                "width":image.width,"height":image.height,"window":title]
+    }
     let nodes = collect(windows[i])
     let data = nodes.map { $0.data }
     let stamp = try digest(["pid":pid,"bundle":bundle,"window":title,"nodes":data])
@@ -113,9 +138,13 @@ func run(_ req: [String:Any]) throws -> [String:Any] {
     }
     try fail("Unsupported action.")
 }
-do {
-    let bytes = FileHandle.standardInput.readDataToEndOfFile()
-    guard bytes.count <= 65536, let request = try JSONSerialization.jsonObject(with:bytes) as? [String:Any] else { try fail("Invalid request.") }
-    output(["ok":true,"result":try run(request)])
-} catch let e as DriverError { output(["ok":false,"error":e.message]); exit(1) }
-catch { output(["ok":false,"error":"Native helper could not process the request."]); exit(1) }
+@main struct PODANative {
+    @MainActor static func main() async {
+        do {
+            let bytes = FileHandle.standardInput.readDataToEndOfFile()
+            guard bytes.count <= 65536, let request = try JSONSerialization.jsonObject(with:bytes) as? [String:Any] else { try fail("Invalid request.") }
+            output(["ok":true,"result":try await run(request)])
+        } catch let e as DriverError { output(["ok":false,"error":e.message]); exit(1) }
+        catch { output(["ok":false,"error":"Native helper could not process the request."]); exit(1) }
+    }
+}
