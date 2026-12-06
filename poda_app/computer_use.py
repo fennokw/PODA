@@ -28,10 +28,12 @@ _TTL = 900
 # An arbitrary app may transmit data via its own network or cloud sync.
 LOCAL_APPS = {"com.apple.calculator", "com.apple.TextEdit"}
 MAX_ACTIONS = 50
+SANDBOX = Path("/usr/bin/sandbox-exec")
+SANDBOX_PROFILE = "(version 1) (allow default) (deny network*)"
 
 def binary():
     path = config.PACKAGE_DIR.parent / "poda-native"
-    return path if sys.platform == "darwin" and path.is_file() and os.access(path, os.X_OK) else None
+    return path if sys.platform == "darwin" and path.is_file() and os.access(path, os.X_OK) and SANDBOX.is_file() else None
 
 def call(payload, *, epoch=None):
     executable = binary()
@@ -41,7 +43,7 @@ def call(payload, *, epoch=None):
     with _PROCESS_LOCK:
         if epoch is not None and epoch != _STOP_EPOCH:
             raise RuntimeError("Computer Use was stopped.")
-        process = subprocess.Popen([str(executable)], stdin=subprocess.PIPE,
+        process = subprocess.Popen([str(SANDBOX),"-p",SANDBOX_PROFILE,str(executable)], stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,
             env={"PATH":"/usr/bin:/bin","LANG":"en_US.UTF-8"})
         _PROCESSES.add(process)
@@ -111,7 +113,7 @@ def _public(s):
 @router.get("")
 def status():
     supported = binary() is not None
-    return {"available":supported,"driver":guarded({"op":"status"}) if supported else {},
+    return {"available":supported,"driver":guarded({"op":"status"}) if supported else {}, "network_sandbox":"deny network* (native helper only)",
         "supported_edit_apps":sorted(LOCAL_APPS),
         "sessions":sessions()}
 
@@ -288,3 +290,33 @@ def stop(key:str):
     with _LOCK:
         _SESSIONS.pop(key,None)
     return {"stopped":True}
+
+
+# Chat integration: scope is selected in the visible Computer Use dashboard.
+# There is no model-callable session-creation or permission-granting tool.
+def active_session():
+    with _LOCK:
+        _prune()
+        return next((s for s in _SESSIONS.values() if s["state"]=="active"),None)
+
+
+def chat_observe():
+    with _LOCK:
+        s=active_session()
+        if not s:
+            raise PermissionError("Authorize a window from Computer Use first.")
+        key=s["id"]
+    view=observe(key)
+    return {"ok":True,"result":{"session_id":key,"snapshot":view["snapshot"],
+        "window":view["window"],"elements":view["elements"][:35]},
+        "verification":"Read the currently authorized window locally; no external requests."}
+
+
+def chat_action(scope, snapshot, element, action_name, text=""):
+    with _LOCK:
+        s=active_session()
+        if not s or s["id"]!=scope:
+            raise PermissionError("The approved native session changed or expired.")
+    result=action(scope,Action(snapshot=snapshot,element=element,action=action_name,text=text))
+    return {"ok":bool(result.get("submitted")),"result":result,
+        "verification":result["detail"]}
