@@ -175,7 +175,12 @@ def _start(req,owner,*,replace=False,expected_epoch=None):
             _SESSIONS.clear()
             _TICKETS.clear()
         data = req.model_dump()
-        view = guarded({"op":"observe",**{k:data[k] for k in ("bundle","pid","window")}},epoch=epoch)
+        view = guarded({"op":"observe",**{k:data[k] for k in ("bundle","pid","window")},"mode":req.mode,"request_permissions":True},epoch=epoch)
+        permissions = view.get("permissions", {})
+        if req.mode == "graphical" and permissions.get("screen_recording") is False:
+            raise HTTPException(409,"Native worker lacks Screen Recording. Allow the identity named by macOS in Privacy & Security > Screen & System Audio Recording, reopen PODA if required, then request fresh window access.")
+        if req.mode == "graphical" and permissions.get("post_events") is False:
+            raise HTTPException(409,"Native worker lacks input-event permission. Remove and re-add the current PODA.app (or helper named by macOS) in Accessibility, reopen PODA and request fresh window access.")
         if req.mode=="graphical" and not view.get("graphical"):
             raise HTTPException(409,"Select a graphical WindowServer window.")
         if epoch!=_STOP_EPOCH:

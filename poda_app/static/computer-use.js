@@ -121,7 +121,7 @@
       panel.replaceChildren(el('h2',{},'PODA Native'),note('Local accessibility driver · no third-party computer-control service · native network sandbox'));
       controls.replaceChildren();results.replaceChildren();
       if(!state.available){panel.append(note('Install the packaged macOS build to use the native helper.'));return;}
-      if(!state.driver.trusted){panel.append(note('Allow PODA in System Settings → Privacy & Security → Accessibility, then refresh.'),btn('Refresh',()=>run(setup)));return;}
+      panel.append(note('Actual native worker permissions: Accessibility '+(state.driver.trusted?'granted':'not granted')+' · Screen Recording '+(state.driver.screen_recording?'granted':'not granted')+' · Input events '+(state.driver.post_events?'granted':'not granted')),btn('Refresh permissions',()=>run(setup))); if(!state.driver.trusted)panel.append(note('If PODA is already enabled, remove and re-add the current app in Accessibility, or authorize the helper named by macOS. Quit and reopen PODA if required. Graphical discovery remains available.'));
       if(state.sessions?.length){session=state.sessions[0];await refresh();return;}
       const data=await api('/computer-use/apps');
       const appSelect=el('select',{class:'input'},el('option',{value:''},'Select a running application'),

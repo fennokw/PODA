@@ -234,9 +234,21 @@ func installedApps()->[[String:Any]] {
     }
     return result
 }
+// Probe the actual worker, not the Electron host or a cached Settings row.
+func permissionStatus() -> [String:Any] {
+    ["trusted":AXIsProcessTrusted(),"screen_recording":CGPreflightScreenCaptureAccess(),
+     "post_events":CGPreflightPostEventAccess(),"helper_path":CommandLine.arguments[0]]
+}
+func accessibilityDenied() throws -> Never {
+    try fail("Native worker lacks Accessibility. Remove and re-add the current PODA.app in Privacy & Security > Accessibility, then quit and reopen PODA. If macOS names another helper, authorize that identity.")
+}
 @MainActor func run(_ req: [String:Any]) async throws -> [String:Any] {
     let op = req["op"] as? String ?? ""
-    if op == "status" { return ["trusted":AXIsProcessTrusted(),"version":1,"transport":"stdio","network":false] }
+    if op == "status" {
+        var status=permissionStatus()
+        status["version"]=1; status["transport"]="stdio"; status["network"]=false
+        return status
+    }
     if op == "installed" { return ["apps":installedApps()] }
     if op == "launch" {
         guard let bundle=req["bundle"] as? String, installedApps().contains(where:{$0["bundle"] as? String==bundle}),
@@ -254,13 +266,17 @@ func installedApps()->[[String:Any]] {
             return ["bundle":id,"name":name,"pid":Int(a.processIdentifier)]
         }]
     }
-    if op != "windows" && !AXIsProcessTrusted() { try fail("Grant Accessibility permission to PODA in System Settings.") }
     guard let bundle = req["bundle"] as? String, let pid = req["pid"] as? Int,
           let app = NSRunningApplication(processIdentifier:pid_t(pid)), app.bundleIdentifier == bundle,
           !app.isTerminated else { try fail("Application identity changed; select it again.") }
-    let ax = AXUIElementCreateApplication(pid_t(pid))
-    AXUIElementSetMessagingTimeout(ax,1.5)
-    let windows = AXIsProcessTrusted() ? elements(ax,"AXWindows") : []
+    let axTrusted=AXIsProcessTrusted()
+    // Do not query the AX API at all if this worker is not trusted.
+    let windows: [AXUIElement]
+    if axTrusted {
+        let ax=AXUIElementCreateApplication(pid_t(pid))
+        AXUIElementSetMessagingTimeout(ax,1.5)
+        windows=elements(ax,"AXWindows")
+    } else { windows=[] }
     let titles = windows.map { string($0,"AXTitle") }
     let graphics = graphicalWindows(pid_t(pid))
     var choices: [[String:Any]] = graphics.map { w in
@@ -275,6 +291,13 @@ func installedApps()->[[String:Any]] {
     }
     if op == "windows" { return ["windows":choices,"screen_recording":CGPreflightScreenCaptureAccess()] }
     guard let selectedID = req["window"] as? String else { try fail("Select an open window.") }
+    if op == "action" && !axTrusted { try accessibilityDenied() }
+    if !selectedID.hasPrefix("cg:") && !axTrusted {
+        if op == "observe" && req["request_permissions"] as? Bool == true {
+            _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String:true] as CFDictionary)
+        }
+        try accessibilityDenied()
+    }
     var selectedAX: AXUIElement?
     var selectedCG: GraphicalWindow?
     if selectedID.hasPrefix("cg:") {
@@ -291,12 +314,33 @@ func installedApps()->[[String:Any]] {
         guard matches.count==1 else { try fail("Select a stable window identifier.") }
         selectedAX=matches[0]
     }
+    // Permission requests happen only on a user-approved session connection.
+    // A graphical read does not require AX, but capture and input retain their
+    // own independent system permission checks.
+    if op == "observe" && req["request_permissions"] as? Bool == true {
+        let mode=req["mode"] as? String ?? "observe"
+        if mode == "edit" && !axTrusted {
+            _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String:true] as CFDictionary)
+            try accessibilityDenied()
+        }
+        if selectedCG != nil && (mode == "graphical" || (mode == "observe" && !axTrusted)) {
+            if !CGPreflightScreenCaptureAccess() {
+                _ = CGRequestScreenCaptureAccess()
+            }
+            if mode == "graphical" && !CGPreflightPostEventAccess() {
+                _ = CGRequestPostEventAccess()
+            }
+        }
+    }
     let title=selectedCG?.title ?? selectedAX.map{string($0,"AXTitle")} ?? ""
     if op == "capture" {
         guard let w=selectedCG else { try fail("Select a WindowServer window to capture it.") }
         return try await capture(w)
     }
     if op == "point" {
+        guard CGPreflightPostEventAccess() else {
+            try fail("Native worker lacks permission to post input events. In Privacy & Security > Accessibility remove and re-add the current PODA.app (or helper named by macOS), quit and reopen PODA, then approve a fresh action.")
+        }
         guard let w=selectedCG else { try fail("Select a graphical window first.") }
         return try await pointer(req,w,app)
     }
@@ -304,7 +348,7 @@ func installedApps()->[[String:Any]] {
     let data = nodes.map { $0.data }
     let stamp = try digest(["pid":pid,"bundle":bundle,"window":selectedID,"nodes":data])
     let snapshot: [String:Any] = ["bundle":bundle,"pid":pid,"window":selectedID,"title":title,"snapshot":stamp,"elements":data,"graphical":selectedCG != nil,
-        "frontmost":NSWorkspace.shared.frontmostApplication?.processIdentifier == pid_t(pid)]
+        "frontmost":NSWorkspace.shared.frontmostApplication?.processIdentifier == pid_t(pid),"permissions":permissionStatus()]
     if op == "observe" { return snapshot }
     guard op == "action", req["snapshot"] as? String == stamp,
           let target = req["element"] as? String,
