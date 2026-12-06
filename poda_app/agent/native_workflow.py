@@ -89,6 +89,11 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                        not re.search(r"\b(?:play|edit|click|change|modify|adjust|type|control|load|select|drag|scroll|write)\b",message,re.I))
         if len(matches)>1:
             return blocked("More than one named application matches. Specify one app: "+", ".join(a["name"] for a in matches))
+        if s and not matches and re.search(r"\b(?:open|launch|start|use|in|switch to)\b",message,re.I):
+            installed=run("desktop_native_installed",{}).get("apps",[])
+            installed_matches=_named_apps(message,installed)
+            if installed_matches and all(a["bundle"]!=s["bundle"] for a in installed_matches):
+                s=None
         if s and matches and (matches[0]["bundle"]!=s["bundle"] or matches[0]["pid"]!=s["pid"]):
             # A new app needs separate authorization.
             s=None
@@ -119,6 +124,9 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                     if windows: break
             if not windows:
                 return blocked("No open window detected for "+app["name"]+". Open or restore its window; check Accessibility and Screen Recording permissions.")
+            if not read_only and any(x["tool"]=="desktop_native_launch" for x in previous_steps or []) and re.fullmatch(r"\s*(?:please\s+)?(?:open|launch|start)\s+"+re.escape(app["name"])+r"[.!]?\s*",message,re.I):
+                out["rationale"]=app["name"]+" is running and its open window was detected."
+                return out
             named=[w for w in windows if w["title"].casefold() in message.casefold() or w["id"] in message]
             if len(named)==1:
                 win=named[0]
@@ -136,10 +144,10 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
             status("PODA requests access to "+args["label"])
             return propose("desktop_native_connect",args,"Authorize "+args["label"]+" ("+mode+"). PODA will inspect this exact local window only after approval.")
         status("Accessing "+s["label"]+" locally")
-        if s["mode"]=="observe":
+        if read_only or s["mode"]=="observe":
             view=run("desktop_native_observe",{})
             if view.get("graphical"):
-                result=run("desktop_native_visual",{"objective":message[:2000]})
+                result=run("desktop_native_visual",{"objective":message[:2000],"read_only":True})
                 if result["action"]=="blocked":
                     return blocked(result.get("reason","Cannot interpret the selected window."))
                 out["rationale"]=result.get("reason","Window inspected locally.")

@@ -203,7 +203,7 @@ def _load_extensions() -> None:
         "desktop_native_connect":{"description":"Request permission to inspect and operate one exact window in this chat.","mutating":True,"requires_confirmation":True,"needs":"native_driver",
             "handler":computer_use.chat_connect,"schema":_schema({"bundle":_str("Bundle id"),"pid":_int("Process ID",1,2147483647),"window":_str("Window ID"),"mode":{"type":"string","enum":["observe","edit","graphical"]},"objective":_str("User objective"),"label":_str("Window title"),"ticket":_str("One-time local approval ticket")},["bundle","pid","window","mode","objective","label","ticket"])},
         "desktop_native_visual":{"description":"Locally inspect the authorized graphical window and suggest one action.","mutating":False,"requires_confirmation":False,"needs":"native_session",
-            "handler":computer_use.chat_visual,"schema":_schema({"objective":_str("User objective")},["objective"])},
+            "handler":computer_use.chat_visual,"schema":_schema({"objective":_str("User objective"),"read_only":_bool("Observe without proposing changes")},["objective"])},
         "desktop_native_point":{"description":"Execute an individually approved point from the exact local vision observation.","mutating":True,"requires_confirmation":True,"needs":"native_session",
             "handler":computer_use.chat_point,"schema":_schema({"scope":_str("Session ID"),"visual_id":_str("Visual observation ID"),"x":{"type":"number"},"y":{"type":"number"},"reason":_str("Visible control and expected outcome"),"gesture":_str("click, double_click, drag or scroll"),"x2":{"type":"number"},"y2":{"type":"number"},"delta":{"type":"integer"}},["scope","visual_id","x","y","reason","gesture"])},
         "desktop_native_observe":{"description":"Inspect the active, explicitly authorized PODA Native window and get snapshot/element identifiers. Only use when the user requests computer interaction.","mutating":False,"requires_confirmation":False,"needs":"native_session",
@@ -388,7 +388,12 @@ def execute(name: str, args: Any, approved: bool = False, session_id: str | None
     if spec["mutating"] and not approved:
         receipt = receipts.close_receipt(rid, "blocked", "awaiting explicit user approval", error="mutating tool requires approval")
         return {"receipt": receipt, "result": {"ok": False, "result": None, "error": "mutating tool requires approval", "verification": "not executed"}}
-    avail = availability()[name]
+    if name.startswith("desktop_native_"):
+        # Do not invoke unrelated connector capability probes for a local task.
+        predicate,reason=EXTENSION_NEEDS[spec["needs"]]
+        avail={"available":bool(predicate(None)),"reason":reason}
+    else:
+        avail = availability()[name]
     if not avail["available"]:
         receipt = receipts.close_receipt(rid, "blocked", "prerequisite missing", error=avail["reason"])
         return {"receipt": receipt, "result": {"ok": False, "result": None, "error": avail["reason"], "verification": "not executed"}}

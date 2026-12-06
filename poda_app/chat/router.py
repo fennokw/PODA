@@ -443,7 +443,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
             from ..agent import native_workflow
             if previous_proposal and not req.resume_workflow:
                 summary="Computer Use action receipt: "+("; ".join(
-                    (r.get("verification") or r.get("error") or r.get("outcome") or "unknown") for r in proposal_receipts) or "No action receipt.")
+                    (" — ".join(str(v) for v in (r.get("verification"),r.get("error")) if v) or r.get("outcome") or "unknown") for r in proposal_receipts) or "No action receipt.")
                 if previous_proposal["status"]!="executed":
                     summary+="\nThe action was not verified. Inspect the application before retrying."
             else:
