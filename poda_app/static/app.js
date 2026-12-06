@@ -332,6 +332,18 @@
     inspector.append(el('div', { class: 'stack-sm' }, el('h3', {}, 'Why was this recalled?'), recallBox), el('div', { class: 'divider' }), el('div', { class: 'stack-sm' }, el('h3', {}, 'Last response'), sessionBox));
     const checkpointBox = el('div', { class: 'stack-sm', hidden: true }, el('h3', {}, 'Workflow checkpoints'));
     inspector.append(checkpointBox);
+    const nativeLog=el('div',{class:'stack-sm'});
+    const nativePanel=el('section',{class:'stack-sm',hidden:true},el('h3',{},'Computer Use · Live activity'),el('p',{class:'small muted'},'PODA works on the authorized window. Input delivery is verified by subsequent observations.'),nativeLog,
+      el('button',{type:'button',class:'btn btn-danger btn-sm',onclick:async()=>{
+        try{await api('/computer-use/stop-all',{method:'POST'});nativeActivity('Stopped · authorization revoked');}
+        catch(e){toast(errorDetail(e).message,'danger');}
+      }},'Stop Computer Use'));
+    inspector.prepend(nativePanel);
+    function nativeActivity(message){
+      if(nativePanel.hidden){nativePanel.hidden=false;showDetails(true);}
+      nativeLog.prepend(el('p',{class:'small',role:'status'},message));
+      while(nativeLog.children.length>35)nativeLog.lastElementChild.remove();
+    }
     const proposalCards = new Map();
     const proposalMessages = new Map();
     const checklistPanel = el('div');
@@ -825,6 +837,7 @@
                   let notice=wrap.querySelector('.native-chat-notice');
                   if(!notice){notice=el('div',{class:'native-chat-notice',role:'status'});wrap.insertBefore(notice,bubble);}
                   notice.textContent='Computer Use · '+data.detail;
+                  nativeActivity(data.detail);
                 }
                 addActivity([String(data.message || '').replaceAll('_', ' '), data.model, data.detail].filter(Boolean).join(' · '));
                 if (data.message === 'cancelled') finished = true;
@@ -846,6 +859,7 @@
               case 'tool': {
                 addActivity([data.name, data.outcome, data.verification].filter(Boolean).join(' · '));
                 const ok = ['success', 'succeeded', 'verified'].includes(String(data.outcome || ''));
+                if(String(data.name||'').startsWith('desktop_native_'))nativeActivity((data.outcome||'')+' · '+(data.verification||data.args_summary||data.name));
                 if (data.name === 'memory_dive') { badges.appendChild(el('span', { class: 'receipt-chip dive', title: data.args_summary || '' }, pill(ok ? 'read' : (data.outcome || 'ran'), ok ? 'lav' : 'danger'), el('span', {}, `Read in-depth memory: ${data.surface_title || data.args_summary || 'surface'}`), data.receipt_id ? el('span', { class: 'mono' }, `#${String(data.receipt_id).slice(0, 8)}`) : null)); break; }
                 badges.appendChild(el('span', { class: 'receipt-chip', title: data.args_summary || '' }, pill(data.outcome || 'ran', ok ? 'ok' : data.outcome === 'failed' ? 'danger' : 'accent'), el('span', {}, data.name), data.verification ? el('span', { class: 'mono' }, data.verification) : null, data.receipt_id ? el('span', { class: 'mono' }, `#${String(data.receipt_id).slice(0, 8)}`) : null)); break;
               }
@@ -959,6 +973,7 @@
           return link ? [rich.attachmentPreview(link.download), link] : [];
         }));
       const proposalUrl = '/agent/proposals/' + encodeURIComponent(data.proposal_id);
+      const autoOk=el('input',{type:'checkbox'});
       if (status === 'pending') {
         if(nativeStep){
           const args=nativeStep.args||{};
@@ -978,6 +993,7 @@
         }
         const approve = el('button', { class: 'btn btn-primary btn-sm',disabled:nativeStep?.tool==='desktop_native_point' }, nativeAccess?'Allow access and continue':nativeStep?'Approve local action':'Approve and run');
         const reject = el('button', { class: 'btn btn-ghost btn-sm' }, 'Reject');
+        if(nativeStep && nativeStep.tool!=='desktop_native_launch' && nativeStep.args?.mode!=='observe')card.append(el('label',{class:'check'},autoOk,'Auto-OK routine actions for this chat and authorized window (15 min idle expiry). Risky or ambiguous actions still require review. Delegated graphical control may not work in every app.'));
         async function decide(approved) {
           if(askState.controller){toast('Wait for the current response to finish first.','warn');return;}
           const sessionId = askState.sessionId;
@@ -986,7 +1002,9 @@
             approve.textContent=nativeAccess?'Accessing authorized application…':'Executing approved local action…';
           }
           try {
-            const result = await api(proposalUrl + (approved ? '/approve' : '/reject'), { method: 'POST' });
+            const result = await api(proposalUrl + (approved ? '/approve'+(nativeStep&&autoOk.checked?'?auto_ok=true':'') : '/reject'), { method: 'POST' });
+            if(result.delegation_granted)nativeActivity('Auto-OK enabled for this chat and window.');
+            if(nativeStep && approved && autoOk.checked && !result.delegation_granted)nativeActivity('Auto-OK not granted; supervised approval remains active.');
             const nextStatus = result.proposal?.status || result.status;
             addActivity('Proposal · ' + nextStatus);
             renderProposal(wrap, { ...data, status: nextStatus, receipts: result.receipts || [] }, addActivity);
