@@ -50,7 +50,7 @@ def should_plan(message, *, explicit_plugin=False):
     if _PRIVATE_ONLY.search(message or "") and not re.search(r"\b(?:research|web|online|public|weather|github|brainstorm)\b",message,re.I):
         return False
     return bool(_AUTO_WEB.search(message or "") or
-                re.match(r"^\s*(?:who|where|when|which|what|how much|how many)\b",message or "",re.I)
+                re.match(r"^\s*(?:who|where|when|which|what|how|why|tell me|explain|help me understand)\b",message or "",re.I)
                 and len((message or "").split())>=4)
 
 
