@@ -305,7 +305,7 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                 context+="\nThe last proposed input was NOT dispatched: "+failure["code"]+". Inspect the fresh UI; choose a safe visible target. Do not assume any effect from the rejected action."
             prior=[a.get("args",{}) for a in (previous_steps or []) if a.get("tool")=="desktop_native_point"]
             if prior:
-                context+="\nPreviously dispatched actions (not proof of success): "+json.dumps([a.get("reason","") for a in prior[:6]])[:1000]
+                context+="\nPreviously attempted actions (may have been rejected before dispatch; not proof of success): "+json.dumps([a.get("reason","") for a in prior[:6]])[:1000]
             result=None
             first_stalled=None
             for attempt in range(3):
@@ -386,10 +386,11 @@ def plan_until_checkpoint(message,session_id,model,emit=None,stop=None,continuat
             if emit:
                 emit("tool",{"name":step["tool"],"args_summary":step["summary"],"receipt_id":receipt["id"],"outcome":receipt["outcome"],"verification":receipt.get("verification"),"error":receipt.get("error")})
         if accepted["status"]!="executed":
-            if step["tool"]=="desktop_native_point" and native.recoverable_point_failure(session_id,step["args"]["scope"]):
+            failure=native.recoverable_point_failure(session_id,step["args"]["scope"]) if step["tool"]=="desktop_native_point" else None
+            if failure:
                 history.insert(0,step)
                 continuation_of=pid
-                if emit: emit("status",{"message":"native_computer_access","detail":"Input was rejected before dispatch: "+native.recoverable_point_failure(session_id,step["args"]["scope"]).get("detail","unknown preflight")+". Replanning from a fresh observation."})
+                if emit: emit("status",{"message":"native_computer_access","detail":"Input was rejected before dispatch: "+failure.get("detail","unknown preflight")+". Replanning from a fresh observation."})
                 continue
             return {"rationale":"Warning: task completion is not verified. Delegated action stopped: "+("; ".join(str(r.get("error") or r.get("verification") or r["outcome"]) for r in accepted.get("receipts",[])) or accepted["status"])+". Inspect the target before retrying.","steps":[]}
         history.insert(0,step)
