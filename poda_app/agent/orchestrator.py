@@ -469,6 +469,7 @@ def workflow_history(conn, session_id: str) -> list[dict[str, Any]]:
         plan = json.loads(item.pop("plan_json"))
         item["rationale"] = plan.get("rationale")
         item["steps"] = [{"tool": step["tool"], "summary": step.get("summary"),
+                          **({"args":step.get("args",{})} if step["tool"].startswith("desktop_native_") else {}),
                           "requires_confirmation": step.get("requires_confirmation", False)}
                          for step in plan.get("steps", [])]
         item["receipts"] = rows(conn, """SELECT r.id, r.tool, r.outcome, r.verification
