@@ -42,11 +42,11 @@
     function drawSession(){
       panel.replaceChildren(el('h2',{},'Authorized window'),el('p',{},session.window),
         note(session.bundle+' · '+session.mode+' · '+session.state+' · '+session.actions+'/50 actions'),
-        el('div',{class:'row'},btn('Stop session',()=>run(stop),{class:'btn btn-danger'}),
-          btn(session.state==='paused'?'Resume':'Pause',()=>run(async()=>{
+        el('div',{class:'row'},btn('Stop session',async()=>{try{await api('/computer-use/stop-all',{method:'POST'});session=observation=proposal=null;await setup();}catch(e){report(e);}},{class:'btn btn-danger'}),
+          btn(session.state==='paused'?'Resume':'Pause',async()=>{try{
             session=await api(endpoint(session.state==='paused'?'/resume':'/pause'),{method:'POST'});
             if(session.state==='active')await refresh();else{observation=proposal=null;drawSession();}
-          })),btn('Refresh observation',()=>run(refresh))));
+          }catch(e){report(e);}}),btn('Refresh observation',()=>run(refresh))));
       const objective=el('textarea',{class:'input',rows:3},session.objective||'');
       controls.replaceChildren(el('h3',{},'Live instructions'),objective,
         btn('Update objective',()=>run(async()=>{session=await api(endpoint('/instruction'),{method:'POST',body:{objective:objective.value}});proposal=null;drawSession();})),
@@ -64,7 +64,12 @@
       }
       drawProposal();
       results.replaceChildren(el('h3',{},'Observed interface'),
-        note('Only the selected window is inspected. Secure fields are excluded. If the interface changes, the driver refuses stale actions.'));
+        note('Only the selected window is inspected. Secure accessibility fields are excluded. If the interface changes, the driver refuses stale actions.'));
+      const visual=el('div',{class:'stack-sm'});
+      results.append(btn('Capture local window preview',()=>run(async()=>{
+        const shot=await api(endpoint('/capture'),{method:'POST'});
+        visual.replaceChildren(el('img',{class:'native-preview',src:'data:image/png;base64,'+shot.image,alt:'Selected window snapshot'}),note('Local OCR'),el('pre',{},shot.ocr||'No text detected.'));
+      }),{disabled:session.state!=='active'}),visual);
       if(!observation)return;
       if(observation.frontmost)results.append(note('Switch back to PODA before applying an edit.'));
       for(const node of observation.elements||[]){
@@ -92,7 +97,8 @@
         toast(result.detail,result.verified?'ok':'warn');
       }finally{
         const list=await api('/computer-use/sessions');
-        session=list.find(s=>s.id===session.id);
+        const id=session?.id;
+        session=list.find(s=>s.id===id);
         if(session){await refresh();}
       }
     }
