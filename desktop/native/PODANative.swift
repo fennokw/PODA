@@ -334,7 +334,7 @@ func accessibilityDenied() throws -> Never {
     if op == "launch" {
         guard let bundle=req["bundle"] as? String,
               !["com.fennokw.poda","com.fennokw.poda.native"].contains(bundle) else {try fail("Invalid application identity.")}
-        let path=req["path"] as? String ?? installedApps().first(where:{$0["bundle"] as? String==bundle})?["path"] as? String
+        let path=(req["path"] as? String) ?? (installedApps().first(where:{$0["bundle"] as? String==bundle})?["path"] as? String)
         guard let path=path else {try fail("Installed application no longer matches.")}
         let url=URL(fileURLWithPath:path).resolvingSymlinksInPath()
         guard url.pathExtension.lowercased()=="app",let local=Bundle(url:url),
@@ -347,7 +347,8 @@ func accessibilityDenied() throws -> Never {
         return ["bundle":bundle,"pid":Int(app.processIdentifier),"submitted":true,"verified":true,"detail":"Application process is running; discover its windows next."]
     }
     if op == "apps" {
-        return ["apps":NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap { a -> [String:Any]? in
+        let windowOwners=Set(graphicalWindows().map{$0.pid})
+        return ["apps":NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular || windowOwners.contains($0.processIdentifier) }.compactMap { a -> [String:Any]? in
             guard let id = a.bundleIdentifier, let name = a.localizedName else { return nil }
             let aliases=[name,a.bundleURL?.deletingPathExtension().lastPathComponent].compactMap{$0}
             return ["bundle":id,"name":name,"aliases":aliases,"pid":Int(a.processIdentifier)]
