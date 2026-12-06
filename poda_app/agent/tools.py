@@ -197,7 +197,7 @@ def _load_extensions() -> None:
     register_extension({
         "desktop_native_discover":{"description":"List running app identities, not contents.","mutating":False,"requires_confirmation":False,"needs":"native_driver",
             "handler":computer_use.chat_discover,"schema":_schema({},[])},
-        "desktop_native_find_window":{"description":"Match a user-named app against local window-title metadata after launching; never inspect window content.","mutating":False,"requires_confirmation":False,"needs":"native_driver","handler":computer_use.chat_find_window,"schema":_schema({"label":_str("Requested application name")},["label"])},
+        "desktop_native_find_window":{"description":"Match a user-named app against local window-title metadata after launching; never inspect window content.","mutating":False,"requires_confirmation":False,"needs":"native_driver","handler":computer_use.chat_find_window,"schema":_schema({"label":_str("Requested application name"),"project_root":_str("Approved launcher project folder, if applicable")},["label"])},
         "desktop_native_windows":{"description":"List exact window IDs and display titles for an app.","mutating":False,"requires_confirmation":False,"needs":"native_driver",
             "handler":computer_use.chat_windows,"schema":_schema({"bundle":_str("Bundle id"),"pid":_int("Process ID",1,2147483647)},["bundle","pid"])},
         "desktop_native_installed":{"description":"List installed local application identities.","mutating":False,"requires_confirmation":False,"needs":"native_driver","handler":computer_use.chat_installed,"schema":_schema({},[])},
