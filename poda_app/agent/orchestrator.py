@@ -139,6 +139,10 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
     desktop_intent = bool(re.search(r"\b(?:click|type into|open (?:the |my )?(?:app|application|browser)|minimi[sz]e|window|accessibility|desktop interaction)\b",message,re.I))
     if unattended or not (desktop_intent or (allowed_tools and any(name.startswith("desktop_") for name in allowed_tools))):
         disabled.update(name for name in tools.TOOLS if name.startswith("desktop_"))
+    else:
+        from .. import computer_use
+        if computer_use.active_session() is not None:
+            disabled.update({"desktop_inspect","desktop_action","desktop_open"})
     # Do not authorize publishing from a page or file.
     if unattended or not re.search(r"\b(?:push|publish|open|create|submit|raise|make)\b.*\b(?:pull request|draft pr|github|branch)\b", message, re.I | re.S):
         disabled.add("github_publish_patch")
