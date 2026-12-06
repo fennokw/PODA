@@ -194,11 +194,22 @@ def _load_extensions() -> None:
     })
     from .. import computer_use
     register_extension({
+        "desktop_native_discover":{"description":"List running app identities, not contents.","mutating":False,"requires_confirmation":False,"needs":"native_driver",
+            "handler":computer_use.chat_discover,"schema":_schema({},[])},
+        "desktop_native_windows":{"description":"List exact window IDs and display titles for an app.","mutating":False,"requires_confirmation":False,"needs":"native_driver",
+            "handler":computer_use.chat_windows,"schema":_schema({"bundle":_str("Bundle id"),"pid":_int("Process ID",1,2147483647)},["bundle","pid"])},
+        "desktop_native_connect":{"description":"Request permission to inspect and operate one exact window in this chat.","mutating":True,"requires_confirmation":True,"needs":"native_driver",
+            "handler":computer_use.chat_connect,"schema":_schema({"bundle":_str("Bundle id"),"pid":_int("Process ID",1,2147483647),"window":_str("Window ID"),"mode":{"type":"string","enum":["observe","edit","graphical"]},"objective":_str("User objective"),"label":_str("Window title")},["bundle","pid","window","mode","objective","label"])},
+        "desktop_native_visual":{"description":"Locally inspect the authorized graphical window and suggest one action.","mutating":False,"requires_confirmation":False,"needs":"native_session",
+            "handler":computer_use.chat_visual,"schema":_schema({"objective":_str("User objective")},["objective"])},
+        "desktop_native_point":{"description":"Execute an individually approved point from the exact local vision observation.","mutating":True,"requires_confirmation":True,"needs":"native_session",
+            "handler":computer_use.chat_point,"schema":_schema({"scope":_str("Session ID"),"visual_id":_str("Visual observation ID"),"x":{"type":"number"},"y":{"type":"number"},"reason":_str("Visible control and expected outcome")},["scope","visual_id","x","y","reason"])},
         "desktop_native_observe":{"description":"Inspect the active, explicitly authorized PODA Native window and get snapshot/element identifiers. Only use when the user requests computer interaction.","mutating":False,"requires_confirmation":False,"needs":"native_session",
             "handler":computer_use.chat_observe,"schema":_schema({},[])},
         "desktop_native_action":{"description":"Propose one scoped native action on the observed snapshot. User approval is required. Use action_name press or set_text, with exact identifiers from desktop_native_observe.","mutating":True,"requires_confirmation":True,"needs":"native_session",
             "handler":computer_use.chat_action,"schema":_schema({"scope":_str("Authorized native session identifier"),"snapshot":_str("Exact snapshot identifier"),"element":_str("Observed element id"),"action_name":{"type":"string","enum":["press","set_text"]},"text":_str("Exact replacement text for set_text")},["scope","snapshot","element","action_name"])}
-    },{"native_session":(lambda _:computer_use.active_session() is not None,"Authorize a window in Computer Use first.")})
+    },{"native_session":(lambda _:computer_use.active_session() is not None,"Authorize a window in chat first."),
+       "native_driver":(lambda _:computer_use.binary() is not None,"Install the packaged macOS native driver.")})
     from ..connectors import desktop_access
     register_extension({
         "desktop_inspect":{"description":"Read window names or named accessible elements of an explicitly granted macOS app. Only for user-requested UI interaction.","mutating":False,"requires_confirmation":False,"needs":"native_desktop",
@@ -233,7 +244,7 @@ def _load_extensions() -> None:
     register_extension(daily_tools.TOOLS)
 
 
-_TYPE_MAP = {"string": str, "integer": int, "boolean": bool, "array": list, "object": dict}
+_TYPE_MAP = {"string": str, "integer": int, "boolean": bool, "array": list, "object": dict, "number": (int,float)}
 
 
 class ToolValidationError(ValueError):
@@ -266,6 +277,8 @@ def validate_args(name: str, args: Any) -> dict[str, Any]:
         if value is None:
             continue
         expected = _TYPE_MAP[props[key]["type"]]
+        if props[key]["type"]=="number" and (isinstance(value,bool) or not isinstance(value,(int,float)) or not __import__("math").isfinite(value)):
+            raise ToolValidationError(f"Argument '{key}' must be a finite number")
         if expected is int and isinstance(value, bool):
             raise ToolValidationError(f"Argument '{key}' must be an integer")
         if expected is int and isinstance(value, str) and value.strip().lstrip("-").isdigit():
@@ -385,6 +398,13 @@ def execute(name: str, args: Any, approved: bool = False, session_id: str | None
         return checkpoints.execute(active, name, clean, spec["mutating"],
                                    lambda: _invoke_handler(name, clean, spec, rid),
                                    unused_receipt=rid)
+    if name.startswith("desktop_native_"):
+        from ..computer_use import CHAT_SCOPE
+        token=CHAT_SCOPE.set(session_id)
+        try:
+            return _invoke_handler(name, clean, spec, rid)
+        finally:
+            CHAT_SCOPE.reset(token)
     return _invoke_handler(name, clean, spec, rid)
 
 
@@ -401,6 +421,11 @@ def _invoke_handler(name, clean, spec, rid):
         outcome = "blocked"
     else:
         outcome = "failed"
+    # Native window values and images must never enter persistent receipt details.
+    if name in {"desktop_native_observe","desktop_native_visual","desktop_native_windows","desktop_native_discover"}:
+        detail=json.dumps({"local_observation":True})
+        receipt=receipts.close_receipt(rid,outcome,result.get("verification"),detail=detail,error=result.get("error"))
+        return {"receipt":receipt,"result":result}
     detail = json.dumps({k: v for k, v in (result.get("result") or {}).items() if k not in {"content", "entries", "hits", "stdout", "stderr", "pages"}} if isinstance(result.get("result"), dict) else result.get("result"), default=str)[:3000]
     receipt = receipts.close_receipt(rid, outcome, result.get("verification"), detail=detail, error=result.get("error"))
     return {"receipt": receipt, "result": result}
