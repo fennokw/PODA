@@ -1,86 +1,64 @@
-# PODA Native preview
+# PODA Native — Chat computer use
 
-This is a first release milestone, not a general desktop agent. It preserves
-the existing local inference and Second Brain.
+This native driver is PODA-owned Swift code, using local Apple APIs and the
+existing local llama.cpp backend. It is launched in the network-denying
+macOS sandbox. The existing Second Brain and internet switch are unchanged.
 
-## Try it
+## Use from Chat or a Work Discussion
 
-1. Install the packaged Apple Silicon build. Open the target application and
-   a unique titled window. Grant PODA Accessibility in macOS Privacy &
-   Security. For window previews also grant Screen Recording.
-2. Open Computer Use and select the app/window. Observe mode reads controls
-   without editing. Supervised Edit currently supports Calculator and
-   TextEdit only. Work on a local copy; TextEdit and other applications can
-   independently synchronize documents.
-3. Enter a local task, choose Suggest next action, and review the exact
-   proposed operation. The action uses the current window and accessibility
-   snapshot; if the target state changes it refuses. Each write requires
-   individual approval. Text replacement uses AXValue and verifies the
-   readback. A button press is reported as submitted, not task completion.
-4. Capture local window preview uses ScreenCaptureKit and Apple Vision OCR.
-   Neither image nor OCR is sent to an external service. Previews may contain
-   visible sensitive material; do not capture windows you do not want PODA
-   to inspect. They are not persisted by the Computer Use session.
-5. Pause, stop, or use Command+Shift+Escape in the desktop app. A stop kills
-   active native helpers; it cannot undo an already submitted action.
-   Sessions expire after 15 minutes or disappear on backend restart.
-6. In an ordinary Chat, use @desktop after selecting a Computer Use session.
-   The planner can inspect the authorized native window or propose a single
-   native action through existing approval/receipt infrastructure.
+1. Open Chat and optionally turn on Work mode. Ask, for example,
+   "Open VirtualDJ and play a song from my local library."
+2. PODA lists installed/running application identities and WindowServer /
+   Accessibility window metadata. A visible access notice identifies the
+   exact target. If several windows match, choose the window in the chat.
+3. Approve opening the application if needed, then approve its window scope.
+   The scope is bound to this discussion, lasts 15 minutes, and is replaced
+   only by a separately authorized window. No window contents are read before
+   authorization.
+4. Review each proposed local action. Semantic controls use Accessibility;
+   custom-rendered windows use an assigned local vision model, ScreenCaptureKit
+   and local Apple Vision OCR. Graphical approvals display the actual captured
+   window and marked click or drag locations. Click, double-click, drag and
+   bounded scroll are supported. Text replacement uses writable Accessibility
+   fields; arbitrary graphical text entry is not implemented.
+5. After each approved action PODA automatically observes and continues the
+   original task in the chat. The agent does not treat a dispatched input as
+   proof of the final task's success. It stops when the observed state supports
+   completion, it encounters a blocker, or the step budget is reached.
 
-## Internet and research
+The optional Computer Use dashboard remains available for manual monitoring,
+window selection and supervised actions. It is not required for chat access.
+Command+Shift+Escape, the stop button, and "Stop Computer Use" invalidate
+pending access tickets and visual approvals. Already-submitted operations
+cannot be undone by stopping.
 
-The global header switch controls the existing offline setting. Turning it
-on also enables automatic public research. This does not turn on newly
-unapproved account permissions. Turning it off prevents new requests through
-the managed connectors and public reader; public reads check the flag
-during redirects and body retrieval. It is not a system-wide firewall.
+## Window discovery and permissions
 
-Files & access > Web research provides three search providers:
-- Free public sources (default): unauthenticated public GitHub repository
-  search for coding-related queries, otherwise Wikipedia. Narrower than
-  general web search. No paid key.
-- Local SearXNG: independently install a SearXNG instance on loopback,
-  enable JSON search output, and specify its local port. See the upstream
-  [search API docs](https://docs.searxng.org/dev/search_api.html).
-  Upstream search engines still receive public query terms. Rate limits
-  and provider availability apply.
-- Optional existing Brave key: the user may retain a previously configured
-  provider; no paid provider is required.
+The driver uses public CoreGraphics WindowServer IDs for visible windows,
+including custom-rendered and untitled windows; AX window matching uses
+geometry, with an AX-only fallback. Exact bundle, PID, window, geometry and
+control state are checked again before action. Graphical input temporarily
+activates the target and checks for occlusion, recent user input, and changed
+pixels in the target region. It is not a background virtual cursor.
 
-A per-request public research scope admits only vocabulary present in the
-current request plus a small generic vocabulary, and URLs explicitly
-supplied or returned by public search. The gateway rejects obvious
-credentials, emails, signed URLs, local paths, and suspicious long strings.
-No classifier can prove that every user-supplied term is public. The gate is
-conservative and can block valid queries; it does not prove anonymity or
-protect against arbitrary same-user processes. Websites see the requested
-resource or permitted query and source IP.
+Grant PODA Accessibility and Screen Recording in macOS System Settings when
+requested. A local vision GGUF must be assigned or installed for graphical
+control. macOS may require restarting PODA after granting permissions.
 
-## Security and compatibility boundaries
+## Privacy boundary and limitations
 
-The packaged native helper is a source-built Swift program with JSON over
-inherited standard streams. It is launched under a deny-network sandbox
-profile using the macOS sandbox-exec executable; absence of that executable
-makes the preview unavailable rather than silently removing the sandbox.
-That command is deprecated and its compatibility and Accessibility
-responsible-process identity must be validated on supported macOS versions.
-No Cua/OpenComputer runtime, telemetry, cloud provider, or external model is
-bundled. Source-level attribution is in THIRD_PARTY_NOTICES.md.
+Native chat operations are routed separately from internet research, mail,
+memory recall and general tool planning. Screenshots, OCR and pixel fingerprints
+remain local; previews are held in short-lived in-memory session state, not
+saved to chat history. The helper has no third-party driver or telemetry API.
+The target application itself may independently use the internet or sync files;
+the native worker sandbox is not an OS-wide firewall. Review exact changes and
+use local media/files. Sensitive or external-transfer operations are excluded
+from generic native actions.
 
-PODA's existing local HTTP authentication protects cross-origin requests
-but is not a boundary against all same-user processes. The driver sandbox
-does not restrict network behavior of the target applications. Existing
-legacy desktop bridge, shell/add-on tools and external browser navigation
-are not brought under a complete OS-wide egress sandbox by this milestone.
-Existing authorized account integrations are retained.
-
-## Not in this preview
-
-Full graphical mouse/keyboard dragging, independent cursor overlay,
-general background autonomous action loops, Playwright managed browser
-sessions, cross-platform Windows driver, demonstration recording/replay,
-and persistent computer-use checkpoints. These require separate
-implementation and real-device tests. No claim of universal application
-control, no-leak guarantee, or measured latency until the relevant tests
-pass.
+A source-built fixture tests discovery of an actual untitled WindowServer
+window; synthetic chat tests exercise authorization, vision proposals,
+continuation and cancellation. Actual input delivery in a particular installed
+application and real-device TCC permissions still require testing on that Mac.
+Windows and unrestricted autonomous background operation are not part of this
+macOS integration.

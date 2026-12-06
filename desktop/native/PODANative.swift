@@ -71,7 +71,7 @@ struct GraphicalWindow {
 }
 func graphicalWindows(_ pid: pid_t? = nil, hitTest: Bool = false) -> [GraphicalWindow] {
     guard let entries=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] else { return [] }
-    return entries.compactMap { entry in
+    let all: [GraphicalWindow] = entries.compactMap { entry in
         guard let owner=(entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
               pid == nil || owner == pid,
               let id=(entry[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
@@ -82,6 +82,10 @@ func graphicalWindows(_ pid: pid_t? = nil, hitTest: Bool = false) -> [GraphicalW
               ((entry[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1)>0 else { return nil }
         return GraphicalWindow(id:id,pid:owner,title:entry[kCGWindowName as String] as? String ?? "",bounds:bounds)
     }
+    if !all.isEmpty || pid==nil || hitTest {return all}
+    // Some custom-rendered apps publish their main surface at a nonzero
+    // layer. Admit only a substantial visible window belonging to that PID.
+    return graphicalWindows(pid,hitTest:true).filter{$0.bounds.width>=240 && $0.bounds.height>=160}
 }
 func axBounds(_ e: AXUIElement) -> CGRect? {
     guard let p=attr(e,"AXPosition"),let s=attr(e,"AXSize"),

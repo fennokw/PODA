@@ -156,20 +156,25 @@ def start(req:SessionRequest):
     return _start(req,None)
 
 
-def _start(req,owner,*,replace=False):
+def _start(req,owner,*,replace=False,expected_epoch=None):
     if req.mode not in {"observe","edit","graphical"}:
         raise HTTPException(422,"Unsupported session mode.")
     if req.mode=="edit" and req.bundle not in LOCAL_APPS:
         raise HTTPException(403,"Use supervised graphical mode for other applications.")
     with _LOCK:
         _prune()
+        epoch=_STOP_EPOCH
+        if expected_epoch is not None and epoch!=expected_epoch:
+            raise HTTPException(409,"Computer Use was stopped before approval completed.")
         if _SESSIONS:
             if not replace:
                 raise HTTPException(409,"Stop the existing computer-use session first.")
-            interrupt_helpers()
+            # The lock serializes native operations. Replacing this grant
+            # invalidates prior pending approvals without advancing the stop
+            # generation or swallowing a concurrent emergency stop.
             _SESSIONS.clear()
+            _TICKETS.clear()
         data = req.model_dump()
-        epoch=_STOP_EPOCH
         view = guarded({"op":"observe",**{k:data[k] for k in ("bundle","pid","window")}},epoch=epoch)
         if req.mode=="graphical" and not view.get("graphical"):
             raise HTTPException(409,"Select a graphical WindowServer window.")
@@ -394,7 +399,7 @@ def issue_ticket(owner,kind,args,epoch=None):
         if epoch is not None and epoch!=_STOP_EPOCH:
             raise PermissionError("Computer Use was stopped.")
         key=uuid.uuid4().hex
-        _TICKETS[key]={"owner":owner,"kind":kind,"args":dict(args),"epoch":_STOP_EPOCH,"expires":time.monotonic()+300}
+        _TICKETS[key]={"owner":owner,"kind":kind,"args":dict(args),"epoch":_STOP_EPOCH if epoch is None else epoch,"expires":time.monotonic()+300}
         return key
 
 def consume_ticket(ticket,kind,args):
@@ -423,7 +428,7 @@ def chat_connect(bundle,pid,window,mode,objective,label,ticket):
     with _LOCK:
         if epoch!=_STOP_EPOCH:
             raise PermissionError("Computer Use was stopped.")
-        result=_start(SessionRequest(bundle=bundle,pid=pid,window=window,mode=mode,objective=objective),owner,replace=True)
+        result=_start(SessionRequest(bundle=bundle,pid=pid,window=window,mode=mode,objective=objective),owner,replace=True,expected_epoch=epoch)
         _SESSIONS[result["session"]["id"]]["label"]=label
         result["session"]["label"]=label
     # Do not persist raw application values in action receipts.
@@ -546,8 +551,11 @@ def _visual(key,objective,read_only=False):
         current=_get(key)
         if current["state"]!="active" or current["epoch"]!=_STOP_EPOCH or not current.get("visual") or current["visual"]["id"]!=shot["visual_id"]:
             raise PermissionError("Window observation changed during vision inference.")
-        current["visual"]["proposal"]=result
-        current["visual"]["image"]=shot["image"]
+        if result["action"] in {"done","blocked"}:
+            current["visual"]=None
+        else:
+            current["visual"]["proposal"]=result
+            current["visual"]["image"]=shot["image"]
     return {"ok":True,"result":result,"verification":"Local vision analysis of authorized window; no action performed."}
 
 @router.get("/sessions/{key}/preview/{visual_id}")

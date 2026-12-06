@@ -946,7 +946,7 @@
       const nativeAccess=['desktop_native_connect','desktop_native_launch'].includes(nativeStep?.tool);
       const card = el('div', { class: 'proposal'+(nativeStep?' native-chat-proposal':''), role: 'group', 'aria-label': nativeStep?'Local computer use approval':'Workflow proposal' },
         el('div', { class: 'row-between' }, el('strong', {}, status === 'pending' ? (nativeAccess?'PODA requests application access':nativeStep?'PODA requests a local action':'PODA proposes these actions') : 'Workflow checkpoint'),
-          pill(status === 'pending' ? 'needs approval' : status, status === 'executed' ? 'ok' : 'lav')),
+          pill(status === 'pending' ? 'needs approval' : status==='executed'&&nativeStep ? (nativeAccess?'access approved':'action dispatched') : status, status === 'executed'&&!nativeStep ? 'ok' : 'lav')),
         data.rationale ? el('p', { class: 'small muted' }, data.rationale) : null,
         el('ol', {}, ...(data.steps || []).map((step) =>
           el('li', {}, step.summary || step.tool, ' ', step.requires_confirmation ? pill('confirm', 'warn') : null))),
@@ -982,6 +982,9 @@
           if(askState.controller){toast('Wait for the current response to finish first.','warn');return;}
           const sessionId = askState.sessionId;
           approve.disabled = reject.disabled = true;
+          if(nativeStep&&approved) {
+            approve.textContent=nativeAccess?'Accessing authorized application…':'Executing approved local action…';
+          }
           try {
             const result = await api(proposalUrl + (approved ? '/approve' : '/reject'), { method: 'POST' });
             const nextStatus = result.proposal?.status || result.status;
@@ -1003,7 +1006,12 @@
         reject.onclick = () => decide(false);
         card.append(el('div', { class: 'row' }, approve, reject));
         if(nativeStep)card.append(el('button',{class:'btn btn-ghost btn-sm',type:'button',onclick:async()=>{
-          try{await api('/computer-use/stop-all',{method:'POST'});approve.disabled=true;reject.disabled=true;toast('Computer Use stopped.','ok');}catch(e){toast(errorDetail(e).message,'danger');}
+          try{
+            await api('/computer-use/stop-all',{method:'POST'});
+            approve.disabled=true;reject.disabled=true;
+            try{await api(proposalUrl+'/reject',{method:'POST'});renderProposal(wrap,{...data,status:'rejected'},addActivity);}catch{}
+            toast('Computer Use stopped.','ok');
+          }catch(e){toast(errorDetail(e).message,'danger');}
         }},'Stop Computer Use'));
       } else if (['executed', 'failed'].includes(status) && !data.has_followup) {
         const next = el('button', { class: 'btn btn-sm', type: 'button', 'data-resume-workflow': '1' }, 'Continue original workflow');
