@@ -160,7 +160,41 @@ def request_permissions():
 
 @router.get("/installed")
 def installed_apps():
-    return guarded({"op":"installed"})
+    return installed_catalog()
+
+def installed_catalog():
+    """Standard bundle discovery plus local Spotlight metadata. No network."""
+    found=guarded({"op":"installed"}).get("apps",[])
+    if sys.platform!="darwin": return {"apps":found}
+    import plistlib
+    seen={a["bundle"] for a in found}
+    try:
+        proc=subprocess.run(["/usr/bin/mdfind","-0",'kMDItemContentType == "com.apple.application-bundle"'],
+                            capture_output=True,timeout=5)
+        if proc.returncode: return {"apps":found}
+        for raw in proc.stdout.split(b"\x00")[:2500]:
+            try:
+                app=Path(os.fsdecode(raw)).resolve()
+                if app.suffix.lower()!=".app" or any(p.lower().endswith(".app") for p in app.parts[:-1]): continue
+                with (app/"Contents/Info.plist").open("rb") as stream: info=plistlib.load(stream)
+                bundle=info.get("CFBundleIdentifier")
+                executable=info.get("CFBundleExecutable")
+                if not isinstance(bundle,str) or bundle in seen or bundle in TCC_BUNDLES or not executable: continue
+                if not (app/"Contents/MacOS"/executable).is_file(): continue
+                names=[info.get("CFBundleDisplayName"),info.get("CFBundleName"),app.stem]
+                names=[n for n in names if isinstance(n,str) and n]
+                if not names: continue
+                seen.add(bundle)
+                found.append({"bundle":bundle,"name":names[0],"aliases":names,"path":str(app)})
+            except (OSError,ValueError,TypeError,plistlib.InvalidFileException): continue
+    except (OSError,subprocess.TimeoutExpired): pass
+    return {"apps":found}
+
+def _launch_installed(bundle,*,epoch=None,path=None):
+    payload={"op":"launch","bundle":bundle}
+    if path:
+        payload["path"]=path
+    return guarded(payload,epoch=epoch)
 
 class LaunchRequest(BaseModel):
     bundle: str = Field(min_length=1,max_length=200)
@@ -169,7 +203,9 @@ class LaunchRequest(BaseModel):
 def launch_application(req:LaunchRequest):
     if req.bundle in TCC_BUNDLES:
         raise HTTPException(403,"PODA cannot launch its own permission interface.")
-    return guarded({"op":"launch","bundle":req.bundle})
+    item=next((a for a in installed_catalog()["apps"] if a["bundle"]==req.bundle),None)
+    if not item: raise HTTPException(404,"Installed application is no longer available.")
+    return _launch_installed(req.bundle,path=item.get("path"))
 
 @router.get("/apps")
 def apps():
@@ -483,12 +519,39 @@ _ACTION = re.compile(r"\b(?:open|launch|start|play|pause|stop|inspect|look at|ch
 _DESKTOP = re.compile(r"\b(?:computer use|control (?:my |the )?computer|on my computer|local (?:app|application|program)|desktop app|virtual\s*dj|ableton|textedit|calculator|blender|photoshop|final cut|logic pro)\b",re.I)
 
 def launcher_request(message):
-    # Only a literal path in the current user request. No shell expressions,
-    # generated command lines, or paths from screen or document content.
-    match=re.search(r"\b(?:open|launch|start|run)\b.{0,160}?\b(?:using|via|with)\s+[\"“']?((?:/|~/)[^\n]*?\.command)(?=[\"”']|\s|$)",message,re.I)
-    if not match:
-        match=re.search(r"^\s*(?:please\s+)?(?:open|launch|start|run)\s+[\"“']?((?:/|~/)[^\n]*?\.command)(?=[\"”']|\s|$)",message,re.I)
-    return match.group(1) if match else None
+    """Extract a literal launcher only from an explicit current launch request."""
+    if not re.match(r"^\s*(?:please\s+)?(?:open|launch|start|run)\b",message or "",re.I):
+        return None
+    # Supports open up NAME in PATH, using/via/with PATH, direct PATH,
+    # quoted names, and paths containing spaces. Never interpret shell syntax.
+    candidates=list(re.finditer(r"""(?<![\w:/])(?:["“'](?P<quoted>(?:/|~/)[^\n"”']+?\.command)["”']|(?P<plain>(?:/|~/)[^\n"”']+?\.command)(?=\s|$|[.,;]))""",message,re.I))
+    if len(candidates)!=1: return None
+    m=candidates[0]
+    path=m.group("quoted") or m.group("plain")
+    if any(ch in path for ch in "\r\n\x00"): return None
+    return path
+
+def launcher_app_name(message):
+    path=launcher_request(message)
+    if not path: return ""
+    prefix=message[:message.index(path)].strip().rstrip("\"“'")
+    prefix=re.sub(r"^\s*(?:please\s+)?(?:open|launch|start|run)\s+(?:up\s+)?","",prefix,flags=re.I)
+    prefix=re.sub(r"\s+(?:in|using|via|with|from|at)\s*$","",prefix,flags=re.I).strip("\"“”' ")
+    return prefix[:120]
+
+def _app_names(app):
+    names=[app.get("name",""),*app.get("aliases",[])]
+    return [str(n) for n in names if isinstance(n,str) and len(re.sub(r"[^\w]","",n))>=3]
+
+def app_name_matches(message,app):
+    if app.get("bundle") in TCC_BUNDLES: return False
+    for name in _app_names(app):
+        # Flexible spacing/punctuation, but preserve whole-name boundaries.
+        tokens=re.findall(r"[^\W_]",name,flags=re.UNICODE)
+        if len(tokens)<3: continue
+        pattern=r"(?<!\w)"+r"[\s._-]*".join(re.escape(t) for t in tokens)+r"(?!\w)"
+        if re.search(pattern,message,re.I): return True
+    return False
 
 def launcher_metadata(path):
     from .agent import grants
@@ -535,9 +598,8 @@ def intent(message,owner=None):
             return False
         found=call({"op":"apps"}).get("apps",[])
         if re.search(r"\b(?:open|launch|start|use|in)\b",message,re.I):
-            found+=call({"op":"installed"}).get("apps",[])
-        return any(re.search(r"(?<!\w)"+re.escape(a["name"])+r"(?!\w)",message,re.I)
-                   for a in found if len(a.get("name",""))>=3 and a["bundle"]!="com.fennokw.poda")
+            found+=installed_catalog().get("apps",[])
+        return any(app_name_matches(message,a) for a in found)
     except Exception:
         return False
 
@@ -550,7 +612,12 @@ def _owner():
 def chat_discover():
     _owner()
     data=guarded({"op":"apps"})
-    return {"ok":True,"result":{"apps":[a for a in data["apps"] if a["bundle"]!="com.fennokw.poda"][:60]},"verification":"Listed running app identities only; no window content inspected."}
+    return {"ok":True,"result":{"apps":[a for a in data["apps"] if a["bundle"] not in TCC_BUNDLES]},"verification":"Listed running app identities only; no window content inspected."}
+
+def chat_find_window(label):
+    _owner()
+    if not label or len(label)>120: raise PermissionError("Specify an application name.")
+    return {"ok":True,"result":guarded({"op":"find_window","label":label}),"verification":"Matched requested application name against local window metadata only."}
 
 def chat_windows(bundle,pid):
     _owner()
@@ -577,11 +644,13 @@ def consume_ticket(ticket,kind,args):
 
 def chat_installed():
     _owner()
-    return {"ok":True,"result":guarded({"op":"installed"}),"verification":"Listed locally installed application identities only."}
+    return {"ok":True,"result":installed_catalog(),"verification":"Listed locally installed application identities only."}
 
-def chat_launch(bundle,label,ticket):
-    epoch=consume_ticket(ticket,"launch",{"bundle":bundle,"label":label})
-    result=guarded({"op":"launch","bundle":bundle},epoch=epoch)
+def chat_launch(bundle,label,ticket,path=None):
+    args={"bundle":bundle,"label":label}
+    if path: args["path"]=path
+    epoch=consume_ticket(ticket,"launch",args)
+    result=_launch_installed(bundle,epoch=epoch,path=path)
     return {"ok":bool(result.get("verified")),"result":result,"verification":result["detail"]}
 
 def chat_connect(bundle,pid,window,mode,objective,label,ticket):
