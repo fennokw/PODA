@@ -122,7 +122,7 @@ def _target(s):
 
 def _public(s):
     return {**{k:s[k] for k in ("id","bundle","pid","window","mode","state","actions","objective","history","owner","label")},
-            "delegated":bool(s.get("delegated"))}
+            "delegated":bool(s.get("delegated")),"foreground":bool(s.get("foreground"))}
 
 @router.get("")
 def status():
@@ -438,11 +438,19 @@ def enable_delegation(owner, scope):
         s["expires"]=time.monotonic()+_TTL
         return True
 
+def enable_foreground(owner,scope):
+    with _LOCK:
+        s=active_session(owner)
+        if not s or s["id"]!=scope or s["mode"]!="graphical":
+            return False
+        s["foreground"]=True
+        return True
+
 def delegation_allowed(owner, step, objective):
     with _LOCK:
         s=active_session(owner)
         args=step.get("args",{})
-        if (not s or not s.get("delegated") or s["id"]!=args.get("scope") or
+        if (step.get("foreground_required") or not s or not s.get("delegated") or s["id"]!=args.get("scope") or
             s["bundle"] in _DELEGATION_BLOCKED_APPS or _DELEGATION_RISK.search(objective or "")):
             return False
         # Drags may move files or objects. Keep them individually reviewed.
@@ -607,7 +615,7 @@ def graphical_action(key:str,req:Point):
             s["actions"]>=MAX_ACTIONS or not _valid_point(req)):
             raise HTTPException(409,"Graphical approval or window preview expired. Capture a new preview.")
         payload={"op":"point",**_target(s),"geometry":visual["geometry"],"x":req.x,"y":req.y,"action":req.gesture,
-                 "patch":_tile(visual,req.x,req.y),"delta":req.delta,"delegated":bool(s.get("delegated"))}
+                 "patch":_tile(visual,req.x,req.y),"delta":req.delta,"delegated":bool(s.get("delegated") and not s.get("foreground"))}
         if req.gesture=="drag":
             payload.update(x2=req.x2,y2=req.y2,end_patch=_tile(visual,req.x2,req.y2))
         s["visual"]=None
