@@ -92,7 +92,7 @@ func collect(_ root: AXUIElement) -> [Node] {
         guard matching.count == 1, let selected = matching.first else { try fail("The selected window is not uniquely available for capture.") }
         let filter = SCContentFilter(desktopIndependentWindow:selected)
         let conf = SCStreamConfiguration()
-        let scale = min(1.0, 1200.0 / max(selected.frame.width,selected.frame.height,1))
+        let scale = min(1.0, 1200.0 / max(max(selected.frame.width,selected.frame.height),1))
         conf.width = max(1,Int(selected.frame.width*scale))
         conf.height = max(1,Int(selected.frame.height*scale))
         conf.showsCursor = false
