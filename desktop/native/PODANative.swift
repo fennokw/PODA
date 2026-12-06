@@ -117,6 +117,7 @@ func geometry(_ w:GraphicalWindow)->String {
     conf.width=max(1,Int(selected.frame.width*scale))
     conf.height=max(1,Int(selected.frame.height*scale))
     conf.showsCursor=false
+    if #available(macOS 14.2, *) { conf.ignoreShadowsSingleWindow=true }
     return try await SCScreenshotManager.captureImage(contentFilter:filter,configuration:conf)
 }
 let tileCount=16
@@ -141,9 +142,7 @@ func patchMatches(_ image:CGImage,_ x:Double,_ y:Double,_ expected:String)->Bool
     let average=Double(differences.reduce(0,+))/Double(differences.count)
     return average<=8 && differences.filter{$0>35}.count<=20
 }
-@MainActor func capture(_ w:GraphicalWindow) async throws -> [String:Any] {
-    let image=try await windowImage(w)
-    guard let png=NSBitmapImageRep(cgImage:image).representation(using:.png,properties:[:]),png.count<=2_500_000 else { try fail("Window image exceeds preview size.") }
+func recognizedRegions(_ image:CGImage)->[[String:Any]] {
     let recognition=VNRecognizeTextRequest()
     recognition.recognitionLevel = .fast
     try? VNImageRequestHandler(cgImage:image,options:[:]).perform([recognition])
@@ -153,6 +152,24 @@ func patchMatches(_ image:CGImage,_ x:Double,_ y:Double,_ expected:String)->Bool
         return ["text":text,"x":Double(bounds.minX),"y":Double(1-bounds.maxY),
                 "w":Double(bounds.width),"h":Double(bounds.height)]
     }
+    return regions
+}
+func stableTextAnchor(_ image:CGImage,_ req:[String:Any],_ x:Double,_ y:Double)->Bool {
+    guard let anchor=req["anchor"] as? [String:Any],let label=anchor["text"] as? String,
+          !label.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+          let ax=anchor["x"] as? Double,let ay=anchor["y"] as? Double,
+          abs(ax-x)<0.001,abs(ay-y)<0.001 else {return false}
+    let matches=recognizedRegions(image).filter{r in
+        guard let text=r["text"] as? String,let rx=r["x"] as? Double,let ry=r["y"] as? Double,
+              let rw=r["w"] as? Double,let rh=r["h"] as? Double else{return false}
+        return text==label && x>=rx && x<=rx+rw && y>=ry && y<=ry+rh
+    }
+    return matches.count==1
+}
+@MainActor func capture(_ w:GraphicalWindow) async throws -> [String:Any] {
+    let image=try await windowImage(w)
+    guard let png=NSBitmapImageRep(cgImage:image).representation(using:.png,properties:[:]),png.count<=2_500_000 else { try fail("Window image exceeds preview size.") }
+    let regions=recognizedRegions(image)
     let lines=regions.compactMap{$0["text"] as? String}
     return ["image":png.base64EncodedString(),"ocr":lines.joined(separator:"\n").prefix(4000).description,"ocr_regions":regions,
             "width":image.width,"height":image.height,"window":"cg:"+String(w.id),"geometry":geometry(w),
@@ -190,7 +207,7 @@ func patchMatches(_ image:CGImage,_ x:Double,_ y:Double,_ expected:String)->Bool
         CGPoint(x:w.bounds.minX+nx*w.bounds.width,y:w.bounds.minY+ny*w.bounds.height)
     }
     let point=screenPoint(x,y),end=screenPoint(endX,endY)
-    if !delegated {
+    if !delegated && NSWorkspace.shared.frontmostApplication?.processIdentifier != w.pid {
         _=app.activate(options:[])
         // Raise only the approved window when AX can map it unambiguously.
         if AXIsProcessTrusted() {
@@ -208,7 +225,13 @@ func patchMatches(_ image:CGImage,_ x:Double,_ y:Double,_ expected:String)->Bool
     guard inputSafe(),
           let fresh=graphicalWindows(w.pid).first(where:{$0.id==w.id}),geometry(fresh)==geometry(w) else{try fail("NO_INPUT_RETRY:geometry: Target window changed or is in use. No input sent.")}
     let freshImage=try await windowImage(fresh)
-    guard patchMatches(freshImage,x,y,patch) else{try fail("NO_INPUT_RETRY:stale: The control at the approved point changed. No input sent.")}
+    // Animated neighboring pixels can change without moving a text control.
+    // Accept a uniquely reidentified OCR anchor at the exact approved point,
+    // never an arbitrary new position or a different window.
+    guard patchMatches(freshImage,x,y,patch) ||
+          (["click","double_click"].contains(gesture) && stableTextAnchor(freshImage,req,x,y)) else{
+        try fail("NO_INPUT_RETRY:stale: Control fingerprint changed and no stable text anchor matched. No input sent.")
+    }
     if gesture=="drag" {
         guard let endPatch=req["end_patch"] as? String,patchMatches(freshImage,endX,endY,endPatch) else{try fail("NO_INPUT_RETRY:stale: Drag destination changed. No input sent.")}
     }
