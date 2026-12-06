@@ -130,11 +130,11 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                 return out
             if result["action"]=="blocked":
                 return blocked(result.get("reason") or "Cannot safely identify the next control.")
-            args={k:result[k] for k in ("scope","visual_id","x","y","reason")}
+            args={k:result[k] for k in ("scope","visual_id","x","y","reason","gesture","x2","y2","delta") if k in result}
             last=next((a["args"] for a in previous_steps or [] if a["tool"]=="desktop_native_point"),None)
-            if last and abs(last["x"]-args["x"])<.015 and abs(last["y"]-args["y"])<.015:
+            if last and last.get("gesture")==args.get("gesture") and args.get("gesture")!="scroll" and abs(last["x"]-args["x"])<.015 and abs(last["y"]-args["y"])<.015:
                 return blocked("The next suggested click repeats the last location. Inspect the resulting state before retrying.")
-            return propose("desktop_native_point",args,"In "+s["label"]+": "+args["reason"]+". Review the marked window preview before approving.")
+            return propose("desktop_native_point",args,"In "+s["label"]+": "+args["gesture"].replace("_"," ")+" — "+args["reason"]+". Review the marked window preview before approving.")
         view=run("desktop_native_observe",{})
         if s["mode"]=="observe":
             out["rationale"]="Inspected the authorized window."
