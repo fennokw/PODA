@@ -19,6 +19,9 @@ from .runtime import config
 
 router = APIRouter(prefix="/computer-use", tags=["computer-use"])
 _LOCK = threading.RLock()
+_PROCESS_LOCK = threading.Lock()
+_PROCESSES = set()
+_STOP_EPOCH = 0
 _SESSIONS = {}
 _TTL = 900
 # Initial release deliberately supports only known local desktop utilities.
@@ -30,26 +33,62 @@ def binary():
     path = config.PACKAGE_DIR.parent / "poda-native"
     return path if sys.platform == "darwin" and path.is_file() and os.access(path, os.X_OK) else None
 
-def call(payload):
+def call(payload, *, epoch=None):
     executable = binary()
     if not executable:
         raise RuntimeError("Native helper is unavailable. Install the packaged Apple Silicon build.")
     # No secrets or environment configuration inherited from the backend.
-    result = subprocess.run([str(executable)], input=json.dumps(payload), text=True,
-        capture_output=True, timeout=20, env={"PATH":"/usr/bin:/bin","LANG":"en_US.UTF-8"})
+    with _PROCESS_LOCK:
+        if epoch is not None and epoch != _STOP_EPOCH:
+            raise RuntimeError("Computer Use was stopped.")
+        process = subprocess.Popen([str(executable)], stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,
+            env={"PATH":"/usr/bin:/bin","LANG":"en_US.UTF-8"})
+        _PROCESSES.add(process)
     try:
-        response = json.loads(result.stdout)
+        try:
+            stdout,_ = process.communicate(json.dumps(payload),timeout=20)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+            raise
+    finally:
+        with _PROCESS_LOCK:
+            _PROCESSES.discard(process)
+    try:
+        response = json.loads(stdout)
     except ValueError as exc:
-        raise RuntimeError("Native helper did not return a valid result.") from exc
-    if result.returncode or not response.get("ok"):
+        raise RuntimeError("Native helper stopped or did not return a valid result; do not replay an uncertain edit.") from exc
+    if process.returncode or not response.get("ok"):
         raise RuntimeError(str(response.get("error","Native operation failed"))[:300])
     return response["result"]
 
-def guarded(payload):
+def guarded(payload, *, epoch=None):
     try:
-        return call(payload)
+        return call(payload,epoch=epoch)
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
         raise HTTPException(409, str(exc)) from exc
+
+def interrupt_helpers():
+    global _STOP_EPOCH
+    with _PROCESS_LOCK:
+        _STOP_EPOCH += 1
+        for process in tuple(_PROCESSES):
+            if process.poll() is None:
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+
+
+@router.post("/stop-all")
+def stop_all():
+    # Signal native processes before waiting for the session lock.
+    interrupt_helpers()
+    with _LOCK:
+        _SESSIONS.clear()
+    return {"stopped":True}
+
 
 def _prune():
     for key in list(_SESSIONS):
@@ -108,7 +147,7 @@ def start(req:SessionRequest):
         view = guarded({"op":"observe",**{k:data[k] for k in ("bundle","pid","window")}})
         key = uuid.uuid4().hex
         s = {**data,"id":key,"state":"active","expires":time.monotonic()+_TTL,
-             "snapshot":view["snapshot"],"elements":view["elements"],"actions":0,"history":[],"pending":None}
+             "snapshot":view["snapshot"],"elements":view["elements"],"actions":0,"history":[],"pending":None,"epoch":_STOP_EPOCH}
         _SESSIONS[key] = s
         return {"session":_public(s),"observation":view}
 
@@ -122,9 +161,18 @@ def sessions():
 def observe(key:str):
     with _LOCK:
         s = _get(key)
-        view = guarded({"op":"observe",**_target(s)})
+        view = guarded({"op":"observe",**_target(s)},epoch=s["epoch"])
         s.update(snapshot=view["snapshot"],elements=view["elements"],pending=None)
         return view
+
+@router.post("/sessions/{key}/capture")
+def capture(key:str):
+    with _LOCK:
+        s=_get(key)
+        if s["state"]!="active":
+            raise HTTPException(409,"Resume the authorized window first.")
+        return guarded({"op":"capture",**_target(s)},epoch=s["epoch"])
+
 
 class Action(BaseModel):
     snapshot: str
@@ -171,7 +219,7 @@ def suggest(key:str):
         raise HTTPException(409,"Invalid action proposal.")
     with _LOCK:
         s=_get(key)
-        if s["state"]!="active" or stamp!=s["snapshot"] or objective!=s["objective"]:
+        if s["state"]!="active" or stamp!=s["snapshot"] or objective!=s["objective"] or s["epoch"]!=_STOP_EPOCH:
             raise HTTPException(409,"Session changed during planning; observe again.")
         if proposal.get("action")=="done":
             return {"action":"done","reason":str(proposal.get("reason","Review the result."))[:300]}
@@ -185,7 +233,7 @@ def suggest(key:str):
 def _validate(s,req):
     if s["state"]!="active" or s["mode"]!="edit" or s["bundle"] not in LOCAL_APPS:
         raise HTTPException(403,"Editing is not authorized.")
-    if s["actions"]>=MAX_ACTIONS or req.snapshot!=s["snapshot"]:
+    if s["actions"]>=MAX_ACTIONS or not s["snapshot"] or req.snapshot!=s["snapshot"] or s["epoch"]!=_STOP_EPOCH:
         raise HTTPException(409,"Action budget exhausted or snapshot expired. Observe again.")
     if req.action not in {"press","set_text"}:
         raise HTTPException(422,"Unsupported action.")
@@ -209,7 +257,7 @@ def action(key:str, req:Action):
         _validate(s,req)
         s["actions"]+=1
         try:
-            result=guarded({"op":"action",**_target(s),**req.model_dump()})
+            result=guarded({"op":"action",**_target(s),**req.model_dump()},epoch=s["epoch"])
         except HTTPException:
             s["state"]="paused"
             s["snapshot"]=""
@@ -221,20 +269,22 @@ def action(key:str, req:Action):
 
 @router.post("/sessions/{key}/pause")
 def pause(key:str):
+    interrupt_helpers()
     with _LOCK:
         s=_get(key)
-        s.update(state="paused",snapshot="",pending=None)
+        s.update(state="paused",snapshot="",pending=None,epoch=_STOP_EPOCH)
         return _public(s)
 
 @router.post("/sessions/{key}/resume")
 def resume(key:str):
     with _LOCK:
         s=_get(key)
-        s.update(state="active",snapshot="",pending=None)
+        s.update(state="active",snapshot="",pending=None,epoch=_STOP_EPOCH)
         return _public(s)
 
 @router.delete("/sessions/{key}")
 def stop(key:str):
+    interrupt_helpers()
     with _LOCK:
         _SESSIONS.pop(key,None)
     return {"stopped":True}
