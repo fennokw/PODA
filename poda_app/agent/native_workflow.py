@@ -269,7 +269,7 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                 if result["action"]=="done":
                     # The model must explain the observed end state, not just
                     # a dispatch. An unchanged frame after input is not proof.
-                    if result.get("reason") and (not last or last["changed"] or not prior):
+                    if result.get("reason") and (not last or last["changed"]):
                         out["rationale"]="Local visual observation: "+result["reason"]+"\nNo independent audio or application-state confirmation is implied."
                         return out
                     issue="The latest input produced no observable change. Verify all requested end conditions from the current image; do not infer success from dispatched input."
@@ -283,7 +283,8 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                     for effect in reversed(effects[-5:]):
                         if effect.get("changed"): break
                         recent_unchanged.append(effect)
-                    if not any(_same_control(e,args) for e in recent_unchanged):
+                    repeated_without_target_effect=sum(1 for e in effects[-5:] if _same_control(e,args) and not e.get("ocr_changed") and not e.get("target_tiles_changed"))
+                    if not any(_same_control(e,args) for e in recent_unchanged) and repeated_without_target_effect<2:
                         return propose("desktop_native_point",args,"In "+s["label"]+": "+args["gesture"].replace("_"," ")+" — "+args["reason"]+". Review the marked window preview before approving.")
                     first_stalled=args
                     issue="A suggested control matches an earlier action that caused no observable change. Choose a different visible control, navigation route, or gesture; do not repeat that point."
@@ -334,7 +335,7 @@ def plan_until_checkpoint(message,session_id,model,emit=None,stop=None,continuat
             if emit:
                 emit("tool",{"name":step["tool"],"args_summary":step["summary"],"receipt_id":receipt["id"],"outcome":receipt["outcome"],"verification":receipt.get("verification")})
         if accepted["status"]!="executed":
-            return {"rationale":"Delegated action stopped: "+("; ".join(str(r.get("error") or r.get("verification") or r["outcome"]) for r in accepted.get("receipts",[])) or accepted["status"])+". Inspect the target before retrying.","steps":[]}
+            return {"rationale":"Warning: task completion is not verified. Delegated action stopped: "+("; ".join(str(r.get("error") or r.get("verification") or r["outcome"]) for r in accepted.get("receipts",[])) or accepted["status"])+". Inspect the target before retrying.","steps":[]}
         history.insert(0,step)
         continuation_of=pid
     return {"rationale":"Warning: task completion is not verified. Reached the delegated action limit; review the application before continuing.","steps":[]}
