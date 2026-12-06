@@ -41,8 +41,7 @@ control state are checked again before action. Graphical input temporarily
 activates the target and checks for occlusion, recent user input, and changed
 pixels in the target region. It is not a background virtual cursor.
 
-Grant PODA Accessibility and Screen Recording in macOS System Settings when
-requested. A local vision GGUF must be assigned or installed for graphical
+The actual Swift worker reports Accessibility, Screen Recording and input-event permission separately. An approved connection requests missing permissions through macOS. If the PODA row is already enabled but the worker reports denial, remove and re-add the current PODA.app or authorize the helper identity named by macOS. Quit and reopen PODA if required, then approve a fresh window connection. Graphical observation does not require Accessibility, while semantic edits and graphical input retain their respective OS permission checks. A local vision GGUF must be assigned or installed for graphical
 control. macOS may require restarting PODA after granting permissions.
 
 ## Privacy boundary and limitations
