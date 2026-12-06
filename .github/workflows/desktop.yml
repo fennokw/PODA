@@ -31,7 +31,7 @@ jobs:
           backend="$bundle/Contents/Resources/backend"
           test -x "$backend/SETUP_DESKTOP.command"
           test -x "$backend/poda-native"
-          printf '{"op":"status"}' | "$backend/poda-native" | python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["ok"] and r["result"]["transport"]=="stdio" and not r["result"]["network"]'
+          printf '{"op":"status"}' | /usr/bin/sandbox-exec -p '(version 1) (allow default) (deny network*)' "$backend/poda-native" | python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["ok"] and r["result"]["transport"]=="stdio" and not r["result"]["network"]'
           codesign --verify --deep --strict "$bundle"
           test "$HOME/Desktop/PODA.app" -ef "$bundle"
           runtime="$(find "$PODA_DATA_DIR/desktop-runtime" -name .ready -print -quit)"
