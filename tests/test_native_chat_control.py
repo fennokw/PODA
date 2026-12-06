@@ -466,6 +466,9 @@ def test_named_project_launcher_discovers_real_file_not_source_fixture(client,dr
     launcher=project/"Start-Mac.command"
     launcher.write_text("#!/bin/bash\nexit 0\n")
     launcher.chmod(0o700)
+    installer=project/"Install-Mac.command"
+    installer.write_text("#!/bin/bash\nexit 0\n")
+    installer.chmod(0o700)
     unrelated=root/"PODA-main"/"tests"
     unrelated.mkdir(parents=True)
     (unrelated/"example.py").write_text("example = 'VJ Studio/Start-Mac.command'")
@@ -501,3 +504,9 @@ def test_repeated_stale_preflight_escalates_instead_of_third_background_retry(cl
     assert any(e=="status" and "Control fingerprint changed" in v.get("detail","") for e,v in second)
     assert client.post("/agent/proposals/"+checkpoint["proposal_id"]+"/approve?foreground=true").json()["status"]=="executed"
     assert attempted[-1]["foreground"] is True
+
+
+def test_graphical_http_route_uses_action_handler():
+    from poda_app import computer_use
+    matching=[route for route in computer_use.router.routes if route.path=="/computer-use/sessions/{key}/point"]
+    assert len(matching)==1 and matching[0].endpoint is computer_use.graphical_action
