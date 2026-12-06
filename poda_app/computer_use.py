@@ -535,13 +535,19 @@ def launcher_app_name(message):
     path=launcher_request(message)
     if not path: return ""
     prefix=message[:message.index(path)].strip().rstrip("\"“'")
-    prefix=re.sub(r"^\s*(?:please\s+)?(?:open|launch|start|run)\s+(?:up\s+)?","",prefix,flags=re.I)
+    prefix=re.sub(r"^\s*(?:please\s+)?(?:open|launch|start|run)(?:\s+up)?(?:\s+|$)","",prefix,flags=re.I)
     prefix=re.sub(r"\s+(?:in|using|via|with|from|at)\s*$","",prefix,flags=re.I).strip("\"“”' ")
     return prefix[:120]
 
 def _app_names(app):
-    names=[app.get("name",""),*app.get("aliases",[])]
-    return [str(n) for n in names if isinstance(n,str) and len(re.sub(r"[^\w]","",n))>=3]
+    names=[app.get("name",""),*(app.get("aliases") or [])]
+    aliases=[]
+    for n in names:
+        if not isinstance(n,str): continue
+        aliases.append(n)
+        # Versioned application bundles can also be named by their product.
+        aliases.append(re.sub(r"\s+\d+(?:\.\d+)*(?:\s+(?:suite|standard|lite|intro|pro))?$","",n,flags=re.I))
+    return list(dict.fromkeys(n for n in aliases if len(re.sub(r"[^\w]","",n))>=3))
 
 def app_name_matches(message,app):
     if app.get("bundle") in TCC_BUNDLES: return False
