@@ -1,6 +1,6 @@
 """Scoped filesystem tools. Every path is canonicalized and must fall inside an active grant root.
 
-Every tool returns {"ok": bool, "result": ..., "error": str|None, "verification": str}. No delete tool exists.
+Every tool returns {"ok": bool, "result": ..., "error": str|None, "verification": str}. No permanent delete tool exists.
 """
 from __future__ import annotations
 
