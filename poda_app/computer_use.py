@@ -315,9 +315,11 @@ def action(key:str, req:Action):
             result=guarded({"op":"action",**_target(s),**req.model_dump()},epoch=s["epoch"])
         except HTTPException:
             s["state"]="paused"
+            s["delegated"]=False
             s["snapshot"]=""
             raise
         s["snapshot"]=""
+        if s.get("delegated"): s["expires"]=time.monotonic()+_TTL
         s["history"].append({"action":req.action,"submitted":bool(result.get("submitted")),
             "verified":bool(result.get("verified")),"detail":str(result.get("detail",""))[:240]})
         return result
