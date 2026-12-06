@@ -470,7 +470,7 @@ def workflow_history(conn, session_id: str) -> list[dict[str, Any]]:
         item["rationale"] = plan.get("rationale")
         item["steps"] = [{"tool": step["tool"], "summary": step.get("summary"),
                           **({"args":step.get("args",{})} if step["tool"].startswith("desktop_native_") else {}),
-                          "requires_confirmation": step.get("requires_confirmation", False)}
+                          "requires_confirmation": step.get("requires_confirmation", False), "foreground_required":step.get("foreground_required",False)}
                          for step in plan.get("steps", [])]
         item["receipts"] = rows(conn, """SELECT r.id, r.tool, r.outcome, r.verification
                 FROM agent_proposals p JOIN json_each(p.receipt_ids_json) ids
@@ -525,12 +525,16 @@ def reject(proposal_id: str) -> dict[str, Any]:
     return get_proposal(proposal_id) or {}
 
 
-def approve(proposal_id: str, *, auto_ok: bool = False, delegated: bool = False) -> dict[str, Any]:
+def approve(proposal_id: str, *, auto_ok: bool = False, delegated: bool = False, foreground: bool = False) -> dict[str, Any]:
     """Atomically claim the exact reviewed plan and stop at its first failure."""
     prop = get_proposal(proposal_id)
     if not prop:
         raise KeyError("proposal not found")
     native_steps=prop["plan"].get("steps",[])
+    if any(step.get("foreground_required") for step in native_steps) and (delegated or not foreground):
+        raise ValueError("This recovery requires explicit foreground control permission.")
+    if foreground and (delegated or not prop["plan"].get("native") or len(native_steps)!=1 or native_steps[0]["tool"] not in {"desktop_native_point","desktop_native_connect"}):
+        raise ValueError("Foreground control is restricted to explicitly approved native windows.")
     if delegated:
         from .. import computer_use as native
         if len(native_steps)!=1 or not prop["plan"].get("native") or not native.delegation_allowed(prop["session_id"],native_steps[0],prop["plan"].get("message","")):
@@ -545,6 +549,10 @@ def approve(proposal_id: str, *, auto_ok: bool = False, delegated: bool = False)
     status = "interrupted"
     try:
         for step in prop["plan"].get("steps", []):
+            if foreground and step["tool"]=="desktop_native_point":
+                from .. import computer_use as native
+                if not native.enable_foreground(prop["session_id"],step["args"]["scope"]):
+                    raise ValueError("Foreground window authorization expired.")
             if delegated and not native.delegation_allowed(prop["session_id"],step,prop["plan"].get("message","")):
                 raise ValueError("Delegation was revoked before execution.")
             if step['tool'].startswith('notion_calendar_'):
@@ -574,6 +582,9 @@ def approve(proposal_id: str, *, auto_ok: bool = False, delegated: bool = False)
             status = "executed"
     finally:
         _transition(proposal_id, "running", status, receipt_ids)
+    if foreground and status=="executed" and native_steps[0]["tool"]=="desktop_native_connect" and results:
+        from .. import computer_use as native
+        native.enable_foreground(prop["session_id"],(results[0].get("result") or {}).get("session_id"))
     delegation_granted=False
     if auto_ok and status=="executed" and prop["plan"].get("native") and len(native_steps)==1:
         from .. import computer_use as native
