@@ -148,6 +148,11 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
         apps=run("desktop_native_discover",{})["apps"]
         app_request=native.launcher_app_name(message) if (script or project) else message
         matches=_named_apps(app_request,apps)
+        # A previously launched dev app can still advertise "Electron". On
+        # subsequent requests use the explicit project name and title metadata.
+        if project and not matches and not launched_script:
+            matches=run("desktop_native_find_window",{"label":project}).get("apps",[])
+            if matches: apps=apps+matches
         if launched_script and not app_request:
             return blocked("The exact launcher was submitted. Its exit or resulting application was not independently verified; specify the program/window name if you want PODA to continue interacting with it.")
         if launched_script and not matches:
@@ -163,10 +168,13 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                     if matches:
                         apps=apps+matches
                         break
-                time.sleep(1)
-                apps=run("desktop_native_discover",{})["apps"]
-                matches=_named_apps(app_request,apps)
-                if matches: break
+                time.sleep(2)
+                # Window lookup covers generic Electron processes; do not flood
+                # the planner with repeated app discovery receipts.
+                if int(deadline-time.monotonic()) % 10 < 2:
+                    apps=run("desktop_native_discover",{})["apps"]
+                    matches=_named_apps(app_request,apps)
+                    if matches: break
             if not matches:
                 return blocked("The launcher was submitted, but the requested app could not be identified. It may run in a browser or have a different process name. Name the actual window or app in a follow-up; no unrelated window was inspected.")
         s=native.active_session(session_id)
@@ -299,6 +307,8 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
             failure=native.recoverable_point_failure(session_id,s["id"])
             if failure:
                 status("Native preflight: "+failure.get("detail",failure["code"]))
+                if failure["code"]=="occluded" and s.get("foreground") and failure["attempts"]>=2:
+                    return blocked("Warning: foreground input is still obstructed. Exact driver reason: "+failure.get("detail",failure["code"])+". No click was sent. Resolve the named covering window, then retry.")
                 if failure["attempts"]>=4:
                     return blocked("Warning: no input was sent after bounded recovery. Exact driver reason: "+failure.get("detail",failure["code"])+". Bring the exact window into view or dismiss its covering dialog; no unverified click was replayed.")
                 status("Recovering from a rejected preflight: no input was sent. Capturing the authorized window again.")
