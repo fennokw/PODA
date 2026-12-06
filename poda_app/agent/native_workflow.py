@@ -130,9 +130,26 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
             native.stop_all()
             out["rationale"]="Computer Use stopped. Pending native permissions and actions were invalidated."
             return out
+        script=native.launcher_request(message)
+        launched_script=any(x["tool"]=="desktop_native_launch_script" for x in previous_steps or [])
+        if script and not launched_script:
+            args=native.launcher_metadata(script)
+            args["ticket"]=native.issue_ticket(session_id,"launch_script",args,epoch)
+            return propose("desktop_native_launch_script",args,"Open the exact launcher "+args["path"]+" in Terminal. This runs your script with normal OS permissions outside the code-testing sandbox. Approve only if you trust it; PODA will then look for the requested app.")
         status("Finding the requested local application (names only)")
         apps=run("desktop_native_discover",{})["apps"]
         matches=_named_apps(message,apps)
+        if launched_script and not matches:
+            import time
+            status("Waiting for the approved launcher to open the requested application.")
+            for _ in range(20):
+                if cancelled(): return blocked("Computer Use was cancelled.")
+                time.sleep(.75)
+                apps=run("desktop_native_discover",{})["apps"]
+                matches=_named_apps(message,apps)
+                if matches: break
+            if not matches:
+                return blocked("The launcher was submitted, but the requested app could not be identified. It may run in a browser or have a different process name. Name the actual window or app in a follow-up; no unrelated window was inspected.")
         s=native.active_session(session_id)
         # A closed/restarted app invalidates the old process binding. Never
         # let an unrelated previous window swallow a new installed-app request.
@@ -170,7 +187,7 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
             status("Locating "+app["name"]+" windows (metadata only)")
             data=run("desktop_native_windows",{"bundle":app["bundle"],"pid":app["pid"]})
             windows=data.get("windows",[])
-            if not windows and any(x["tool"]=="desktop_native_launch" for x in previous_steps or []):
+            if not windows and any(x["tool"] in {"desktop_native_launch","desktop_native_launch_script"} for x in previous_steps or []):
                 import time
                 for _ in range(12):
                     if cancelled(): return blocked("Computer Use was cancelled.")
