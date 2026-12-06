@@ -1,0 +1,132 @@
+"""End-to-end native chat workflow with synthetic UI evidence and no real mutations."""
+from __future__ import annotations
+import json
+from uuid import uuid4
+import pytest
+from poda_app import computer_use as native
+from poda_app.agent import tools
+from poda_app.runtime import inference
+
+APP={"name":"VirtualDJ","bundle":"com.example.virtualdj","pid":4321}
+WINDOW={"id":"cg:99","title":"VirtualDJ — Window 99","source":"window-server","width":1200,"height":600}
+SHOT={"image":"c3ludGhldGlj","ocr":"Local deck Play","width":1200,"height":600,"window":"cg:99","geometry":"fixture-geometry","tiles":["fixture-tile"]*256}
+PROMPT="Play a song in VirtualDJ using its local library."
+
+
+def events(response):
+    response.raise_for_status()
+    result=[]
+    for block in response.text.split("\n\n"):
+        if block.startswith("event: "):
+            name,data=block.split("\n",1)
+            result.append((name[7:],json.loads(data[6:])))
+    return result
+
+def get_event(data,name):
+    return next(value for event,value in data if event==name)
+
+@pytest.fixture
+def driver(monkeypatch):
+    native.stop_all()
+    calls=[]
+    monkeypatch.setattr(native,"binary",lambda:True)
+    def call(payload,**kw):
+        calls.append(dict(payload))
+        op=payload["op"]
+        if op=="apps": return {"apps":[APP]}
+        if op=="installed": return {"apps":[{"name":APP["name"],"bundle":APP["bundle"]}]}
+        if op=="windows": return {"windows":[WINDOW],"screen_recording":True}
+        if op=="observe": return {"snapshot":"fixture-state","elements":[],"window":WINDOW["id"],"title":"","graphical":True,"frontmost":False}
+        if op=="capture": return SHOT.copy()
+        if op=="point":
+            assert payload["geometry"]=="fixture-geometry"
+            assert payload["patch"]=="fixture-tile"
+            return {"submitted":True,"verified":False,"detail":"Click submitted; check resulting window."}
+        raise AssertionError(payload)
+    monkeypatch.setattr(native,"guarded",call)
+    monkeypatch.setattr(inference,"vision_model",lambda _: "fixture-local-vision")
+    def vision(messages,model,**kw):
+        assert model=="fixture-local-vision"
+        assert messages[-1]["images"]==[SHOT["image"]]
+        assert kw["format"]=="json"
+        clicked=any(x["op"]=="point" for x in calls)
+        value={"action":"done","reason":"The local deck appears to be playing."} if clicked else {"action":"click","x":.5,"y":.6,"reason":"Press the visible local deck Play button"}
+        return {"message":{"content":json.dumps(value)}}
+    monkeypatch.setattr(inference,"chat",vision)
+    yield calls
+    native.stop_all()
+
+
+def work(client):
+    sid=str(uuid4())
+    client.post("/chat/work",params={"session_id":sid}).raise_for_status()
+    return sid
+
+
+def test_chat_direct_native_untitled_window_no_dashboard(client,driver,monkeypatch):
+    sid=work(client)
+    from poda_app.chat import router as chat
+    monkeypatch.setattr(chat.capability,"sync_ledger",lambda:pytest.fail("Native workflow must not invoke external connector capability checks"))
+    monkeypatch.setattr(chat.retrieval,"recall",lambda *a,**k:pytest.fail("No private memory recall is needed for native UI actions"))
+    first=events(client.post("/chat/stream",json={"session_id":sid,"message":PROMPT,"use_memory":True}))
+    assert any(e=="status" and "PODA requests access" in v.get("detail","") for e,v in first)
+    proposal=get_event(first,"proposal")
+    step=proposal["steps"][0]
+    assert step["tool"]=="desktop_native_connect"
+    assert step["args"]["window"]=="cg:99"
+    assert step["args"]["mode"]=="graphical"
+    assert [c["op"] for c in driver]==["apps","windows"]
+    assert native.active_session(sid) is None
+    assert client.post("/agent/proposals/"+proposal["proposal_id"]+"/approve").json()["status"]=="executed"
+    assert native.active_session(sid)["window"]=="cg:99"
+    assert native.active_session("different-chat") is None
+    second=events(client.post("/chat/stream",json={"session_id":sid,"message":"Continue the original request.","continuation_of":proposal["proposal_id"],"resume_workflow":True}))
+    point=get_event(second,"proposal")
+    step=point["steps"][0]
+    assert step["tool"]=="desktop_native_point"
+    args=step["args"]
+    assert args["gesture"]=="click" and args["x"]==.5
+    assert not any(x["op"]=="point" for x in driver)
+    preview=client.get("/computer-use/sessions/"+args["scope"]+"/preview/"+args["visual_id"]).json()
+    assert preview["image"]==SHOT["image"]
+    # A different chat and a changed coordinate must fail before native input.
+    for owner, altered in [("wrong-chat",args),(sid,{**args,"x":.9})]:
+        denied=tools.execute("desktop_native_point",altered,approved=True,session_id=owner)
+        assert not denied["result"]["ok"]
+    assert not any(x["op"]=="point" for x in driver)
+    history=client.get(f"/chat/session/{sid}/messages").json()
+    assert history["workflows"][0]["steps"][0]["args"]["visual_id"]==args["visual_id"]
+    assert SHOT["image"] not in json.dumps(history)
+    accepted=client.post("/agent/proposals/"+point["proposal_id"]+"/approve").json()
+    assert accepted["status"]=="executed"
+    assert accepted["results"][0]["result"]["verified"] is False
+    assert len([x for x in driver if x["op"]=="point"])==1
+    third=events(client.post("/chat/stream",json={"session_id":sid,"message":"Continue the original request.","continuation_of":point["proposal_id"],"resume_workflow":True}))
+    assert not any(e=="proposal" for e,_ in third)
+    assert "Local visual observation" in get_event(third,"done")["answer"]
+    assert len([x for x in driver if x["op"]=="point"])==1
+
+def test_stop_invalidates_pending_application_grant(client,driver):
+    sid=work(client)
+    first=events(client.post("/chat/stream",json={"session_id":sid,"message":PROMPT}))
+    prop=get_event(first,"proposal")
+    client.post("/computer-use/stop-all").raise_for_status()
+    approved=client.post("/agent/proposals/"+prop["proposal_id"]+"/approve").json()
+    assert approved["status"]=="failed"
+    assert not any(x["op"]=="observe" for x in driver)
+
+def test_stop_invalidates_reviewed_graphical_action(client,driver):
+    sid=work(client)
+    first=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":PROMPT})),"proposal")
+    assert client.post("/agent/proposals/"+first["proposal_id"]+"/approve").json()["status"]=="executed"
+    second=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":"Continue","continuation_of":first["proposal_id"],"resume_workflow":True})),"proposal")
+    client.post("/computer-use/stop-all").raise_for_status()
+    assert client.post("/agent/proposals/"+second["proposal_id"]+"/approve").json()["status"]=="failed"
+    assert not any(x["op"]=="point" for x in driver)
+
+def test_graphical_validation_and_intent():
+    assert native.intent("Play a song in VirtualDJ")
+    assert not native.intent("How do I play a song in VirtualDJ?")
+    assert not native._valid_point(native.Point(visual_id="test",x=.5,y=.5,gesture="drag"))
+    assert native._valid_point(native.Point(visual_id="test",x=.5,y=.5,gesture="drag",x2=.8,y2=.7))
+    assert not native._valid_point(native.Point(visual_id="test",x=.5,y=.5,gesture="scroll",delta=100))

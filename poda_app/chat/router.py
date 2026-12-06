@@ -304,9 +304,14 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                                      r".{0,150}\b(?:events?|meetings?|appointments?)\b.{0,120}\bcalendar\b",
                                      task_message, re.I | re.S))
     schedule_now = datetime.now(ZoneInfo(unattended_timezone)) if unattended_timezone else None
-    snapshot = await asyncio.to_thread(capability.sync_ledger)
-    sandbox_target, recent_file = (False, None) if ephemeral else await asyncio.to_thread(_sandbox_files_for_chat, task_message, session_id)
-    blocked = None if schedule_review else gate.unsupported_action_response(
+    from .. import computer_use
+    native_requested = bool(not ephemeral and not req.practice and
+        ((selected_plugin and selected_plugin.name=="desktop") or
+         (previous_proposal and previous_proposal["plan"].get("native")) or
+         (not selected_plugin and not previous_proposal and await asyncio.to_thread(computer_use.intent,task_message,session_id))))
+    snapshot = {} if native_requested else await asyncio.to_thread(capability.sync_ledger)
+    sandbox_target, recent_file = (False, None) if ephemeral or native_requested else await asyncio.to_thread(_sandbox_files_for_chat, task_message, session_id)
+    blocked = None if schedule_review or native_requested else gate.unsupported_action_response(
         task_message, snapshot, sandbox_target=sandbox_target or bool(input_files))
     resume_archive = bool(req.resume_workflow and sandbox_checkpoint and previous_proposal["status"] == "executed"
                           and len(proposal_receipts) == len(steps)
@@ -326,13 +331,13 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
     mermaid_export = markdown_export and artifacts.is_mermaid_request(task_message)
     archive_export = bool(attachment and attachment.lower().endswith(".zip"))
     from ..connectors import research
-    auto_web = bool(not selected_plugin and not exact_reexport and
+    auto_web = bool(not native_requested and not selected_plugin and not exact_reexport and
                     research.should_plan(task_message, explicit_plugin=discussion_mode=="research"))
-    separate_tools = bool(selected_plugin) or auto_web or inputs.needs_separate_tools(
+    separate_tools = native_requested or bool(selected_plugin) or auto_web or inputs.needs_separate_tools(
         task_message, gate.requested_action_intents(task_message), uploaded=bool(input_files))
     direct = (not ephemeral and not previous_proposal and not separate_tools
               and (bool(input_files) or bool(archive_export and not sandbox_target)))
-    capability_reply = gate.capability_answer(snapshot) if (gate.is_capability_query(req.message) and not blocked and not input_files) else None
+    capability_reply = gate.capability_answer(snapshot) if (not native_requested and gate.is_capability_query(req.message) and not blocked and not input_files) else None
     mode = "advanced" if req.mode == "auto" and (archive_export or input_files) else req.mode
 
     activity: list[dict] = []
@@ -354,6 +359,8 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
         entry = None
         if event == "status":
             entry = {key: str(data[key])[:120] for key in ("message", "model", "profile") if data.get(key)}
+            if data.get("message")=="native_computer_access":
+                entry["detail"]=str(data.get("detail",""))[:300]
         elif event == "recall":
             entry = {"relationships": len(data["knowledge_facts"]), "memories": len(data["results"]),
                      "graph_ms": data["graph_ms"]}
@@ -430,6 +437,44 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
             return
         if folder_reply:
             yield frame("status", {"message": folder_reply})
+        if native_requested:
+            # Never send a native observation to general tool planning, mail,
+            # web research, memory recall or the final answer model.
+            from ..agent import native_workflow
+            if previous_proposal and not req.resume_workflow:
+                summary="Computer Use action receipt: "+("; ".join(
+                    (" — ".join(str(v) for v in (r.get("verification"),r.get("error")) if v) or r.get("outcome") or "unknown") for r in proposal_receipts) or "No action receipt.")
+                if previous_proposal["status"]!="executed":
+                    summary+="\nThe action was not verified. Inspect the application before retrying."
+            else:
+                loop=asyncio.get_running_loop()
+                queue=asyncio.Queue()
+                native_stop=Event()
+                def native_emit(event,data):
+                    loop.call_soon_threadsafe(queue.put_nowait,(event,data))
+                async def execute_native():
+                    try:
+                        return await asyncio.to_thread(native_workflow.plan,task_message,session_id,"PODA Native",
+                            native_emit,native_stop,req.continuation_of if req.resume_workflow else None,previous_steps)
+                    finally:
+                        queue.put_nowait(None)
+                pending=asyncio.create_task(execute_native())
+                try:
+                    while (event:=await queue.get()) is not None:
+                        yield frame(*event)
+                    planned=await pending
+                finally:
+                    native_stop.set()
+                    if not pending.done():
+                        pending.cancel()
+                summary=planned.get("rationale") or "No verified application result."
+                if planned.get("proposal_id"):
+                    yield frame("proposal",{"proposal_id":planned["proposal_id"],"steps":planned["steps"],"rationale":summary,"model":"PODA Native"})
+                    summary+="\n\nReview the application access or action card below. Nothing in this proposal has executed yet."
+            download=await save_response(summary,"PODA Native")
+            yield frame("token",{"token":summary})
+            yield frame("done",{"model":"PODA Native","profile":"verified-tools","download":download,"answer":summary})
+            return
         if not ephemeral and not previous_proposal and req.session_id and not input_files and _diagram_photo_request(req.message):
             diagram = await asyncio.to_thread(_recent_diagram, session_id)
             if diagram:
@@ -549,7 +594,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
         if previous_proposal:
             receipts_block = "\n" + await asyncio.to_thread(orchestrator.receipts_block, req.continuation_of, lineage or None) + "\n"
         if req.resume_workflow or (not direct and not previous_proposal and orchestrator.tool_prerequisites_exist(snapshot)
-                                   and (selected_plugin or auto_web or discussion_mode in {"build", "research"} or sandbox_target or orchestrator.looks_like_tool_task(task_message)
+                                   and (native_requested or selected_plugin or auto_web or discussion_mode in {"build", "research"} or sandbox_target or orchestrator.looks_like_tool_task(task_message)
                                         or re.search(r"\b(?:click|window|type into|minimi[sz]e|accessibility)\b",task_message,re.I)
                                         or (folder_context and folder_context["task_id"] and re.search(r"\b(finished|completed|progress|check off|mark done|mark complete|out of)\b", task_message, re.I)))):
             yield frame("status", {"message": "planning_tools", "model": model})
@@ -673,7 +718,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                         workflow_mode="research" if selected_plugin and selected_plugin.name == "web" else discussion_mode,
                         allowed_tools=set(selected_plugin.tools) if selected_plugin else None,
                         tool_guard=selected_plugin.guard if selected_plugin else None,
-                        require_tool_attempt=bool(selected_plugin))
+                        require_tool_attempt=bool(selected_plugin), native_requested=native_requested)
                 finally:
                     progress.put_nowait(None)
 
@@ -695,6 +740,8 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                 if upgraded.get("model"):
                     profile.update(upgraded); model = upgraded["model"]
                     yield frame("status", {"message": "model_upgraded_for_tool_results", "model": model, "profile": profile["profile"]})
+            if native_requested:
+                proposal_note += "\nLOCAL COMPUTER USE RESULT: "+str(planned.get("rationale",""))[:1500]+"\nOnly report actual observed state. Button or pointer dispatch alone does not prove application task success.\n"
             if planned.get("flagged"):
                 blockers = [f"{x.get('name')}: {x.get('reason')}" for x in planned["flagged"]]
                 proposal_note += ("\nUNRESOLVED OR BLOCKED ACTIONS (must disclose; never claim they ran): "
@@ -736,6 +783,8 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                 system += "\nAttached images in order: " + json.dumps(prepared.image_names)
             if prepared.warnings:
                 system += "\nUnreadable inputs: " + json.dumps(prepared.warnings)
+        if native_requested:
+            system += "\nThis is an interactive local Computer Use request. The native workflow has already selected a verified target, performed read-only inspection or queued an approval. Be concise; state the app, next action, and whether approval is pending. Do not claim any unverified action completed.\n"
         if auto_web or (selected_plugin and selected_plugin.name == "web"):
             system += "\nPublic research may be used when needed. Only claim a search or source was accessed if a successful tool receipt is present. If web access is unavailable or search failed, distinguish unverified knowledge from live evidence."
         system += daily_context + folder_prompt

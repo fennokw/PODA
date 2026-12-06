@@ -44,9 +44,9 @@ def test_latest_missed_schedule_is_recovered_once_on_wake(client):
 
 def test_buckling_activity_and_quiz_hints_validate():
     text, widgets = learning.extract(
-        'Examine the sample cross-section.\\n'
-        '```poda-buckling\\n'
-        '{"title":"Explore stiffness","initial_ratio":1.25}\\n'
+        'Examine the sample cross-section.\n'
+        '```poda-buckling\n'
+        '{"title":"Explore stiffness","initial_ratio":1.25}\n'
         '```'
     )
     assert 'Examine' in text
@@ -55,9 +55,9 @@ def test_buckling_activity_and_quiz_hints_validate():
     assert widgets[0]['initial_ratio'] == 1.25
 
     _, quiz = learning.extract(
-        '```poda-quiz\\n'
+        '```poda-quiz\n'
         '{"question":"Which is smaller?","choices":[{"label":"A","feedback":"Try comparing cubes."},'
-        '{"label":"B","feedback":"Yes."}],"correct":1,"hint":"Use the third power."}\\n'
+        '{"label":"B","feedback":"Yes."}],"correct":1,"hint":"Use the third power."}\n'
         '```'
     )
     assert quiz[0]['hint'] == 'Use the third power.'
