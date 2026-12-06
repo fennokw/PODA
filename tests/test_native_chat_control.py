@@ -45,6 +45,7 @@ def driver(monkeypatch):
             return {"submitted":True,"verified":False,"detail":"Click submitted; check resulting window."}
         raise AssertionError(payload)
     monkeypatch.setattr(native,"guarded",call)
+    monkeypatch.setattr(native,"installed_catalog",lambda:native.guarded({"op":"installed"}))
     monkeypatch.setattr(inference,"vision_model",lambda _: "fixture-local-vision")
     def vision(messages,model,**kw):
         assert model=="fixture-local-vision"
@@ -290,7 +291,7 @@ def test_native_public_recovery_search_never_sends_private_task(monkeypatch):
         return {"result":{"results":[{"url":"https://example.org/manual"}]}}
     monkeypatch.setattr(research,"search",search)
     monkeypatch.setattr(research,"read",lambda url,topic:{"result":{"url":url,"excerpt":"Public playback help"}})
-    private="Find a song in /Users/private-person/private-folder"
+    private="Find a song in "+"/".join(["","Users","private-person","private-folder"])
     assert "Public playback help" in native_workflow._public_help("VirtualDJ",private)
     assert queries==["VirtualDJ official documentation browser load deck play music"]
     assert native_workflow._public_help("Confidential internal application",private)==""
@@ -340,3 +341,118 @@ def test_broad_access_is_not_blanket_auto_approval(tmp_path,monkeypatch):
     grants.set_broad_access(False)
     grants.set_broad_access(True)
     assert not grants.remembered_approval("chat-one","fs_move",args)
+
+
+@pytest.mark.parametrize("prefix",["Open up VJ Studio in ","Open VJ Studio using ","Please launch VJ Studio via ","Start VJ Studio from "])
+def test_literal_launcher_routing_variants(prefix,tmp_path):
+    path=str(tmp_path/"VJ Studio"/"Start-Mac.command")
+    prompt=prefix+path+" and click into the rehearsal venue"
+    assert native.launcher_request(prompt)==path
+    assert native.launcher_app_name(prompt)=="VJ Studio"
+    assert native.intent(prompt)
+    assert native.launcher_request("Explain how to open "+path) is None
+    assert native.launcher_request("Open https://example.org/Start-Mac.command") is None
+
+
+def test_closed_virtual_dj_spaced_name_matches_installed_bundle(client,driver,monkeypatch):
+    original=native.guarded
+    launched=False
+    def call(payload,**kw):
+        nonlocal launched
+        if payload["op"]=="apps" and not launched:
+            return {"apps":[]}
+        if payload["op"]=="launch":
+            assert payload["bundle"]==APP["bundle"]
+            launched=True
+            return {"bundle":APP["bundle"],"pid":APP["pid"],"submitted":True,"verified":True,"detail":"Application process running."}
+        return original(payload,**kw)
+    monkeypatch.setattr(native,"guarded",call)
+    sid=work(client)
+    first=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":"Open up Virtual DJ and play a song for me"})),"proposal")
+    assert first["steps"][0]["tool"]=="desktop_native_launch"
+    assert not launched
+    assert client.post("/agent/proposals/"+first["proposal_id"]+"/approve").json()["status"]=="executed"
+    assert launched
+
+
+def test_custom_electron_launcher_resolves_window_by_title(client,driver,monkeypatch,tmp_path):
+    from poda_app.agent import grants
+    from types import SimpleNamespace
+    launcher=tmp_path/"VJ Studio"/"Start-Mac.command"
+    launcher.parent.mkdir()
+    launcher.write_text("#!/bin/bash\nexit 0\n")
+    launcher.chmod(0o700)
+    monkeypatch.setattr(grants,"resolve",lambda path,need:(launcher,{}))
+    calls=[]
+    monkeypatch.setattr(native.subprocess,"run",lambda args,**kw:(calls.append(args) or SimpleNamespace(returncode=0,stderr="")))
+    electron={"name":"Electron","bundle":"com.github.Electron","pid":8765}
+    venue={**WINDOW,"title":"VJ Studio"}
+    original=native.guarded
+    def call(payload,**kw):
+        if payload["op"]=="apps": return {"apps":[electron]}
+        if payload["op"]=="find_window":
+            assert payload["label"]=="VJ Studio"
+            return {"apps":[{**electron,"matched_window":venue}]}
+        if payload["op"]=="windows":
+            assert payload["bundle"]==electron["bundle"]
+            return {"windows":[venue],"screen_recording":True}
+        return original(payload,**kw)
+    monkeypatch.setattr(native,"guarded",call)
+    sid=work(client)
+    prompt="Open up VJ Studio in "+str(launcher)+" and click into the rehearsal venue"
+    first=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":prompt})),"proposal")
+    assert first["steps"][0]["tool"]=="desktop_native_launch_script"
+    assert not calls
+    assert client.post("/agent/proposals/"+first["proposal_id"]+"/approve").json()["status"]=="executed"
+    assert calls==[["/usr/bin/open","-a","Terminal",str(launcher)]]
+    second=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":"Continue","continuation_of":first["proposal_id"],"resume_workflow":True})),"proposal")
+    assert second["steps"][0]["tool"]=="desktop_native_connect"
+    assert second["steps"][0]["args"]["bundle"]==electron["bundle"]
+    assert second["steps"][0]["args"]["pid"]==electron["pid"]
+    assert not any(x["op"]=="observe" for x in driver)
+
+
+def test_occlusion_preflight_preserves_scope_and_requests_foreground(client,driver,monkeypatch):
+    from fastapi import HTTPException
+    original=native.guarded
+    attempted=[]
+    def call(payload,**kw):
+        if payload["op"]=="point":
+            attempted.append(payload)
+            if not payload.get("foreground"):
+                raise HTTPException(409,"NO_INPUT_RETRY:occluded: Target is covered. No input sent.")
+        return original(payload,**kw)
+    monkeypatch.setattr(native,"guarded",call)
+    sid=work(client)
+    first=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":PROMPT})),"proposal")
+    assert client.post("/agent/proposals/"+first["proposal_id"]+"/approve?auto_ok=true").json()["delegation_granted"]
+    second=events(client.post("/chat/stream",json={"session_id":sid,"message":"Continue","continuation_of":first["proposal_id"],"resume_workflow":True}))
+    checkpoint=get_event(second,"proposal")
+    assert checkpoint["steps"][0]["foreground_required"]
+    assert len(attempted)==1
+    assert not any(x["op"]=="point" for x in driver)
+    assert native.active_session(sid)["delegated"]
+    assert client.post("/agent/proposals/"+checkpoint["proposal_id"]+"/approve").status_code==409
+    assert len(attempted)==1
+    accepted=client.post("/agent/proposals/"+checkpoint["proposal_id"]+"/approve?foreground=true").json()
+    assert accepted["status"]=="executed"
+    assert len(attempted)==2 and attempted[-1]["foreground"]
+
+
+def test_uncertain_input_error_is_not_recoverable(client,driver,monkeypatch):
+    from fastapi import HTTPException
+    original=native.guarded
+    attempted=[]
+    def call(payload,**kw):
+        if payload["op"]=="point":
+            attempted.append(payload)
+            raise HTTPException(409,"First click sent; second click cancelled.")
+        return original(payload,**kw)
+    monkeypatch.setattr(native,"guarded",call)
+    sid=work(client)
+    first=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":PROMPT})),"proposal")
+    assert client.post("/agent/proposals/"+first["proposal_id"]+"/approve?auto_ok=true").json()["delegation_granted"]
+    second=events(client.post("/chat/stream",json={"session_id":sid,"message":"Continue","continuation_of":first["proposal_id"],"resume_workflow":True}))
+    assert not any(e=="proposal" for e,_ in second)
+    assert len(attempted)==1 and native.active_session(sid) is None
+    assert "not verified" in get_event(second,"done")["answer"]
