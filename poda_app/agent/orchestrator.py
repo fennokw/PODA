@@ -629,7 +629,11 @@ def approve(proposal_id: str, *, auto_ok: bool = False, delegated: bool = False,
             scope=(results[0].get("result") or {}).get("session_id")
         if step["tool"] in {"desktop_native_connect","desktop_native_point","desktop_native_action"} and scope:
             delegation_granted=native.enable_delegation(prop["session_id"],scope)
-    return {"proposal": get_proposal(proposal_id), "receipts": receipts_out, "results": results, "status": status, "delegation_granted":delegation_granted}
+    recoverable=False
+    if status=="failed" and len(native_steps)==1 and native_steps[0]["tool"]=="desktop_native_point":
+        from .. import computer_use as native
+        recoverable=bool(native.recoverable_point_failure(prop["session_id"],native_steps[0]["args"]["scope"]))
+    return {"proposal": get_proposal(proposal_id), "receipts": receipts_out, "results": results, "status": status, "delegation_granted":delegation_granted, "recoverable_preflight":recoverable}
 
 
 def _record_execution(out: dict, step: dict, run: dict, emit: Callable | None) -> None:
