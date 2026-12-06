@@ -68,6 +68,8 @@ struct GraphicalWindow {
     let pid: pid_t
     let title: String
     let bounds: CGRect
+    let layer: Int
+    let ownerName: String
 }
 func graphicalWindows(_ pid: pid_t? = nil, hitTest: Bool = false) -> [GraphicalWindow] {
     guard let entries=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] else { return [] }
@@ -80,7 +82,7 @@ func graphicalWindows(_ pid: pid_t? = nil, hitTest: Bool = false) -> [GraphicalW
               bounds.width >= (hitTest ? 1 : 100),bounds.height >= (hitTest ? 1 : 70),
               (hitTest || (entry[kCGWindowLayer as String] as? NSNumber)?.intValue==0),
               ((entry[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1)>0 else { return nil }
-        return GraphicalWindow(id:id,pid:owner,title:entry[kCGWindowName as String] as? String ?? "",bounds:bounds)
+        return GraphicalWindow(id:id,pid:owner,title:entry[kCGWindowName as String] as? String ?? "",bounds:bounds,layer:(entry[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0,ownerName:entry[kCGWindowOwnerName as String] as? String ?? "unknown")
     }
     if !all.isEmpty || pid==nil || hitTest {return all}
     // Some custom-rendered apps publish their main surface at a nonzero
@@ -102,6 +104,25 @@ func matchesAX(_ e:AXUIElement,_ w:GraphicalWindow)->Bool {
     guard let b=axBounds(e) else { return false }
     return abs(b.minX-w.bounds.minX)<3 && abs(b.minY-w.bounds.minY)<3 &&
            abs(b.width-w.bounds.width)<3 && abs(b.height-w.bounds.height)<3
+}
+// A WindowServer bounding box is not necessarily an interactive surface.
+// Only use this alternative for nonzero-layer overlays, and only with
+// independent system-wide hit-testing and exact window identity.
+func accessibilityHitsWindow(_ p:CGPoint,_ w:GraphicalWindow)->Bool {
+    guard AXIsProcessTrusted() else{return false}
+    var hit:AXUIElement?
+    let system=AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(system,0.7)
+    guard AXUIElementCopyElementAtPosition(system,Float(p.x),Float(p.y),&hit)==.success,let e=hit else{return false}
+    var owner:pid_t=0
+    guard AXUIElementGetPid(e,&owner)==.success,owner==w.pid else{return false}
+    let ax=AXUIElementCreateApplication(w.pid)
+    AXUIElementSetMessagingTimeout(ax,0.7)
+    let candidates=elements(ax,"AXWindows").filter{matchesAX($0,w)}
+    guard candidates.count==1 else{return false}
+    if CFEqual(e,candidates[0]) {return true}
+    guard let value=attr(e,"AXWindow"),CFGetTypeID(value)==AXUIElementGetTypeID() else{return false}
+    return CFEqual(value,candidates[0])
 }
 func geometry(_ w:GraphicalWindow)->String {
     sha(Data("\(w.pid):\(w.id):\(w.bounds.minX):\(w.bounds.minY):\(w.bounds.width):\(w.bounds.height)".utf8))
@@ -187,7 +208,7 @@ func stableTextAnchor(_ image:CGImage,_ req:[String:Any],_ x:Double,_ y:Double)-
         try fail("NO_INPUT_RETRY:busy: Mouse held while preparing foreground window. No input sent.")
     }
     if NSWorkspace.shared.frontmostApplication?.processIdentifier != w.pid {
-        _=app.activate(options:[])
+        _=app.activate(options:[.activateIgnoringOtherApps])
     }
     if AXIsProcessTrusted() {
         let ax=AXUIElementCreateApplication(w.pid)
@@ -228,8 +249,8 @@ func stableTextAnchor(_ image:CGImage,_ req:[String:Any],_ x:Double,_ y:Double)-
         CGPoint(x:w.bounds.minX+nx*w.bounds.width,y:w.bounds.minY+ny*w.bounds.height)
     }
     let point=screenPoint(x,y),end=screenPoint(endX,endY)
-    if !delegated && NSWorkspace.shared.frontmostApplication?.processIdentifier != w.pid {
-        _=app.activate(options:[])
+    if foreground || (!delegated && NSWorkspace.shared.frontmostApplication?.processIdentifier != w.pid) {
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier != w.pid { _=app.activate(options:[.activateIgnoringOtherApps]) }
         // Raise only the approved window when AX can map it unambiguously.
         if AXIsProcessTrusted() {
             let ax=AXUIElementCreateApplication(w.pid)
@@ -263,18 +284,26 @@ func stableTextAnchor(_ image:CGImage,_ req:[String:Any],_ x:Double,_ y:Double)-
     guard inputSafe(),let current=graphicalWindows(w.pid).first(where:{$0.id==w.id}),geometry(current)==geometry(w) else{
         try fail("NO_INPUT_RETRY:geometry: Target changed before input. No input sent.")
     }
+    var usePIDFallback=false
     for p in targets {
         guard let top=zOrder.first(where:{$0.bounds.contains(p)}) else {
             try fail("NO_INPUT_RETRY:occluded: Target is not hittable at the approved point. No input sent.")
         }
-        guard top.id==w.id && top.pid==w.pid else {
-            let owner=top.pid==w.pid ? "another surface of the authorized app" : "another application"
-            try fail("NO_INPUT_RETRY:occluded: Target is covered by \(owner). No input sent.")
+        if top.id != w.id || top.pid != w.pid {
+            // A real normal-level covering window must never be clicked through.
+            // If AX independently confirms the exact target behind a nonzero
+            // overlay, use PID delivery only, never global HID delivery.
+            if foreground && gesture != "drag" && top.layer != 0 && accessibilityHitsWindow(p,w) {
+                usePIDFallback=true
+            } else {
+                let owner=top.ownerName.prefix(60)
+                try fail("NO_INPUT_RETRY:occluded: target=\(w.id), covering=\(owner) pid=\(top.pid) window=\(top.id) layer=\(top.layer), point=\(Int(p.x)),\(Int(p.y)), mode=\(foreground ? "foreground" : "process"). No input sent.")
+            }
         }
     }
     guard let source=CGEventSource(stateID:.privateState) else{try fail("Cannot create private event source.")}
     func dispatch(_ event:CGEvent) {
-        if foreground { event.post(tap:.cghidEventTap) }
+        if foreground && !usePIDFallback { event.post(tap:.cghidEventTap) }
         else { event.postToPid(w.pid) }
     }
     func send(_ type:CGEventType,_ p:CGPoint,_ count:Int64=1) throws {
@@ -364,13 +393,33 @@ func accessibilityDenied() throws -> Never {
         var matches:[[String:Any]]=[]
         // Metadata only: only return titles matching the user's requested app.
         // Dev Electron applications may advertise "Electron" as process name.
-        for w in graphicalWindows() {
-            guard !w.title.isEmpty, normalize(w.title).hasPrefix(needle),
-                  let app=NSRunningApplication(processIdentifier:w.pid),
+        let all=graphicalWindows(nil,hitTest:true).filter{$0.bounds.width>=100 && $0.bounds.height>=70}
+        var titles:[CGWindowID:String]=[:]
+        if CGPreflightScreenCaptureAccess(), #available(macOS 14.0, *) {
+            if let content=try? await SCShareableContent.excludingDesktopWindows(true,onScreenWindowsOnly:false) {
+                for window in content.windows {
+                    if let title=window.title, !title.isEmpty { titles[window.windowID]=title }
+                }
+            }
+        }
+        // Use title metadata from WindowServer, ScreenCaptureKit and AX.
+        // Never capture or inspect content until the exact window is approved.
+        for w in all {
+            guard let app=NSRunningApplication(processIdentifier:w.pid),
                   !app.isTerminated,let id=app.bundleIdentifier,
                   !["com.fennokw.poda","com.fennokw.poda.native"].contains(id) else {continue}
+            var names=[w.title,titles[w.id] ?? ""]
+            if AXIsProcessTrusted() && !names.contains(where:{normalize($0).hasPrefix(needle)}) {
+                let ax=AXUIElementCreateApplication(w.pid)
+                AXUIElementSetMessagingTimeout(ax,0.4)
+                let axWindows=elements(ax,"AXWindows").filter{matchesAX($0,w)}
+                if axWindows.count==1 {names.append(string(axWindows[0],"AXTitle"))}
+            }
+            guard let title=names.first(where:{!$0.isEmpty && normalize($0).hasPrefix(needle)}) else{continue}
+            // Same eligibility as the actual connect path.
+            guard graphicalWindows(w.pid).contains(where:{$0.id==w.id}) else{continue}
             matches.append(["bundle":id,"name":app.localizedName ?? id,"pid":Int(w.pid),
-                            "matched_window":["id":"cg:"+String(w.id),"title":w.title,"source":"window-server",
+                            "matched_window":["id":"cg:"+String(w.id),"title":title,"source":"window-server",
                                               "width":Int(w.bounds.width),"height":Int(w.bounds.height)]])
         }
         return ["apps":matches]
