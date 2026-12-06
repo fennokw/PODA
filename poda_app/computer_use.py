@@ -25,6 +25,8 @@ _LOCK = threading.RLock()
 _PROCESS_LOCK = threading.Lock()
 _PROCESSES = set()
 _STOP_EPOCH = 0
+_TICKETS = {}
+_BOOT_ID = uuid.uuid4().hex
 _SESSIONS = {}
 _TTL = 900
 # Initial release deliberately supports only known local desktop utilities.
@@ -95,10 +97,14 @@ def stop_all():
     interrupt_helpers()
     with _LOCK:
         _SESSIONS.clear()
+        _TICKETS.clear()
     return {"stopped":True}
 
 
 def _prune():
+    for key in list(_TICKETS):
+        if _TICKETS[key]["expires"]<=time.monotonic() or _TICKETS[key]["epoch"]!=_STOP_EPOCH:
+            del _TICKETS[key]
     for key in list(_SESSIONS):
         if _SESSIONS[key]["expires"] <= time.monotonic():
             del _SESSIONS[key]
@@ -150,7 +156,7 @@ def start(req:SessionRequest):
     return _start(req,None)
 
 
-def _start(req,owner):
+def _start(req,owner,*,replace=False):
     if req.mode not in {"observe","edit","graphical"}:
         raise HTTPException(422,"Unsupported session mode.")
     if req.mode=="edit" and req.bundle not in LOCAL_APPS:
@@ -158,7 +164,10 @@ def _start(req,owner):
     with _LOCK:
         _prune()
         if _SESSIONS:
-            raise HTTPException(409,"Stop the existing computer-use session first.")
+            if not replace:
+                raise HTTPException(409,"Stop the existing computer-use session first.")
+            interrupt_helpers()
+            _SESSIONS.clear()
         data = req.model_dump()
         epoch=_STOP_EPOCH
         view = guarded({"op":"observe",**{k:data[k] for k in ("bundle","pid","window")}},epoch=epoch)
@@ -325,7 +334,9 @@ _ACTION = re.compile(r"\b(?:open|launch|start|play|pause|stop|inspect|look at|ch
 _DESKTOP = re.compile(r"\b(?:computer use|control (?:my |the )?computer|on my computer|local (?:app|application|program)|desktop app|virtual\s*dj|ableton|textedit|calculator|blender|photoshop|final cut|logic pro)\b",re.I)
 
 def intent(message,owner=None):
-    if not binary() or not _ACTION.search(message or ""):
+    if not _ACTION.search(message or ""):
+        return False
+    if re.match(r"^\s*(?:how (?:do|can|should) I|what is|explain how)\b",message,re.I):
         return False
     if _DESKTOP.search(message):
         return True
@@ -335,8 +346,13 @@ def intent(message,owner=None):
     if not re.search(r"\b(?:in|using|open|launch|start|control|switch to)\b",message,re.I):
         return False
     try:
+        if not binary():
+            return False
+        found=call({"op":"apps"}).get("apps",[])
+        if re.search(r"\b(?:open|launch|start|use|in)\b",message,re.I):
+            found+=call({"op":"installed"}).get("apps",[])
         return any(re.search(r"(?<!\w)"+re.escape(a["name"])+r"(?!\w)",message,re.I)
-                   for a in call({"op":"apps"}).get("apps",[]) if len(a.get("name",""))>=3 and a["bundle"]!="com.fennokw.poda")
+                   for a in found if len(a.get("name",""))>=3 and a["bundle"]!="com.fennokw.poda")
     except Exception:
         return False
 
@@ -356,11 +372,42 @@ def chat_windows(bundle,pid):
     data=windows(WindowScope(bundle=bundle,pid=pid))
     return {"ok":True,"result":data,"verification":"Listed window metadata only; no window contents inspected."}
 
-def chat_connect(bundle,pid,window,mode,objective,label=""):
+def issue_ticket(owner,kind,args):
+    with _LOCK:
+        _prune()
+        key=uuid.uuid4().hex
+        _TICKETS[key]={"owner":owner,"kind":kind,"args":dict(args),"epoch":_STOP_EPOCH,"expires":time.monotonic()+300}
+        return key
+
+def consume_ticket(ticket,kind,args):
+    with _LOCK:
+        _prune()
+        item=_TICKETS.get(ticket)
+        if not item or item["owner"]!=_owner() or item["kind"]!=kind or item["args"]!=args:
+            raise PermissionError("Application access approval expired or no longer matches. Send a fresh instruction.")
+        del _TICKETS[ticket]
+        return item["epoch"]
+
+def chat_installed():
+    _owner()
+    return {"ok":True,"result":guarded({"op":"installed"}),"verification":"Listed locally installed application identities only."}
+
+def chat_launch(bundle,label,ticket):
+    epoch=consume_ticket(ticket,"launch",{"bundle":bundle,"label":label})
+    result=guarded({"op":"launch","bundle":bundle},epoch=epoch)
+    return {"ok":bool(result.get("verified")),"result":result,"verification":result["detail"]}
+
+def chat_connect(bundle,pid,window,mode,objective,label,ticket):
     owner=_owner()
+    epoch=consume_ticket(ticket,"connect",{"bundle":bundle,"pid":pid,"window":window,"mode":mode,"objective":objective,"label":label})
     if bundle=="com.fennokw.poda":
         raise PermissionError("PODA cannot control its own permission interface.")
-    result=_start(SessionRequest(bundle=bundle,pid=pid,window=window,mode=mode,objective=objective),owner)
+    with _LOCK:
+        if epoch!=_STOP_EPOCH:
+            raise PermissionError("Computer Use was stopped.")
+        result=_start(SessionRequest(bundle=bundle,pid=pid,window=window,mode=mode,objective=objective),owner,replace=True)
+        _SESSIONS[result["session"]["id"]]["label"]=label
+        result["session"]["label"]=label
     # Do not persist raw application values in action receipts.
     return {"ok":True,"result":{"session_id":result["session"]["id"],"window":window,"label":result["session"]["label"],"mode":mode},
             "verification":"Authorized the selected window for this chat only; expires in 15 minutes."}
