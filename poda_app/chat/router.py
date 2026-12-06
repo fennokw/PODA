@@ -993,6 +993,17 @@ def export_diagnostics(session_id:str):
         raise HTTPException(404,"Interactive chat not found.")
     return diagnostics.export(session_id)
 
+class DiagnosticExportRequest(BaseModel):
+    visible_transcript: list[dict] = Field(default_factory=list,max_length=10000)
+
+@router.post("/chat/session/{session_id}/diagnostics")
+def export_visible_diagnostics(session_id:str,req:DiagnosticExportRequest):
+    report=export_diagnostics(session_id)
+    if len(json.dumps(req.visible_transcript,default=str).encode())>10_000_000:
+        raise HTTPException(413,"Visible chat exceeds export size limit.")
+    report["visible_transcript"]=diagnostics.clean(req.visible_transcript)
+    return report
+
 @router.delete("/chat/session/{session_id}/diagnostics")
 def clear_diagnostics(session_id:str):
     if len(session_id)>128 or session_id.startswith("daily-"):
