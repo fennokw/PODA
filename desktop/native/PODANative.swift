@@ -63,6 +63,89 @@ func collect(_ root: AXUIElement) -> [Node] {
     walk(root,"0",0)
     return result
 }
+struct GraphicalWindow {
+    let id: CGWindowID
+    let pid: pid_t
+    let title: String
+    let bounds: CGRect
+}
+func graphicalWindows(_ pid: pid_t? = nil) -> [GraphicalWindow] {
+    guard let entries=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] else { return [] }
+    return entries.compactMap { entry in
+        guard let owner=(entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+              pid == nil || owner == pid,
+              let id=(entry[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+              let raw=entry[kCGWindowBounds as String] as? NSDictionary,
+              let bounds=CGRect(dictionaryRepresentation:raw as CFDictionary),
+              bounds.width>=100,bounds.height>=70,
+              (entry[kCGWindowLayer as String] as? NSNumber)?.intValue==0,
+              ((entry[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1)>0 else { return nil }
+        return GraphicalWindow(id:id,pid:owner,title:entry[kCGWindowName as String] as? String ?? "",bounds:bounds)
+    }
+}
+func axBounds(_ e: AXUIElement) -> CGRect? {
+    guard let p=attr(e,"AXPosition"),let s=attr(e,"AXSize"),
+          CFGetTypeID(p)==AXValueGetTypeID(),CFGetTypeID(s)==AXValueGetTypeID() else { return nil }
+    var point=CGPoint.zero,size=CGSize.zero
+    guard AXValueGetValue(p as! AXValue,.cgPoint,&point),AXValueGetValue(s as! AXValue,.cgSize,&size) else{return nil}
+    return CGRect(origin:point,size:size)
+}
+func axIdentity(_ e:AXUIElement)->String {
+    let b=axBounds(e)
+    return sha(Data("\(string(e,"AXTitle"))|\(String(describing:b))".utf8))
+}
+func matchesAX(_ e:AXUIElement,_ w:GraphicalWindow)->Bool {
+    guard let b=axBounds(e) else { return false }
+    return abs(b.minX-w.bounds.minX)<3 && abs(b.minY-w.bounds.minY)<3 &&
+           abs(b.width-w.bounds.width)<3 && abs(b.height-w.bounds.height)<3
+}
+func geometry(_ w:GraphicalWindow)->String {
+    sha(Data("\(w.pid):\(w.id):\(w.bounds.minX):\(w.bounds.minY):\(w.bounds.width):\(w.bounds.height)".utf8))
+}
+@MainActor func capture(_ w:GraphicalWindow) async throws -> [String:Any] {
+    guard #available(macOS 14.0, *) else { try fail("Window previews require macOS 14 or later.") }
+    guard CGPreflightScreenCaptureAccess() else { try fail("Allow Screen Recording for PODA in System Settings before capturing a window.") }
+    let content=try await SCShareableContent.excludingDesktopWindows(true,onScreenWindowsOnly:false)
+    guard let selected=content.windows.first(where:{$0.windowID==w.id && $0.owningApplication?.processID==w.pid}) else { try fail("Selected window is unavailable for capture.") }
+    let filter=SCContentFilter(desktopIndependentWindow:selected)
+    let conf=SCStreamConfiguration()
+    let scale=min(1.0,1200.0/max(max(selected.frame.width,selected.frame.height),1))
+    conf.width=max(1,Int(selected.frame.width*scale))
+    conf.height=max(1,Int(selected.frame.height*scale))
+    conf.showsCursor=false
+    let image=try await SCScreenshotManager.captureImage(contentFilter:filter,configuration:conf)
+    guard let png=NSBitmapImageRep(cgImage:image).representation(using:.png,properties:[:]),png.count<=2_500_000 else { try fail("Window image exceeds preview size.") }
+    let recognition=VNRecognizeTextRequest()
+    recognition.recognitionLevel = .fast
+    try? VNImageRequestHandler(cgImage:image,options:[:]).perform([recognition])
+    let lines=(recognition.results ?? []).prefix(60).compactMap{$0.topCandidates(1).first?.string}
+    return ["image":png.base64EncodedString(),"ocr":lines.joined(separator:"\n").prefix(4000).description,
+            "width":image.width,"height":image.height,"window":"cg:"+String(w.id),"geometry":geometry(w)]
+}
+@MainActor func pointer(_ req:[String:Any],_ w:GraphicalWindow,_ app:NSRunningApplication) async throws -> [String:Any] {
+    // Foreground interaction, not invisible background pointer injection.
+    // A user-approved point is checked against the current exact window ID.
+    guard req["geometry"] as? String == geometry(w),
+          let x=req["x"] as? Double,let y=req["y"] as? Double,
+          x.isFinite,y.isFinite,x>0.01,x<0.99,y>0.01,y<0.99 else {try fail("Window geometry changed or point is outside the safe interior.")}
+    guard req["action"] as? String=="click" else {try fail("Unsupported graphical action.")}
+    guard !CGEventSource.buttonState(.hidSystemState,button:.left),
+          !CGEventSource.buttonState(.hidSystemState,button:.right) else {try fail("User is interacting with the mouse.")}
+    let point=CGPoint(x:w.bounds.minX+x*w.bounds.width,y:w.bounds.minY+y*w.bounds.height)
+    // Activate only after explicit approval; do not click through another window.
+    _ = app.activate(options:[])
+    try await Task.sleep(nanoseconds:350_000_000)
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier==w.pid,
+          let fresh=graphicalWindows(w.pid).first(where:{$0.id==w.id}),geometry(fresh)==geometry(w),
+          let top=graphicalWindows().first(where:{$0.bounds.contains(point)}),top.id==w.id,top.pid==w.pid,
+          !CGEventSource.buttonState(.hidSystemState,button:.left),
+          !CGEventSource.buttonState(.hidSystemState,button:.right) else {try fail("Target is no longer the topmost authorized window. No input sent.")}
+    guard let source=CGEventSource(stateID:.privateState),
+          let down=CGEvent(mouseEventSource:source,mouseType:.leftMouseDown,mouseCursorPosition:point,mouseButton:.left),
+          let up=CGEvent(mouseEventSource:source,mouseType:.leftMouseUp,mouseCursorPosition:point,mouseButton:.left) else {try fail("Cannot create mouse event.")}
+    down.postToPid(w.pid);up.postToPid(w.pid)
+    return ["submitted":true,"verified":false,"detail":"Click submitted to the authorized process; verify the resulting window before claiming success."]
+}
 @MainActor func run(_ req: [String:Any]) async throws -> [String:Any] {
     let op = req["op"] as? String ?? ""
     if op == "status" { return ["trusted":AXIsProcessTrusted(),"version":1,"transport":"stdio","network":false] }
@@ -80,36 +163,48 @@ func collect(_ root: AXUIElement) -> [Node] {
     AXUIElementSetMessagingTimeout(ax,1.5)
     let windows = elements(ax,"AXWindows")
     let titles = windows.map { string($0,"AXTitle") }
-    if op == "windows" { return ["windows":titles.enumerated().map { ["index":$0.offset,"title":$0.element] }] }
-    guard let title = req["window"] as? String, !title.isEmpty,
-          titles.filter({$0 == title}).count == 1,
-          let i = titles.firstIndex(of:title) else { try fail("Select a uniquely named open window.") }
-    if op == "capture" {
-        guard #available(macOS 14.0, *) else { try fail("Window previews require macOS 14 or later.") }
-        guard CGPreflightScreenCaptureAccess() else { try fail("Allow Screen Recording for PODA in System Settings before capturing a window.") }
-        let content = try await SCShareableContent.excludingDesktopWindows(true,onScreenWindowsOnly:false)
-        let matching = content.windows.filter { $0.owningApplication?.processID == pid_t(pid) && $0.title == title }
-        guard matching.count == 1, let selected = matching.first else { try fail("The selected window is not uniquely available for capture.") }
-        let filter = SCContentFilter(desktopIndependentWindow:selected)
-        let conf = SCStreamConfiguration()
-        let scale = min(1.0, 1200.0 / max(max(selected.frame.width,selected.frame.height),1))
-        conf.width = max(1,Int(selected.frame.width*scale))
-        conf.height = max(1,Int(selected.frame.height*scale))
-        conf.showsCursor = false
-        let image = try await SCScreenshotManager.captureImage(contentFilter:filter,configuration:conf)
-        guard let png = NSBitmapImageRep(cgImage:image).representation(using:.png,properties:[:]),
-              png.count <= 2_500_000 else { try fail("Window image exceeds the preview size limit.") }
-        let recognition = VNRecognizeTextRequest()
-        recognition.recognitionLevel = .fast
-        try? VNImageRequestHandler(cgImage:image,options:[:]).perform([recognition])
-        let lines = (recognition.results ?? []).prefix(60).compactMap { $0.topCandidates(1).first?.string }
-        return ["image":png.base64EncodedString(),"ocr":lines.joined(separator:"\n").prefix(4000).description,
-                "width":image.width,"height":image.height,"window":title]
+    let graphics = graphicalWindows(pid_t(pid))
+    var choices: [[String:Any]] = graphics.map { w in
+        ["id":"cg:"+String(w.id), "title":w.title.isEmpty ? "\(app.localizedName ?? bundle) — Window \(w.id)" : w.title,
+         "source":"window-server", "width":Int(w.bounds.width),"height":Int(w.bounds.height)]
     }
-    let nodes = collect(windows[i])
+    for (i,w) in windows.enumerated() {
+        let title=titles[i]
+        if !graphics.contains(where:{ matchesAX(w,$0) }) {
+            choices.append(["id":"ax:"+String(i)+":"+axIdentity(w),"title":title.isEmpty ? "\(app.localizedName ?? bundle) — Accessibility window \(i+1)" : title,"source":"accessibility"])
+        }
+    }
+    if op == "windows" { return ["windows":choices,"screen_recording":CGPreflightScreenCaptureAccess()] }
+    guard let selectedID = req["window"] as? String else { try fail("Select an open window.") }
+    var selectedAX: AXUIElement?
+    var selectedCG: GraphicalWindow?
+    if selectedID.hasPrefix("cg:") {
+        guard let number=UInt32(selectedID.dropFirst(3)), let w=graphics.first(where:{$0.id==number}) else { try fail("Selected graphical window closed or changed.") }
+        selectedCG=w
+        let matches=windows.filter{matchesAX($0,w)}
+        if matches.count==1 { selectedAX=matches.first }
+    } else if selectedID.hasPrefix("ax:") {
+        let p=selectedID.split(separator:":",maxSplits:2)
+        guard p.count==3,let i=Int(p[1]),windows.indices.contains(i),axIdentity(windows[i])==String(p[2]) else { try fail("Accessibility window changed.") }
+        selectedAX=windows[i]
+    } else {
+        let matches=windows.filter{string($0,"AXTitle")==selectedID}
+        guard matches.count==1 else { try fail("Select a stable window identifier.") }
+        selectedAX=matches[0]
+    }
+    let title=selectedCG?.title ?? selectedAX.map{string($0,"AXTitle")} ?? ""
+    if op == "capture" {
+        guard let w=selectedCG else { try fail("Select a WindowServer window to capture it.") }
+        return try await capture(w)
+    }
+    if op == "point" {
+        guard let w=selectedCG else { try fail("Select a graphical window first.") }
+        return try await pointer(req,w,app)
+    }
+    let nodes = selectedAX.map{collect($0)} ?? []
     let data = nodes.map { $0.data }
-    let stamp = try digest(["pid":pid,"bundle":bundle,"window":title,"nodes":data])
-    let snapshot: [String:Any] = ["bundle":bundle,"pid":pid,"window":title,"snapshot":stamp,"elements":data,
+    let stamp = try digest(["pid":pid,"bundle":bundle,"window":selectedID,"nodes":data])
+    let snapshot: [String:Any] = ["bundle":bundle,"pid":pid,"window":selectedID,"title":title,"snapshot":stamp,"elements":data,"graphical":selectedCG != nil,
         "frontmost":NSWorkspace.shared.frontmostApplication?.processIdentifier == pid_t(pid)]
     if op == "observe" { return snapshot }
     guard op == "action", req["snapshot"] as? String == stamp,
