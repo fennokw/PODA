@@ -37,7 +37,8 @@ def driver(monkeypatch):
         if op=="installed": return {"apps":[{"name":APP["name"],"bundle":APP["bundle"]}]}
         if op=="windows": return {"windows":[WINDOW],"screen_recording":True}
         if op=="observe": return {"snapshot":"fixture-state","elements":[],"window":WINDOW["id"],"title":"","graphical":True,"frontmost":False}
-        if op=="capture": return SHOT.copy()
+        if op=="capture":
+            return {**SHOT,"ocr":"Local deck playing 00:10"} if any(x["op"]=="point" for x in calls) else SHOT.copy()
         if op=="point":
             assert payload["geometry"]=="fixture-geometry"
             assert payload["patch"]=="fixture-tile"
@@ -212,3 +213,38 @@ def test_permission_reset_is_limited_to_poda_computer_use(client,driver,monkeypa
         ("/usr/bin/tccutil","reset",service,bundle)
         for service in ("Accessibility","PostEvent","ScreenCapture")
         for bundle in ("com.fennokw.poda","com.fennokw.poda.native")}
+
+
+def test_stalled_background_click_recovers_without_blind_repetition(client,driver,monkeypatch):
+    from poda_app.agent import native_workflow
+    original=native.guarded
+    def unchanged(payload,**kw):
+        if payload["op"]=="capture":
+            driver.append(dict(payload))
+            return SHOT.copy()
+        return original(payload,**kw)
+    monkeypatch.setattr(native,"guarded",unchanged)
+    monkeypatch.setattr(native_workflow,"_public_help",lambda *a,**k:"")
+    monkeypatch.setattr(inference,"chat",lambda *a,**k:{"message":{"content":json.dumps(
+        {"action":"click","x":.5,"y":.6,"reason":"Press the visible local deck Play button"})}})
+    sid=work(client)
+    first=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":PROMPT})),"proposal")
+    assert client.post("/agent/proposals/"+first["proposal_id"]+"/approve?auto_ok=true").json()["delegation_granted"]
+    second=events(client.post("/chat/stream",json={"session_id":sid,"message":"Continue",
+                  "continuation_of":first["proposal_id"],"resume_workflow":True}))
+    checkpoint=get_event(second,"proposal")
+    assert checkpoint["steps"][0]["foreground_required"] is True
+    assert any(e=="status" and "No observable interface change" in v.get("detail","") for e,v in second)
+    assert len([x for x in driver if x["op"]=="point"])==1
+    denied=client.post("/agent/proposals/"+checkpoint["proposal_id"]+"/approve")
+    assert denied.status_code==409
+    assert len([x for x in driver if x["op"]=="point"])==1
+    allowed=client.post("/agent/proposals/"+checkpoint["proposal_id"]+"/approve?foreground=true").json()
+    assert allowed["status"]=="executed"
+    assert [x for x in driver if x["op"]=="point"][-1]["foreground"] is True
+
+def test_frame_delta_distinguishes_observed_change():
+    before={"geometry":"g","tiles":["a"]*256,"ocr":"folder"}
+    assert not native._progress_changed(native._frame_delta(before,before))
+    assert native._progress_changed(native._frame_delta(before,{**before,"ocr":"folder song"}))
+    assert native._progress_changed(native._frame_delta(before,{**before,"tiles":["b"]*2+["a"]*254}))
