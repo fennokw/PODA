@@ -419,7 +419,7 @@ func accessibilityDenied() throws -> Never {
                 app.bundleURL?.resolvingSymlinksInPath().path.hasPrefix(root+"/") == true
             } ?? false
             var names=[w.title,titles[w.id] ?? ""]
-            if AXIsProcessTrusted() && !names.contains(where:{normalize($0).hasPrefix(needle)}) {
+            if AXIsProcessTrusted() && (insideProject || id=="com.github.Electron" || app.localizedName=="Electron" || normalize(app.localizedName ?? "").hasPrefix(needle)) && !names.contains(where:{normalize($0).hasPrefix(needle)}) {
                 let ax=AXUIElementCreateApplication(w.pid)
                 AXUIElementSetMessagingTimeout(ax,0.4)
                 let axWindows=elements(ax,"AXWindows").filter{matchesAX($0,w)}
