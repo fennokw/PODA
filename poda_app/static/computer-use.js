@@ -40,7 +40,7 @@
       await api(endpoint(''),{method:'DELETE'});session=observation=proposal=null;await setup();
     };
     function drawSession(){
-      panel.replaceChildren(el('h2',{},'Authorized window'),el('p',{},session.window),
+      panel.replaceChildren(el('h2',{},'Authorized window'),el('p',{},session.label||session.window),
         note(session.bundle+' · '+session.mode+' · '+session.state+' · '+session.actions+'/50 actions'),
         el('div',{class:'row'},btn('Stop session',async()=>{try{await api('/computer-use/stop-all',{method:'POST'});session=observation=proposal=null;await setup();}catch(e){report(e);}},{class:'btn btn-danger'}),
           btn(session.state==='paused'?'Resume':'Pause',async()=>{try{
@@ -113,7 +113,7 @@
       const appSelect=el('select',{class:'input'},el('option',{value:''},'Select a running application'),
         ...(data.apps||[]).map((app,i)=>el('option',{value:String(i)},app.name)));
       const windowSelect=el('select',{class:'input'},el('option',{value:''},'Select a window'));
-      const mode=el('select',{class:'input'},el('option',{value:'observe'},'Observe only'),el('option',{value:'edit'},'Supervised edit'));
+      const mode=el('select',{class:'input'},el('option',{value:'observe'},'Observe only'),el('option',{value:'edit'},'Supervised semantic edit'),el('option',{value:'graphical'},'Supervised graphical control'));
       const objective=el('textarea',{class:'input',rows:3,placeholder:'What should PODA do?'});
       let picked=null;
       appSelect.onchange=()=>run(async()=>{
@@ -121,10 +121,12 @@
         windowSelect.replaceChildren(el('option',{value:''},'Select a window'));
         if(!appSelect.value||!picked){picked=null;return;}
         const data2=await api('/computer-use/windows',{method:'POST',body:{bundle:picked.bundle,pid:picked.pid}});
-        for(const w of data2.windows||[])if(w.title)windowSelect.append(el('option',{value:w.title},w.title));
+        for(const w of data2.windows||[])windowSelect.append(el('option',{value:w.id||w.title},w.title||'Untitled window'));
+        if((data2.windows||[]).length===1)windowSelect.value=data2.windows[0].id||data2.windows[0].title;
+        if(!data2.windows?.length)toast('No visible window found. Restore the application and check Screen Recording permissions.','warn');
         mode.value='observe';mode.options[1].disabled=!state.supported_edit_apps.includes(picked.bundle);
       });
-      panel.append(note('Choose a running app and one window. Editing preview supports Calculator and TextEdit; other apps are observation-only. Use local documents, not cloud-synced files.'),appSelect,windowSelect,mode,objective,
+      panel.append(note('Choose a running app and one window, including untitled custom windows. For other apps, use graphical mode from chat with a local vision model. Applications can independently sync data.'),appSelect,windowSelect,mode,objective,
         btn('Authorize window',()=>run(async()=>{
           if(!picked||!windowSelect.value)return toast('Choose an open window.','warn');
           if(!await confirmDialog({title:'Authorize local window access?',body:picked.name+' · '+windowSelect.value+' · '+mode.value+'. Window contents stay in local memory. The session expires after 15 minutes. Other applications may have independent sync behavior.',confirmLabel:'Authorize'}))return;
