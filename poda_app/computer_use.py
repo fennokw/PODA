@@ -482,11 +482,47 @@ def active_session(owner=None):
 _ACTION = re.compile(r"\b(?:open|launch|start|play|pause|stop|inspect|look at|check|click|drag|type|edit|change|modify|adjust|use|control|work in|find|select|load|switch|navigate|read|show)\b",re.I)
 _DESKTOP = re.compile(r"\b(?:computer use|control (?:my |the )?computer|on my computer|local (?:app|application|program)|desktop app|virtual\s*dj|ableton|textedit|calculator|blender|photoshop|final cut|logic pro)\b",re.I)
 
+def launcher_request(message):
+    # Only a literal path in the current user request. No shell expressions,
+    # generated command lines, or paths from screen or document content.
+    match=re.search(r"\b(?:open|launch|start|run)\b.{0,160}?\b(?:using|via|with)\s+[\"“']?((?:/|~/)[^\n]*?\.command)(?=[\"”']|\s|$)",message,re.I)
+    if not match:
+        match=re.search(r"^\s*(?:please\s+)?(?:open|launch|start|run)\s+[\"“']?((?:/|~/)[^\n]*?\.command)(?=[\"”']|\s|$)",message,re.I)
+    return match.group(1) if match else None
+
+def launcher_metadata(path):
+    from .agent import grants
+    target,_=grants.resolve(path,"execute")
+    if target.suffix.lower()!=".command" or not target.is_file():
+        raise PermissionError("Choose an existing macOS .command launcher.")
+    if not os.access(target,os.X_OK):
+        raise PermissionError("The launcher is not executable. Make it executable yourself before approving.")
+    if target.stat().st_size>1024*1024:
+        raise PermissionError("Launcher exceeds the review size limit.")
+    return {"path":str(target),"sha256":hashlib.sha256(target.read_bytes()).hexdigest()}
+
+def chat_launch_script(path,sha256,ticket):
+    # The approval is bound to the exact file and its content. Terminal opens
+    # a user-approved launcher outside the code-testing sandbox, just as if
+    # the user double-clicked it. It may use the user's normal OS permissions.
+    epoch=consume_ticket(ticket,"launch_script",{"path":path,"sha256":sha256})
+    with _LOCK:
+        if epoch!=current_epoch(): raise PermissionError("Computer Use was stopped.")
+        if launcher_metadata(path)!={"path":path,"sha256":sha256}:
+            raise PermissionError("Launcher changed after approval. Review a fresh proposal.")
+        result=subprocess.run(["/usr/bin/open","-a","Terminal",path],capture_output=True,text=True,timeout=15)
+    if result.returncode:
+        return {"ok":False,"error":result.stderr[:500],"verification":"macOS did not accept the launcher."}
+    return {"ok":True,"result":{"path":path,"submitted":True,"verified":False},
+            "verification":"macOS accepted the exact launcher; application startup must be verified separately."}
+
 def intent(message,owner=None):
     if not _ACTION.search(message or ""):
         return False
     if re.match(r"^\s*(?:how (?:do|can|should) I|what is|explain how)\b",message,re.I):
         return False
+    if launcher_request(message):
+        return True
     if _DESKTOP.search(message):
         return True
     if active_session(owner) and re.search(r"\b(?:window|app|program|song|track|click|play|pause|drag|scroll|volume|deck)\b",message,re.I):
