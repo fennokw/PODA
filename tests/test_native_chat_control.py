@@ -37,7 +37,8 @@ def driver(monkeypatch):
         if op=="installed": return {"apps":[{"name":APP["name"],"bundle":APP["bundle"]}]}
         if op=="windows": return {"windows":[WINDOW],"screen_recording":True}
         if op=="observe": return {"snapshot":"fixture-state","elements":[],"window":WINDOW["id"],"title":"","graphical":True,"frontmost":False}
-        if op=="capture": return SHOT.copy()
+        if op=="capture":
+            return {**SHOT,"ocr":"Local deck playing 00:10"} if any(x["op"]=="point" for x in calls) else SHOT.copy()
         if op=="point":
             assert payload["geometry"]=="fixture-geometry"
             assert payload["patch"]=="fixture-tile"
@@ -212,3 +213,130 @@ def test_permission_reset_is_limited_to_poda_computer_use(client,driver,monkeypa
         ("/usr/bin/tccutil","reset",service,bundle)
         for service in ("Accessibility","PostEvent","ScreenCapture")
         for bundle in ("com.fennokw.poda","com.fennokw.poda.native")}
+
+
+def test_stalled_background_click_recovers_without_blind_repetition(client,driver,monkeypatch):
+    from poda_app.agent import native_workflow
+    original=native.guarded
+    def unchanged(payload,**kw):
+        if payload["op"]=="capture":
+            driver.append(dict(payload))
+            return SHOT.copy()
+        return original(payload,**kw)
+    monkeypatch.setattr(native,"guarded",unchanged)
+    monkeypatch.setattr(native_workflow,"_public_help",lambda *a,**k:"")
+    monkeypatch.setattr(inference,"chat",lambda *a,**k:{"message":{"content":json.dumps(
+        {"action":"click","x":.5,"y":.6,"reason":"Press the visible local deck Play button"})}})
+    sid=work(client)
+    first=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":PROMPT})),"proposal")
+    assert client.post("/agent/proposals/"+first["proposal_id"]+"/approve?auto_ok=true").json()["delegation_granted"]
+    second=events(client.post("/chat/stream",json={"session_id":sid,"message":"Continue",
+                  "continuation_of":first["proposal_id"],"resume_workflow":True}))
+    checkpoint=get_event(second,"proposal")
+    assert checkpoint["steps"][0]["foreground_required"] is True
+    assert any(e=="status" and "No observable interface change" in v.get("detail","") for e,v in second)
+    assert len([x for x in driver if x["op"]=="point"])==1
+    denied=client.post("/agent/proposals/"+checkpoint["proposal_id"]+"/approve")
+    assert denied.status_code==409
+    assert len([x for x in driver if x["op"]=="point"])==1
+    allowed=client.post("/agent/proposals/"+checkpoint["proposal_id"]+"/approve?foreground=true").json()
+    assert allowed["status"]=="executed"
+    assert [x for x in driver if x["op"]=="point"][-1]["foreground"] is True
+
+def test_frame_delta_distinguishes_observed_change():
+    before={"geometry":"g","tiles":["a"]*256,"ocr":"folder"}
+    assert not native._progress_changed(native._frame_delta(before,before))
+    assert native._progress_changed(native._frame_delta(before,{**before,"ocr":"folder song"}))
+    assert native._progress_changed(native._frame_delta(before,{**before,"tiles":["b"]*2+["a"]*254}))
+
+
+def test_stalled_click_recovers_with_different_visible_action(client,driver,monkeypatch):
+    original=native.guarded
+    def capture_state(payload,**kw):
+        if payload["op"]=="capture":
+            driver.append(dict(payload))
+            count=sum(x["op"]=="point" for x in driver)
+            return {**SHOT,"ocr":"Track loaded and playing 00:10"} if count>=2 else SHOT.copy()
+        return original(payload,**kw)
+    monkeypatch.setattr(native,"guarded",capture_state)
+    def vision(messages,*a,**k):
+        count=sum(x["op"]=="point" for x in driver)
+        context=messages[-1]["content"]
+        if count>=2:
+            value={"action":"done","reason":"Track loaded and playing 00:10 is visible."}
+        elif "RECOVERY:" in context:
+            value={"action":"click","x":.7,"y":.6,"reason":"Select the visible alternate Play control"}
+        else:
+            value={"action":"click","x":.5,"y":.6,"reason":"Press the visible local deck Play button"}
+        return {"message":{"content":json.dumps(value)}}
+    monkeypatch.setattr(inference,"chat",vision)
+    sid=work(client)
+    first=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":PROMPT})),"proposal")
+    assert client.post("/agent/proposals/"+first["proposal_id"]+"/approve?auto_ok=true").json()["delegation_granted"]
+    second=events(client.post("/chat/stream",json={"session_id":sid,"message":"Continue",
+                  "continuation_of":first["proposal_id"],"resume_workflow":True}))
+    assert not any(e=="proposal" for e,_ in second)
+    assert "Local visual observation" in get_event(second,"done")["answer"]
+    assert [x["x"] for x in driver if x["op"]=="point"]==[.5,.7]
+
+
+def test_native_public_recovery_search_never_sends_private_task(monkeypatch):
+    from poda_app.agent import native_workflow
+    from poda_app.connectors import research
+    queries=[]
+    monkeypatch.setattr(research,"permits_web",lambda message:True)
+    def search(query,limit):
+        queries.append(query)
+        return {"result":{"results":[{"url":"https://example.org/manual"}]}}
+    monkeypatch.setattr(research,"search",search)
+    monkeypatch.setattr(research,"read",lambda url,topic:{"result":{"url":url,"excerpt":"Public playback help"}})
+    private="Find a song in /Users/private-person/private-folder"
+    assert "Public playback help" in native_workflow._public_help("VirtualDJ",private)
+    assert queries==["VirtualDJ official documentation browser load deck play music"]
+    assert native_workflow._public_help("Confidential internal application",private)==""
+    assert len(queries)==1
+
+
+def test_explicit_command_launcher_then_window_authorization(client,driver,monkeypatch,tmp_path):
+    from poda_app.agent import grants
+    from types import SimpleNamespace
+    script=tmp_path/"Start-Mac.command"
+    script.write_text("#!/bin/bash\nexit 0\n")
+    script.chmod(0o700)
+    monkeypatch.setattr(grants,"resolve",lambda path,need:(script,{}))
+    calls=[]
+    monkeypatch.setattr(native.subprocess,"run",lambda args,**kw:(calls.append(args) or SimpleNamespace(returncode=0,stderr="")))
+    sid=work(client)
+    prompt="Open VirtualDJ using "+str(script)+" and play a song"
+    first=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":prompt})),"proposal")
+    assert first["steps"][0]["tool"]=="desktop_native_launch_script"
+    assert calls==[]
+    approval=client.post("/agent/proposals/"+first["proposal_id"]+"/approve").json()
+    assert approval["status"]=="executed"
+    assert calls==[["/usr/bin/open","-a","Terminal",str(script)]]
+    second=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":"Continue","continuation_of":first["proposal_id"],"resume_workflow":True})),"proposal")
+    assert second["steps"][0]["tool"]=="desktop_native_connect"
+    assert not any(x["op"]=="observe" for x in driver)
+
+
+def test_broad_access_is_not_blanket_auto_approval(tmp_path,monkeypatch):
+    from poda_app.agent import grants
+    settings={}
+    monkeypatch.setattr(grants,"get_setting",lambda key,default=None:settings.get(key,default))
+    monkeypatch.setattr(grants,"set_setting",lambda key,value:settings.__setitem__(key,value))
+    grants.set_broad_access(True)
+    (tmp_path/"a.txt").write_text("test")
+    args={"src":str(tmp_path/"a.txt"),"dst":str(tmp_path/"b.txt")}
+    assert grants.routine_local_action("fs_write",{"path":str(tmp_path/"new.txt")})
+    assert not grants.routine_local_action("fs_write",{"path":str(tmp_path/"new.txt"),"overwrite":True})
+    assert not grants.routine_local_action("run_python",{"cwd":str(tmp_path)})
+    assert not grants.routine_local_action("mail_send",{})
+    assert not grants.remembered_approval("chat-one","fs_move",args)
+    assert grants.remember_approval("chat-one","fs_move",args,"chat")
+    assert grants.remembered_approval("chat-one","fs_move",args)
+    assert not grants.remembered_approval("chat-two","fs_move",args)
+    assert not grants.remembered_approval("chat-one","fs_move",{**args,"dst":str(tmp_path/"other"/"b.txt")})
+    assert not grants.remembered_approval("chat-one","fs_trash",{"path":args["src"]})
+    grants.set_broad_access(False)
+    grants.set_broad_access(True)
+    assert not grants.remembered_approval("chat-one","fs_move",args)

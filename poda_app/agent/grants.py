@@ -5,6 +5,9 @@ import os
 import stat
 import sys
 import uuid
+import time
+from threading import RLock
+import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -40,6 +43,67 @@ def _active_filter() -> str:
 def broad_access_enabled() -> bool:
     return get_setting("broad_access_enabled", "false") == "true"
 
+
+# Broad local access is a filesystem scope, not blanket permission for
+# connected services, scripts, destructive actions or system security changes.
+_APPROVAL_LOCK = RLock()
+_TIMED_APPROVALS = {}
+
+def _approval_generation():
+    return get_setting("broad_access_generation", "initial")
+
+def set_broad_access(enabled):
+    with _APPROVAL_LOCK:
+        set_setting("broad_access_generation", uuid.uuid4().hex)
+        _TIMED_APPROVALS.clear()
+        set_setting("broad_access_enabled", "true" if enabled else "false")
+
+def routine_local_action(name,args):
+    if name=="fs_write":
+        p=canonical(args["path"])
+        return not args.get("overwrite") and not p.exists() and p.suffix.lower() not in {".command",".sh",".bash",".zsh",".ps1",".bat",".cmd",".plist",".py",".js",".mjs",".cjs"} and not any(part.startswith(".") for part in p.parts[1:])
+    if name=="fs_edit":
+        # Hash-bound backed-up edits are routine, except security-sensitive
+        # paths and executable/startup/configuration scripts.
+        p=canonical(args["path"])
+        return p.suffix.lower() not in {".command",".sh",".bash",".zsh",".ps1",".bat",".cmd",".plist"} and not any(part.startswith(".") for part in p.parts[1:])
+    return False
+
+def serious_scope(name,args):
+    # Persistent/15-minute approval is specific to operation and parent roots,
+    # never arbitrary commands, external effects or all destructive operations.
+    if name=="fs_move":
+        return json.dumps([name,str(canonical(args["src"]).parent),str(canonical(args["dst"]).parent)])
+    if name=="fs_trash":
+        return json.dumps([name,str(canonical(args["path"]).parent)])
+    return None
+
+def remember_approval(owner,name,args,duration):
+    if not owner or owner.startswith("daily-") or not broad_access_enabled():
+        return False
+    scope=serious_scope(name,args)
+    if not scope or duration not in {"15m","chat"}: return False
+    with _APPROVAL_LOCK:
+        generation=_approval_generation()
+        if duration=="15m":
+            _TIMED_APPROVALS[(owner,scope,generation)]=time.monotonic()+900
+        else:
+            import hashlib
+            key="local_approval:"+hashlib.sha256((owner+"\u001f"+scope).encode()).hexdigest()
+            set_setting(key,generation)
+    return True
+
+def remembered_approval(owner,name,args):
+    if not owner or owner.startswith("daily-") or not broad_access_enabled(): return False
+    if name=="fs_move" and not canonical(args["src"]).is_file(): return False
+    scope=serious_scope(name,args)
+    if not scope: return False
+    with _APPROVAL_LOCK:
+        generation=_approval_generation()
+        if _TIMED_APPROVALS.get((owner,scope,generation),0)>time.monotonic(): return True
+        import hashlib
+        key="local_approval:"+hashlib.sha256((owner+"\u001f"+scope).encode()).hexdigest()
+        return get_setting(key,"")==generation
 
 def list_grants(include_inactive: bool = False) -> list[dict[str, Any]]:
     conn = connect()
@@ -114,7 +178,7 @@ def add_grant(root_path: str, mode: str, label: str | None = None, allow_execute
 def revoke_grant(grant_id: str) -> bool:
     if grant_id.startswith("broad-access:"):
         was_enabled = broad_access_enabled()
-        set_setting("broad_access_enabled", "false")
+        set_broad_access(False)
         return was_enabled
     conn = connect()
     try:
@@ -134,6 +198,15 @@ def resolve(path: str, need: str = "read") -> tuple[Path, dict[str, Any]]:
         target = canonical(path)
     except (ValueError, OSError, RuntimeError) as exc:
         raise PermissionError(f"Could not resolve the requested path: {exc}") from exc
+    # Never let broad access mutate PODA's own data, security-sensitive system
+    # paths or OS settings. OS permissions still apply to everything else.
+    if need in {"write","execute"}:
+        protected=[config.DATA_DIR.resolve()]
+        if not config.WINDOWS:
+            protected.extend(Path(p) for p in ("/System","/usr","/bin","/sbin","/private/etc","/Library/LaunchDaemons","/Library/LaunchAgents"))
+            protected.extend(Path.home()/p for p in ("Library/LaunchAgents","Library/Keychains",".ssh"))
+        if any(target==p or target.is_relative_to(p) for p in protected):
+            raise PermissionError("PODA does not modify protected system/security or private application data.")
     # Also guard against symlinked parents escaping a root: compare the fully resolved path.
     for grant in list_grants():
         root = Path(grant["root_path"])
@@ -166,7 +239,7 @@ def filesystem_capability() -> dict[str, Any]:
         "general_user_file_read": bool(readable),
         "general_user_file_create": any(g.get("target_kind") != "file" for g in writable),
         "general_user_file_edit": bool(writable),
-        "general_user_file_delete": False,
+        "general_user_file_delete": bool(writable) and sys.platform=="darwin",
         "code_execution": bool(executable) and run_allowed,
         "desktop_access": any(covers_desktop(g) for g in readable),
         "desktop_write_access": any(covers_desktop(g) for g in writable),

@@ -11,7 +11,7 @@ from pydantic import BaseModel
 
 from ..runtime import config
 from ..runtime.db import connect, encryption_status, export_plaintext_copy, set_setting, rows, now_iso
-from ..agent.grants import list_grants, broad_access_enabled
+from ..agent.grants import list_grants, broad_access_enabled, set_broad_access
 from ..connectors.notion import state as notion_state
 from . import egress
 from .crypto import create_encrypted_backup, list_backups, restore_encrypted_backup
@@ -59,8 +59,8 @@ class BroadAccessRequest(BaseModel):
 def broad_access(req: BroadAccessRequest) -> dict[str, Any]:
     if req.enabled and not req.confirm:
         raise HTTPException(400, "Confirm broad access before turning it on.")
-    set_setting("broad_access_enabled", "true" if req.enabled else "false")
-    return {"enabled": req.enabled, "limitations": "Runs as the current operating-system user; operating-system privacy permissions, connected-account scopes, offline mode, and add-on settings still apply. Running actions are not stopped by disabling this setting."}
+    set_broad_access(req.enabled)
+    return {"enabled": req.enabled, "limitations": "Broad local file scope only; routine edits may run automatically. Serious actions require approval, and disabling revokes remembered local approvals. OS permissions, connected-account scopes, offline mode, and add-on settings still apply. Running actions are not stopped by disabling this setting."}
 
 
 class OfflineRequest(BaseModel):

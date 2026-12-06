@@ -859,7 +859,7 @@
               case 'tool': {
                 addActivity([data.name, data.outcome, data.verification].filter(Boolean).join(' · '));
                 const ok = ['success', 'succeeded', 'verified'].includes(String(data.outcome || ''));
-                if(String(data.name||'').startsWith('desktop_native_'))nativeActivity((data.outcome||'')+' · '+(data.verification||data.args_summary||data.name));
+                if(String(data.name||'').startsWith('desktop_native_'))nativeActivity((data.outcome==='succeeded'&&['desktop_native_point','desktop_native_action'].includes(data.name)?'Dispatched · effect not yet verified':data.outcome||'')+' · '+(data.verification||data.args_summary||data.name));
                 if (data.name === 'memory_dive') { badges.appendChild(el('span', { class: 'receipt-chip dive', title: data.args_summary || '' }, pill(ok ? 'read' : (data.outcome || 'ran'), ok ? 'lav' : 'danger'), el('span', {}, `Read in-depth memory: ${data.surface_title || data.args_summary || 'surface'}`), data.receipt_id ? el('span', { class: 'mono' }, `#${String(data.receipt_id).slice(0, 8)}`) : null)); break; }
                 badges.appendChild(el('span', { class: 'receipt-chip', title: data.args_summary || '' }, pill(data.outcome || 'ran', ok ? 'ok' : data.outcome === 'failed' ? 'danger' : 'accent'), el('span', {}, data.name), data.verification ? el('span', { class: 'mono' }, data.verification) : null, data.receipt_id ? el('span', { class: 'mono' }, `#${String(data.receipt_id).slice(0, 8)}`) : null)); break;
               }
@@ -957,7 +957,7 @@
     function renderProposal(wrap, data, addActivity = () => {}) {
       const status = data.status || 'pending';
       const nativeStep=(data.steps||[]).find(step=>step.tool.startsWith('desktop_native_'));
-      const nativeAccess=['desktop_native_connect','desktop_native_launch'].includes(nativeStep?.tool);
+      const nativeAccess=['desktop_native_connect','desktop_native_launch','desktop_native_launch_script'].includes(nativeStep?.tool);
       const card = el('div', { class: 'proposal'+(nativeStep?' native-chat-proposal':''), role: 'group', 'aria-label': nativeStep?'Local computer use approval':'Workflow proposal' },
         el('div', { class: 'row-between' }, el('strong', {}, status === 'pending' ? (nativeAccess?'PODA requests application access':nativeStep?'PODA requests a local action':'PODA proposes these actions') : 'Workflow checkpoint'),
           pill(status === 'pending' ? 'needs approval' : status==='executed'&&nativeStep ? (nativeAccess?'access approved':'action dispatched') : status, status === 'executed'&&!nativeStep ? 'ok' : 'lav')),
@@ -974,6 +974,9 @@
         }));
       const proposalUrl = '/agent/proposals/' + encodeURIComponent(data.proposal_id);
       const autoOk=el('input',{type:'checkbox'});
+      const foregroundOk=el('input',{type:'checkbox'});
+      const continueOk=el('input',{type:'checkbox',checked:true});
+      const localApproval=el('select',{class:'input'},el('option',{value:'once'},'Approve once'),el('option',{value:'15m'},'Remember same operation and folders for 15 minutes'),el('option',{value:'chat'},'Remember same operation and folders for this chat until revoked'));
       if (status === 'pending') {
         if(nativeStep){
           const args=nativeStep.args||{};
@@ -993,8 +996,12 @@
         }
         const approve = el('button', { class: 'btn btn-primary btn-sm',disabled:nativeStep?.tool==='desktop_native_point' }, nativeAccess?'Allow access and continue':nativeStep?'Approve local action':'Approve and run');
         const reject = el('button', { class: 'btn btn-ghost btn-sm' }, 'Reject');
-        if(nativeStep && nativeStep.tool!=='desktop_native_launch' && nativeStep.args?.mode!=='observe')card.append(el('label',{class:'check'},autoOk,'Auto-OK routine actions for this chat and authorized window (15 min idle expiry). Risky or ambiguous actions still require review. Delegated graphical control may not work in every app.'));
+        if(nativeStep && !['desktop_native_launch','desktop_native_launch_script'].includes(nativeStep.tool) && nativeStep.args?.mode!=='observe')card.append(el('label',{class:'check'},autoOk,'Auto-OK routine actions for this chat and authorized window (15 min idle expiry). Risky or ambiguous actions still require review. Delegated graphical control may not work in every app.'));
+        if(nativeStep&&(nativeStep.tool==='desktop_native_point'||nativeStep.tool==='desktop_native_connect'&&nativeStep.args?.mode==='graphical'))card.append(el('label',{class:'check'},foregroundOk,nativeStep.foreground_required?'Required for this recovery: allow PODA to bring the authorized app forward and use foreground input.':'Allow foreground input in this authorized window (may interrupt your current app).'));
+        if(!nativeStep&&(data.steps||[]).length===1&&['fs_move','fs_trash'].includes(data.steps[0].tool))card.append(el('label',{class:'field'},el('span',{class:'label'},'Approval duration (Broad local access only)'),localApproval));
+        if(!nativeStep)card.append(el('label',{class:'check'},continueOk,'Continue the original task after this approved checkpoint. Further protected actions still require approval.'));
         async function decide(approved) {
+          if(approved&&nativeStep?.foreground_required&&!foregroundOk.checked){toast('Explicitly allow foreground input for this retry, or reject.','warn');return;}
           if(askState.controller){toast('Wait for the current response to finish first.','warn');return;}
           const sessionId = askState.sessionId;
           approve.disabled = reject.disabled = true;
@@ -1002,14 +1009,14 @@
             approve.textContent=nativeAccess?'Accessing authorized application…':'Executing approved local action…';
           }
           try {
-            const result = await api(proposalUrl + (approved ? '/approve'+(nativeStep&&autoOk.checked?'?auto_ok=true':'') : '/reject'), { method: 'POST' });
+            const result = await api(proposalUrl + (approved ? '/approve?auto_ok='+Boolean(nativeStep&&autoOk.checked)+'&foreground='+Boolean(nativeStep&&foregroundOk.checked)+'&local_approval='+encodeURIComponent(localApproval.value) : '/reject'), { method: 'POST' });
             if(result.delegation_granted)nativeActivity('Auto-OK enabled for this chat and window.');
             if(nativeStep && approved && autoOk.checked && !result.delegation_granted)nativeActivity('Auto-OK not granted; supervised approval remains active.');
             const nextStatus = result.proposal?.status || result.status;
             addActivity('Proposal · ' + nextStatus);
             renderProposal(wrap, { ...data, status: nextStatus, receipts: result.receipts || [] }, addActivity);
             if (approved && cardSessionIsOpen(sessionId) && ['executed', 'failed'].includes(nextStatus)) {
-              if(nativeStep && nextStatus==='executed') {
+              if((nativeStep||continueOk.checked) && nextStatus==='executed') {
                 await send('Continue the original request.',data.proposal_id,null,true);
               } else {
                 await send('Report the outcome using the receipts.', data.proposal_id);
@@ -1624,8 +1631,8 @@
   // =====================================================================
   // FILES & AGENT
   // =====================================================================
-  route('files', async ({ view, inspector, setTitle, setInspectorTitle }) => {
-    setTitle('Files & access'); setInspectorTitle('File access details'); $('#viewCrumb').textContent = 'Sandbox files and shared folders';
+  async function renderFileAccess({ view, inspector, setTitle, setInspectorTitle }) {
+    setTitle('Access'); setInspectorTitle('Access details'); $('#viewCrumb').textContent = 'Sandbox files and shared folders';
     inspector.append(el('p', { class: 'small muted' }, 'PODA Sandbox has its own file access. External files and folders use grants. A file grant covers that file alone. Edit mode also creates and edits files with hash-validated patches and backups. Temporary grants expire automatically. Execution is a separate flag.'),
       el('p', { class: 'small faint' }, 'Revoking a grant removes the capability from the ledger immediately. Every write produces a receipt; a failed write never produces a success receipt.'));
     const grantsBox = el('div'); const toolsBox = el('div'); const receiptsBox = el('div'); const proposalsBox = el('div');
@@ -1818,7 +1825,7 @@
       ]);
     }
     refresh();
-  });
+  }
 
 
   route('addons', ({ view, inspector, setTitle, setInspectorTitle }) => {
@@ -2124,12 +2131,11 @@
 
   // PRIVACY
   // =====================================================================
-  route('privacy', async ({ view, inspector, setTitle, setInspectorTitle }) => {
-    setTitle('Privacy'); setInspectorTitle('Threat model'); $('#viewCrumb').textContent = 'What is protected, and what is not';
+  async function renderPrivacyAccess({ view, inspector, setTitle, setInspectorTitle }) {
+    setTitle('Access'); setInspectorTitle('Threat model'); $('#viewCrumb').textContent = 'What is protected, and what is not';
     const encBox = el('div'); const connBox = el('div'); const egressBox = el('div'); const backupBox = el('div'); const retentionBox = el('div');
-    const broadBox = el('div');
     view.appendChild(el('div', { class: 'screen stack' },
-      section('Give access to everything', 'Optional broad access', broadBox),
+      
       el('div', { class: 'grid-2' }, section('Encryption at rest', null, encBox), section('Connections and file roots', 'one button revokes each', connBox)),
       section('Outbound network audit', 'only metadata is logged, never bodies or tokens', egressBox),
       el('div', { class: 'grid-2' }, section('Backups and export', null, backupBox), section('Retention', null, retentionBox))));
@@ -2140,15 +2146,6 @@
       inspector.innerHTML = '';
       inspector.append(el('div', { class: 'threat' }, el('h3', {}, 'Protected'), el('ul', { class: 'ok' }, ...(s.threat_model?.protected || []).map((t) => el('li', {}, t))), el('h3', {}, 'Not protected'), el('ul', { class: 'no' }, ...(s.threat_model?.not_protected || []).map((t) => el('li', {}, t)))),
         el('p', { class: 'small faint' }, 'Privacy from remote services and casual file access can be engineered. Invisibility to every program on the same Mac cannot be promised.'));
-      broadBox.replaceChildren(el('div', { class: 'row-between' },
-        el('div', {}, el('strong', {}, s.broad_access ? 'Broad access is on' : 'Broad access is off'),
-          el('div', { class: 'small muted' }, 'Allows PODA to read and change files your account can access and run available actions without individual approval. macOS permissions, account scopes, offline mode and add-on settings still apply. Turning it off does not stop actions already running.')),
-        el('button', { class: s.broad_access ? 'btn' : 'btn btn-danger', onclick: async () => {
-          const enable = !s.broad_access;
-          if (enable && !(await confirmDialog({ title: 'Give PODA broad access?', body: 'PODA can read and change accessible files and carry out available actions without asking each time, including actions influenced by emails, websites or files it reads. It runs as your current user and cannot grant itself administrator privileges, macOS privacy permissions, or new account scopes. Already running actions may continue after you turn this off.', confirmLabel: 'Give broad access', danger: true }))) return;
-          try { await api('/privacy/broad-access', { method: 'POST', body: { enabled: enable, confirm: enable } }); toast(enable ? 'Broad access on.' : 'Broad access off.', 'ok'); refresh(); }
-          catch (error) { toast(errorDetail(error).message, 'danger'); }
-        } }, s.broad_access ? 'Turn off' : 'Give access')));
       const e = s.encryption || {};
       encBox.innerHTML = '';
       encBox.append(el('div', { class: 'row' }, pill(e.database_encrypted_on_disk ? 'SQLCipher encrypted on disk' : 'NOT encrypted on disk', e.database_encrypted_on_disk ? 'ok' : 'danger'), e.key_source ? pill(`key: ${e.key_source}`, 'muted') : null),
@@ -2191,7 +2188,44 @@
           el('button', { class: 'btn', onclick: async () => { try { await api('/privacy/retention', { method: 'POST', body: { delete_egress_log: true } }); toast('Egress log cleared', 'ok'); refresh(); } catch (err) { toast(errorDetail(err).message, 'danger'); } } }, 'Clear network log')));
     }
     refresh();
-  });
+  }
+
+  async function renderAccess(ctx) {
+    const {view,inspector,setTitle,setInspectorTitle}=ctx;
+    setTitle('Access'); setInspectorTitle('Access details');
+    const master=el('div',{class:'stack-sm'});
+    const body=el('div');
+    const fileTab=el('button',{class:'btn btn-primary',type:'button'},'Local files & tools');
+    const privacyTab=el('button',{class:'btn',type:'button'},'Privacy & connections');
+    view.append(el('div',{class:'screen stack'},section('Broad local access','Master local permission',master),
+      el('div',{class:'row'},fileTab,privacyTab),body));
+    async function refreshMaster(){
+      await load(master,async()=>{
+        const state=await api('/privacy/status');
+        const sw=el('button',{class:'switch',role:'switch','aria-label':'Broad local access','aria-checked':String(Boolean(state.broad_access))});
+        sw.onclick=async()=>{
+          const enabled=sw.getAttribute('aria-checked')!=='true';
+          if(enabled&&!await confirmDialog({title:'Enable broad local access?',body:'Allow routine local file creation and backed-up text edits wherever your OS account permits. Moving files, recoverable Trash, overwrites and program execution still require approval. You may remember scoped move/Trash approvals for 15 minutes or this chat. Connected services and system permissions are separate.',confirmLabel:'Enable broad local access'}))return;
+          try{await api('/privacy/broad-access',{method:'POST',body:{enabled,confirm:enabled}});await refreshMaster();await select(active);}
+          catch(e){toast(errorDetail(e).message,'danger');}
+        };
+        return el('div',{class:'stack-sm'},el('div',{class:'row-between'},el('div',{},el('strong',{},state.broad_access?'Broad local access enabled':'Broad local access disabled'),el('p',{class:'small muted'},'Routine local file edits · serious actions require approval · OS permissions still apply')),sw),
+          el('p',{class:'small muted'},'Turning this off revokes remembered local approvals. It does not cancel an already-running external program. Internet access remains independently controlled.'));
+      });
+    }
+    let active='files';
+    async function select(tab){
+      active=tab;fileTab.className='btn '+(tab==='files'?'btn-primary':'');privacyTab.className='btn '+(tab==='privacy'?'btn-primary':'');
+      body.replaceChildren();inspector.replaceChildren();
+      const child={...ctx,view:body};
+      if(tab==='files')await renderFileAccess(child);else await renderPrivacyAccess(child);
+    }
+    fileTab.onclick=()=>select('files');privacyTab.onclick=()=>select('privacy');
+    await refreshMaster();await select(location.hash.startsWith('#/privacy')?'privacy':'files');
+  }
+  route('access',renderAccess);
+  route('files',renderAccess);
+  route('privacy',renderAccess);
 
   // =====================================================================
   // SYSTEM

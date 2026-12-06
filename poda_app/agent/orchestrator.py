@@ -209,6 +209,8 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
     if execution_context:
         messages[0]["content"] += "\nTrusted execution permissions:\n" + execution_context
     remote_retry = False
+    completion_review = False
+    recovery_attempted = False
     history: list[list[dict]] = []
     if emit:
         emit("status", {"message": "planner_ready", "model": model,
@@ -292,6 +294,33 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
                     "Using ONLY verified email evidence, either invoke calendar tools for confirmed meetings "
                     "or explain that no meeting had a verifiable date/time. Do not stop after only reviewing emails."}])
                 continue
+            # A read/dispatch is not the end of a compound action request.
+            # Give the planner one explicit completion pass over the receipts.
+            # This may plan another approved action but cannot replay writes.
+            failures=[item for item in out["executed"] if not item["result"].get("ok")]
+            if not unattended and not completion_review and not pending_mutations and (
+                    failures or previous_steps or (out["executed"] and re.search(r"\b(?:and then|then|after that|all|complete|finish|entire)\b",message,re.I))):
+                completion_review=True
+                if emit: emit("status",{"message":"planner_recovery","detail":"Checking outstanding task requirements against actual receipts"})
+                if not allow_public_web and allowed_tools is None and research.permits_web(message):
+                    # The existing ResearchScope still restricts public vocabulary
+                    # and source URLs. Never transmit tool results or recall.
+                    web_specs=[spec for spec in tools.model_tool_specs(snapshot)
+                               if spec["function"]["name"] in {"web_search","web_read"}]
+                    if web_specs:
+                        disabled.difference_update(spec["function"]["name"] for spec in web_specs)
+                        specs.extend(web_specs)
+                history.append([{"role":"assistant","content":text[:1200] or "No further tools proposed"},
+                    {"role":"user","content":"Recheck the ORIGINAL request against actual tool receipts. Identify every unfinished requirement. If possible use a different authorized tool or fresh read to finish it. For missing public technical knowledge, use web search/read only if available, with short public terms from the request; never include private data. Never repeat an uncertain mutation or bypass an approval. If no authorized recovery exists, return the best supported partial result and explicitly identify what remains unverified."}])
+                continue
+            if completion_review and not recovery_attempted and failures and not pending_mutations:
+                recovery_attempted=True
+                if emit: emit("status",{"message":"planner_recovery","detail":"Final bounded recovery attempt"})
+                history.append([{"role":"assistant","content":text[:1200]},
+                    {"role":"user","content":"Make one final safe attempt to address any unresolved failure using a different approach. If blocked, explain limitations and distinguish results from estimates. Do not repeat a failed or uncertain write."}])
+                continue
+            if failures and completion_review:
+                out["flagged"].append({"name":"completion","reason":"One or more tool operations failed; report verified progress and explicitly qualify any remaining unverified requirements."})
             break
         out["needs_tools"] = True
         tool_results_for_model = []
@@ -363,7 +392,7 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
             step = {"tool": name, "args": args, "summary": tools.summarize_args(name, args), "requires_confirmation": bool(spec["requires_confirmation"]), "mutating": bool(spec["mutating"])}
             if spec["mutating"] or spec["requires_confirmation"]:
                 from . import grants
-                if not unattended and not name.startswith(("desktop_","github_publish")) and grants.broad_access_enabled():
+                if not unattended and grants.broad_access_enabled() and (grants.routine_local_action(name,args) or (re.search(r"\b(?:move|rename|trash|delete|remove)\b",message,re.I) and grants.remembered_approval(session_id,name,args))):
                     run = tools.execute(name, args, approved=True, session_id=session_id)
                     _record_execution(out, step, run, emit)
                     payload = run["result"].get("result") if run["result"].get("ok") else {"error": run["result"].get("error")}
@@ -407,6 +436,8 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
     if stop and stop.is_set():
         return out
     out["steps"] = pending_mutations
+    if completion_review and not pending_mutations and text:
+        out["rationale"]=text[:1200]
     if pending_mutations:
         pid = str(uuid.uuid4())
         conn = connect()
@@ -470,7 +501,7 @@ def workflow_history(conn, session_id: str) -> list[dict[str, Any]]:
         item["rationale"] = plan.get("rationale")
         item["steps"] = [{"tool": step["tool"], "summary": step.get("summary"),
                           **({"args":step.get("args",{})} if step["tool"].startswith("desktop_native_") else {}),
-                          "requires_confirmation": step.get("requires_confirmation", False)}
+                          "requires_confirmation": step.get("requires_confirmation", False), "foreground_required":step.get("foreground_required",False)}
                          for step in plan.get("steps", [])]
         item["receipts"] = rows(conn, """SELECT r.id, r.tool, r.outcome, r.verification
                 FROM agent_proposals p JOIN json_each(p.receipt_ids_json) ids
@@ -525,12 +556,16 @@ def reject(proposal_id: str) -> dict[str, Any]:
     return get_proposal(proposal_id) or {}
 
 
-def approve(proposal_id: str, *, auto_ok: bool = False, delegated: bool = False) -> dict[str, Any]:
+def approve(proposal_id: str, *, auto_ok: bool = False, delegated: bool = False, foreground: bool = False, local_approval: str = "once") -> dict[str, Any]:
     """Atomically claim the exact reviewed plan and stop at its first failure."""
     prop = get_proposal(proposal_id)
     if not prop:
         raise KeyError("proposal not found")
     native_steps=prop["plan"].get("steps",[])
+    if any(step.get("foreground_required") for step in native_steps) and (delegated or not foreground):
+        raise ValueError("This recovery requires explicit foreground control permission.")
+    if foreground and (delegated or not prop["plan"].get("native") or len(native_steps)!=1 or native_steps[0]["tool"] not in {"desktop_native_point","desktop_native_connect"}):
+        raise ValueError("Foreground control is restricted to explicitly approved native windows.")
     if delegated:
         from .. import computer_use as native
         if len(native_steps)!=1 or not prop["plan"].get("native") or not native.delegation_allowed(prop["session_id"],native_steps[0],prop["plan"].get("message","")):
@@ -545,6 +580,10 @@ def approve(proposal_id: str, *, auto_ok: bool = False, delegated: bool = False)
     status = "interrupted"
     try:
         for step in prop["plan"].get("steps", []):
+            if foreground and step["tool"]=="desktop_native_point":
+                from .. import computer_use as native
+                if not native.enable_foreground(prop["session_id"],step["args"]["scope"]):
+                    raise ValueError("Foreground window authorization expired.")
             if delegated and not native.delegation_allowed(prop["session_id"],step,prop["plan"].get("message","")):
                 raise ValueError("Delegation was revoked before execution.")
             if step['tool'].startswith('notion_calendar_'):
@@ -574,6 +613,13 @@ def approve(proposal_id: str, *, auto_ok: bool = False, delegated: bool = False)
             status = "executed"
     finally:
         _transition(proposal_id, "running", status, receipt_ids)
+    if foreground and status=="executed" and native_steps[0]["tool"]=="desktop_native_connect" and results:
+        from .. import computer_use as native
+        native.enable_foreground(prop["session_id"],(results[0].get("result") or {}).get("session_id"))
+    if local_approval in {"15m","chat"} and status=="executed" and len(native_steps)==1:
+        from . import grants
+        for step in native_steps:
+            grants.remember_approval(prop["session_id"],step["tool"],step["args"],local_approval)
     delegation_granted=False
     if auto_ok and status=="executed" and prop["plan"].get("native") and len(native_steps)==1:
         from .. import computer_use as native

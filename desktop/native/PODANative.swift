@@ -147,8 +147,14 @@ func patchMatches(_ image:CGImage,_ x:Double,_ y:Double,_ expected:String)->Bool
     let recognition=VNRecognizeTextRequest()
     recognition.recognitionLevel = .fast
     try? VNImageRequestHandler(cgImage:image,options:[:]).perform([recognition])
-    let lines=(recognition.results ?? []).prefix(60).compactMap{$0.topCandidates(1).first?.string}
-    return ["image":png.base64EncodedString(),"ocr":lines.joined(separator:"\n").prefix(4000).description,
+    let regions:[[String:Any]]=(recognition.results ?? []).prefix(120).compactMap { observation in
+        guard let text=observation.topCandidates(1).first?.string else {return nil}
+        let bounds=observation.boundingBox
+        return ["text":text,"x":Double(bounds.minX),"y":Double(1-bounds.maxY),
+                "w":Double(bounds.width),"h":Double(bounds.height)]
+    }
+    let lines=regions.compactMap{$0["text"] as? String}
+    return ["image":png.base64EncodedString(),"ocr":lines.joined(separator:"\n").prefix(4000).description,"ocr_regions":regions,
             "width":image.width,"height":image.height,"window":"cg:"+String(w.id),"geometry":geometry(w),
             "tiles":(0..<(tileCount*tileCount)).map{tileSignature(image,$0%tileCount,$0/tileCount)?.base64EncodedString() ?? ""}]
 }
@@ -156,6 +162,7 @@ func patchMatches(_ image:CGImage,_ x:Double,_ y:Double,_ expected:String)->Bool
     // Delegated input is process-targeted; supervised mode may activate the app.
     // Both paths verify the exact window and current control pixels.
     let delegated=req["delegated"] as? Bool == true
+    let foreground=req["foreground"] as? Bool == true && !delegated
     guard req["geometry"] as? String == geometry(w),
           let x=req["x"] as? Double,let y=req["y"] as? Double,
           x.isFinite,y.isFinite,x>0.01,x<0.99,y>0.01,y<0.99 else {try fail("Window geometry changed or point is outside the safe interior.")}
@@ -207,16 +214,20 @@ func patchMatches(_ image:CGImage,_ x:Double,_ y:Double,_ expected:String)->Bool
           inputSafe(),
           let current=graphicalWindows(w.pid).first(where:{$0.id==w.id}),geometry(current)==geometry(w) else{try fail("Target is occluded or changed. No input sent.")}
     guard let source=CGEventSource(stateID:.privateState) else{try fail("Cannot create private event source.")}
+    func dispatch(_ event:CGEvent) {
+        if foreground { event.post(tap:.cghidEventTap) }
+        else { event.postToPid(w.pid) }
+    }
     func send(_ type:CGEventType,_ p:CGPoint,_ count:Int64=1) throws {
         guard let event=CGEvent(mouseEventSource:source,mouseType:type,mouseCursorPosition:p,mouseButton:.left) else{try fail("Cannot create mouse event.")}
         event.setIntegerValueField(.mouseEventClickState,value:count)
-        event.postToPid(w.pid)
+        dispatch(event)
     }
     if gesture=="scroll" {
         let delta=req["delta"] as? Int ?? 0
         guard delta != 0,abs(delta)<=12,
               let event=CGEvent(scrollWheelEvent2Source:source,units:.line,wheelCount:1,wheel1:Int32(delta),wheel2:0,wheel3:0) else{try fail("Invalid scroll amount.")}
-        event.location=point;event.postToPid(w.pid)
+        event.location=point;dispatch(event)
     } else if gesture=="drag" {
         try send(.leftMouseDown,point)
         var last=point

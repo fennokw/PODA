@@ -1,6 +1,6 @@
 """Scoped filesystem tools. Every path is canonicalized and must fall inside an active grant root.
 
-Every tool returns {"ok": bool, "result": ..., "error": str|None, "verification": str}. No delete tool exists.
+Every tool returns {"ok": bool, "result": ..., "error": str|None, "verification": str}. No permanent delete tool exists.
 """
 from __future__ import annotations
 
@@ -262,3 +262,25 @@ def fs_move(src: str, dst: str) -> dict[str, Any]:
     except OSError as exc:
         return _fail(f"Move failed: {exc}")
     return _ok({"from": str(source), "to": str(dest)}, f"moved; destination exists={dest.exists()} source exists={source.exists()}")
+
+
+def fs_trash(path: str) -> dict[str, Any]:
+    """Move one regular file to the user's Trash, never permanently unlink it."""
+    import sys
+    import uuid
+    if sys.platform!="darwin":
+        return _fail("Recoverable Trash is currently available only on macOS.")
+    try:
+        raw=Path(path).expanduser()
+        if raw.is_symlink(): return _fail("Refusing to trash a symbolic link.")
+        source,_=grants.resolve(path,"write")
+        if not source.is_file(): return _fail("Only a single regular file may be trashed.")
+        trash=Path.home()/".Trash"
+        if trash.is_symlink() or not trash.is_dir(): return _fail("The macOS Trash is unavailable.")
+        if source.is_relative_to(trash): return _fail("File is already in Trash.")
+        dest=trash/(uuid.uuid4().hex+"-"+source.name)
+        os.rename(source,dest)
+        if not dest.is_file() or source.exists(): return _fail("Trash move could not be verified.")
+        return _ok({"from":str(source),"to":str(dest)},"Moved one file to recoverable Trash; source absent and destination exists.")
+    except (OSError,PermissionError) as exc:
+        return _fail(str(exc))
