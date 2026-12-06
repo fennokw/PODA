@@ -525,11 +525,16 @@ def reject(proposal_id: str) -> dict[str, Any]:
     return get_proposal(proposal_id) or {}
 
 
-def approve(proposal_id: str) -> dict[str, Any]:
+def approve(proposal_id: str, *, auto_ok: bool = False, delegated: bool = False) -> dict[str, Any]:
     """Atomically claim the exact reviewed plan and stop at its first failure."""
     prop = get_proposal(proposal_id)
     if not prop:
         raise KeyError("proposal not found")
+    native_steps=prop["plan"].get("steps",[])
+    if delegated:
+        from .. import computer_use as native
+        if len(native_steps)!=1 or not prop["plan"].get("native") or not native.delegation_allowed(prop["session_id"],native_steps[0],prop["plan"].get("message","")):
+            raise ValueError("Delegated approval is no longer valid; review the exact action.")
     if not _transition(proposal_id, "pending", "running"):
         current = get_proposal(proposal_id) or prop
         return {"proposal": current, "receipts": [], "results": [], "status": current["status"],
@@ -540,6 +545,8 @@ def approve(proposal_id: str) -> dict[str, Any]:
     status = "interrupted"
     try:
         for step in prop["plan"].get("steps", []):
+            if delegated and not native.delegation_allowed(prop["session_id"],step,prop["plan"].get("message","")):
+                raise ValueError("Delegation was revoked before execution.")
             if step['tool'].startswith('notion_calendar_'):
                 destination = prop['plan'].get('calendar_binding')
                 with calendar_service._lock:
@@ -567,7 +574,16 @@ def approve(proposal_id: str) -> dict[str, Any]:
             status = "executed"
     finally:
         _transition(proposal_id, "running", status, receipt_ids)
-    return {"proposal": get_proposal(proposal_id), "receipts": receipts_out, "results": results, "status": status}
+    delegation_granted=False
+    if auto_ok and status=="executed" and prop["plan"].get("native") and len(native_steps)==1:
+        from .. import computer_use as native
+        step=native_steps[0]
+        scope=step["args"].get("scope")
+        if step["tool"]=="desktop_native_connect" and results:
+            scope=(results[0].get("result") or {}).get("session_id")
+        if step["tool"] in {"desktop_native_connect","desktop_native_point","desktop_native_action"} and scope:
+            delegation_granted=native.enable_delegation(prop["session_id"],scope)
+    return {"proposal": get_proposal(proposal_id), "receipts": receipts_out, "results": results, "status": status, "delegation_granted":delegation_granted}
 
 
 def _record_execution(out: dict, step: dict, run: dict, emit: Callable | None) -> None:
