@@ -618,10 +618,16 @@ def chat_discover():
     data=guarded({"op":"apps"})
     return {"ok":True,"result":{"apps":[a for a in data["apps"] if a["bundle"] not in TCC_BUNDLES]},"verification":"Listed running app identities only; no window content inspected."}
 
-def chat_find_window(label):
+def chat_find_window(label,project_root=None):
     _owner()
     if not label or len(label)>120: raise PermissionError("Specify an application name.")
-    result=guarded({"op":"find_window","label":label})
+    payload={"op":"find_window","label":label}
+    if project_root:
+        from .agent import grants
+        folder,_=grants.resolve(project_root,"read")
+        if not folder.is_dir(): raise PermissionError("Launcher project folder no longer exists.")
+        payload["project_root"]=str(folder)
+    result=guarded(payload)
     count=len(result.get("apps",[]))
     return {"ok":True,"result":result,"verification":f"Window metadata lookup: {count} matching window(s) for requested name."}
 
