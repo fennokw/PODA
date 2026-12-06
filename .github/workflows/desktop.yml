@@ -9,7 +9,21 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
+  source-preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Audit and validate source before desktop packaging
+        run: |
+          python3 tools/release_guard.py --check
+          python3 -m compileall -q poda_app tests
+          node --check poda_app/static/app.js
+          python3 -m unittest discover -s tests -p test_native_routing_unit.py -v
   apple-silicon:
+    needs: source-preflight
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v5

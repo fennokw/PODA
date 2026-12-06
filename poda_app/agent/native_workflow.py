@@ -16,9 +16,7 @@ def _norm(value):
     return re.sub(r"[^\w]","",str(value).casefold())
 
 def _named_apps(message,apps):
-    return [a for a in apps if len(_norm(a.get("name","")))>=3 and
-            re.search(r"(?<!\w)"+re.escape(a["name"])+r"(?!\w)",message,re.I)
-            and a["bundle"]!="com.fennokw.poda"]
+    return [a for a in apps if native.app_name_matches(message,a)]
 
 # Only public application names and fixed generic vocabulary leave the machine.
 # Never pass task text, OCR, a window title, paths, or conversation data to search.
@@ -138,15 +136,26 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
             return propose("desktop_native_launch_script",args,"Open the exact launcher "+args["path"]+" in Terminal. This runs your script with normal OS permissions outside the code-testing sandbox. Approve only if you trust it; PODA will then look for the requested app.")
         status("Finding the requested local application (names only)")
         apps=run("desktop_native_discover",{})["apps"]
-        matches=_named_apps(message,apps)
+        app_request=native.launcher_app_name(message) if script else message
+        matches=_named_apps(app_request,apps)
+        if launched_script and not app_request:
+            return blocked("The exact launcher was submitted. Its exit or resulting application was not independently verified; specify the program/window name if you want PODA to continue interacting with it.")
         if launched_script and not matches:
             import time
             status("Waiting for the approved launcher to open the requested application.")
-            for _ in range(20):
+            # Build/start can take longer than the original 15-second poll.
+            # A dev Electron app may be named Electron, not its window title.
+            deadline=time.monotonic()+60
+            while time.monotonic()<deadline:
                 if cancelled(): return blocked("Computer Use was cancelled.")
-                time.sleep(.75)
+                if app_request:
+                    matches=run("desktop_native_find_window",{"label":app_request}).get("apps",[])
+                    if matches:
+                        apps=apps+matches
+                        break
+                time.sleep(1)
                 apps=run("desktop_native_discover",{})["apps"]
-                matches=_named_apps(message,apps)
+                matches=_named_apps(app_request,apps)
                 if matches: break
             if not matches:
                 return blocked("The launcher was submitted, but the requested app could not be identified. It may run in a browser or have a different process name. Name the actual window or app in a follow-up; no unrelated window was inspected.")
@@ -158,7 +167,7 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
         read_only=bool(re.search(r"\b(?:inspect|read|show|look at|check)\b",message,re.I) and
                        not re.search(r"\b(?:play|edit|click|change|modify|adjust|type|control|load|select|drag|scroll|write)\b",message,re.I))
         if len(matches)>1:
-            return blocked("More than one named application matches. Specify one app: "+", ".join(a["name"] for a in matches))
+            return blocked("More than one application or window matches. Specify the exact target: "+", ".join(a.get("matched_window",{}).get("title",a["name"])+" ["+str(a.get("pid",""))+"]" for a in matches))
         if s and not matches:
             installed=run("desktop_native_installed",{}).get("apps",[])
             installed_matches=_named_apps(message,installed)
@@ -180,9 +189,12 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                 if len(candidates)==1 and not any(x["tool"]=="desktop_native_launch" for x in previous_steps or []):
                     app=candidates[0]
                     args={"bundle":app["bundle"],"label":app["name"]}
+                    if app.get("path"): args["path"]=app["path"]
                     args["ticket"]=native.issue_ticket(session_id,"launch",args,epoch)
                     return propose("desktop_native_launch",args,"PODA will open "+app["name"]+" locally. Approve to launch this application.")
-                return blocked("Name the application you want PODA to access. Running apps: "+", ".join(a["name"] for a in apps[:20]))
+                if len(candidates)>1:
+                    return blocked("More than one installed application matches: "+", ".join(a["name"] for a in candidates)+"; specify which to open.")
+                return blocked("No matching installed application found. PODA checked running applications, standard application folders and available local Spotlight metadata. Specify the app name or its exact .command launcher path.")
             app=matches[0]
             status("Locating "+app["name"]+" windows (metadata only)")
             data=run("desktop_native_windows",{"bundle":app["bundle"],"pid":app["pid"]})
@@ -199,7 +211,10 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
             if not read_only and any(x["tool"]=="desktop_native_launch" for x in previous_steps or []) and re.fullmatch(r"\s*(?:please\s+)?(?:open|launch|start)\s+"+re.escape(app["name"])+r"[.!]?\s*",message,re.I):
                 out["rationale"]=app["name"]+" is running and its open window was detected."
                 return out
-            named=[w for w in windows if w["title"].casefold() in message.casefold() or w["id"] in message]
+            target_id=app.get("matched_window",{}).get("id")
+            named=[w for w in windows if (target_id and w["id"]==target_id) or (not target_id and (w["title"].casefold() in message.casefold() or w["id"] in message))]
+            if target_id and len(named)!=1:
+                return blocked("The exact discovered application window changed before authorization. Request a fresh window discovery.")
             if len(named)==1:
                 win=named[0]
             elif len(windows)==1:
@@ -271,6 +286,12 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                 return candidate
         if s["mode"]=="graphical":
             context=message[:2400]
+            failure=native.recoverable_point_failure(session_id,s["id"])
+            if failure:
+                if failure["attempts"]>=3:
+                    return blocked("Warning: no input was sent in three consecutive preflight attempts. The authorized window is still obstructed, changing, or busy. Bring it into view, dismiss any covering dialogs, and retry. No unverified click was replayed.")
+                status("Recovering from a rejected preflight: no input was sent. Capturing the authorized window again.")
+                context+="\nThe last proposed input was NOT dispatched: "+failure["code"]+". Inspect the fresh UI; choose a safe visible target. Do not assume any effect from the rejected action."
             prior=[a.get("args",{}) for a in (previous_steps or []) if a.get("tool")=="desktop_native_point"]
             if prior:
                 context+="\nPreviously dispatched actions (not proof of success): "+json.dumps([a.get("reason","") for a in prior[:6]])[:1000]
@@ -301,6 +322,8 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                         if effect.get("changed"): break
                         recent_unchanged.append(effect)
                     repeated_without_target_effect=sum(1 for e in effects[-5:] if _same_control(e,args) and not e.get("ocr_changed") and not e.get("target_tiles_changed"))
+                    if failure and failure["code"]=="occluded" and not s.get("foreground"):
+                        return propose("desktop_native_point",args,"The background target was obstructed before any input was sent. Approve foreground control to bring the exact authorized window forward, then revalidate and attempt: "+args["reason"],foreground_required=True)
                     if not any(_same_control(e,args) for e in recent_unchanged) and repeated_without_target_effect<2:
                         return propose("desktop_native_point",args,"In "+s["label"]+": "+args["gesture"].replace("_"," ")+" — "+args["reason"]+". Review the marked window preview before approving.")
                     first_stalled=args
@@ -352,6 +375,11 @@ def plan_until_checkpoint(message,session_id,model,emit=None,stop=None,continuat
             if emit:
                 emit("tool",{"name":step["tool"],"args_summary":step["summary"],"receipt_id":receipt["id"],"outcome":receipt["outcome"],"verification":receipt.get("verification")})
         if accepted["status"]!="executed":
+            if step["tool"]=="desktop_native_point" and native.recoverable_point_failure(session_id,step["args"]["scope"]):
+                history.insert(0,step)
+                continuation_of=pid
+                if emit: emit("status",{"message":"native_computer_access","detail":"Input was rejected before dispatch. Replanning from a fresh observation."})
+                continue
             return {"rationale":"Warning: task completion is not verified. Delegated action stopped: "+("; ".join(str(r.get("error") or r.get("verification") or r["outcome"]) for r in accepted.get("receipts",[])) or accepted["status"])+". Inspect the target before retrying.","steps":[]}
         history.insert(0,step)
         continuation_of=pid

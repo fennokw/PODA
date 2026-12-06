@@ -197,11 +197,12 @@ def _load_extensions() -> None:
     register_extension({
         "desktop_native_discover":{"description":"List running app identities, not contents.","mutating":False,"requires_confirmation":False,"needs":"native_driver",
             "handler":computer_use.chat_discover,"schema":_schema({},[])},
+        "desktop_native_find_window":{"description":"Match a user-named app against local window-title metadata after launching; never inspect window content.","mutating":False,"requires_confirmation":False,"needs":"native_driver","handler":computer_use.chat_find_window,"schema":_schema({"label":_str("Requested application name")},["label"])},
         "desktop_native_windows":{"description":"List exact window IDs and display titles for an app.","mutating":False,"requires_confirmation":False,"needs":"native_driver",
             "handler":computer_use.chat_windows,"schema":_schema({"bundle":_str("Bundle id"),"pid":_int("Process ID",1,2147483647)},["bundle","pid"])},
         "desktop_native_installed":{"description":"List installed local application identities.","mutating":False,"requires_confirmation":False,"needs":"native_driver","handler":computer_use.chat_installed,"schema":_schema({},[])},
         "desktop_native_launch_script":{"description":"Open an exact user-approved macOS .command launcher in Terminal; not a general shell. Verify the application afterward.","mutating":True,"requires_confirmation":True,"needs":"native_driver","handler":computer_use.chat_launch_script,"schema":_schema({"path":_str("Exact launcher path"),"sha256":_str("Reviewed launcher SHA-256"),"ticket":_str("One-time approval ticket")},["path","sha256","ticket"])},
-        "desktop_native_launch":{"description":"Open the explicitly approved installed application.","mutating":True,"requires_confirmation":True,"needs":"native_driver","handler":computer_use.chat_launch,"schema":_schema({"bundle":_str("Bundle identifier"),"label":_str("App name"),"ticket":_str("One-time local approval ticket")},["bundle","label","ticket"])},
+        "desktop_native_launch":{"description":"Open the explicitly approved installed application.","mutating":True,"requires_confirmation":True,"needs":"native_driver","handler":computer_use.chat_launch,"schema":_schema({"bundle":_str("Bundle identifier"),"label":_str("App name"),"path":_str("Discovered application bundle path"),"ticket":_str("One-time local approval ticket")},["bundle","label","ticket"])},
         "desktop_native_connect":{"description":"Request permission to inspect and operate one exact window in this chat.","mutating":True,"requires_confirmation":True,"needs":"native_driver",
             "handler":computer_use.chat_connect,"schema":_schema({"bundle":_str("Bundle id"),"pid":_int("Process ID",1,2147483647),"window":_str("Window ID"),"mode":{"type":"string","enum":["observe","edit","graphical"]},"objective":_str("User objective"),"label":_str("Window title"),"ticket":_str("One-time local approval ticket")},["bundle","pid","window","mode","objective","label","ticket"])},
         "desktop_native_visual":{"description":"Locally inspect the authorized graphical window and suggest one action.","mutating":False,"requires_confirmation":False,"needs":"native_session",
@@ -431,7 +432,7 @@ def _invoke_handler(name, clean, spec, rid):
     else:
         outcome = "failed"
     # Native window values and images must never enter persistent receipt details.
-    if name in {"desktop_native_observe","desktop_native_visual","desktop_native_windows","desktop_native_discover","desktop_native_installed"}:
+    if name in {"desktop_native_observe","desktop_native_visual","desktop_native_windows","desktop_native_discover","desktop_native_installed","desktop_native_find_window"}:
         detail=json.dumps({"local_observation":True})
         receipt=receipts.close_receipt(rid,outcome,result.get("verification"),detail=detail,error=result.get("error"))
         return {"receipt":receipt,"result":result}

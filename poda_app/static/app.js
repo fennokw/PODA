@@ -1016,7 +1016,7 @@
             addActivity('Proposal · ' + nextStatus);
             renderProposal(wrap, { ...data, status: nextStatus, receipts: result.receipts || [] }, addActivity);
             if (approved && cardSessionIsOpen(sessionId) && ['executed', 'failed'].includes(nextStatus)) {
-              if((nativeStep||continueOk.checked) && nextStatus==='executed') {
+              if((nativeStep||continueOk.checked) && (nextStatus==='executed'||(nativeStep&&result.recoverable_preflight))) {
                 await send('Continue the original request.',data.proposal_id,null,true);
               } else {
                 await send('Report the outcome using the receipts.', data.proposal_id);
