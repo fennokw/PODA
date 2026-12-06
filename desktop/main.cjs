@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, dialog, ipcMain, session, shell, powerSaveBlocker, powerMonitor } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, session, shell, powerSaveBlocker, powerMonitor, globalShortcut } = require('electron');
 const { spawn } = require('node:child_process');
 const { randomBytes, createHash } = require('node:crypto');
 const { existsSync, readFileSync, mkdirSync, createWriteStream } = require('node:fs');
@@ -300,6 +300,15 @@ async function start() {
   if (process.platform === 'darwin') wakeLock = powerSaveBlocker.start('prevent-app-suspension');
   powerMonitor.on('resume', () => recoverWindow().catch(reportRecovery));
   powerMonitor.on('unlock-screen', () => recoverWindow().catch(reportRecovery));
+  // Emergency stop runs from the native host, even if the renderer is busy.
+  const registered=globalShortcut.register('CommandOrControl+Shift+Escape',()=>{
+    if(!origin||!isBackendAlive())return;
+    localSession.fetch(origin+'/computer-use/stop-all',{method:'POST',credentials:'include',
+      headers:{[header]:token},signal:AbortSignal.timeout(5000)}).then(response=>{
+      if(!response.ok)console.error('Computer Use emergency stop failed: '+response.status);
+    }).catch(error=>console.error('Computer Use emergency stop failed: '+error.message));
+  });
+  if(!registered)console.warn('Computer Use emergency stop shortcut could not be registered.');
   // The renderer can be retried independently if startup navigation fails.
   await openWindow().catch(reportRecovery);
 }
@@ -311,6 +320,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('activate', () => { if (origin && !closing) openWindow().catch(reportRecovery); });
   // On macOS the app remains alive after closing its window for Daily Automation.
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+  app.on('will-quit',()=>globalShortcut.unregisterAll());
   app.on('before-quit', event => {
     if (wakeLock !== undefined && powerSaveBlocker.isStarted(wakeLock)) powerSaveBlocker.stop(wakeLock);
     if (!isBackendAlive() || quittingFinished) {
