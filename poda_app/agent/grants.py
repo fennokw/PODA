@@ -95,6 +95,7 @@ def remember_approval(owner,name,args,duration):
 
 def remembered_approval(owner,name,args):
     if not owner or owner.startswith("daily-") or not broad_access_enabled(): return False
+    if name=="fs_move" and not canonical(args["src"]).is_file(): return False
     scope=serious_scope(name,args)
     if not scope: return False
     with _APPROVAL_LOCK:
