@@ -221,3 +221,35 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
         return blocked("No supported local action was identified.")
     except Exception as exc:
         return blocked(str(getattr(exc,"detail",str(exc)))[:500])
+
+
+def plan_until_checkpoint(message,session_id,model,emit=None,stop=None,continuation_of=None,previous_steps=None):
+    """Execute bounded, receipt-backed actions only under a live window grant."""
+    from . import orchestrator
+    history=list(previous_steps or [])
+    epoch=native.current_epoch()
+    for _ in range(20):
+        if (stop and stop.is_set()) or native.current_epoch()!=epoch:
+            return {"rationale":"Computer Use stopped.","steps":[]}
+        result=plan(message,session_id,model,emit,stop,continuation_of,history)
+        pid=result.get("proposal_id")
+        steps=result.get("steps") or []
+        if not pid or len(steps)!=1 or not native.delegation_allowed(session_id,steps[0],message):
+            return result
+        if (stop and stop.is_set()) or native.current_epoch()!=epoch:
+            return {"rationale":"Computer Use stopped.","steps":[]}
+        step=steps[0]
+        if emit:
+            emit("status",{"message":"native_computer_access","detail":"Delegated: "+step["summary"].replace(". Review the marked window preview before approving.","")})
+        try:
+            accepted=orchestrator.approve(pid,delegated=True)
+        except ValueError:
+            return result
+        for receipt in accepted.get("receipts",[]):
+            if emit:
+                emit("tool",{"name":step["tool"],"args_summary":step["summary"],"receipt_id":receipt["id"],"outcome":receipt["outcome"],"verification":receipt.get("verification")})
+        if accepted["status"]!="executed":
+            return {"rationale":"Delegated action stopped: "+("; ".join(str(r.get("error") or r.get("verification") or r["outcome"]) for r in accepted.get("receipts",[])) or accepted["status"])+". Inspect the target before retrying.","steps":[]}
+        history.insert(0,step)
+        continuation_of=pid
+    return {"rationale":"Reached the delegated action limit. Review the application before continuing.","steps":[]}
