@@ -156,13 +156,13 @@ func recognizedRegions(_ image:CGImage)->[[String:Any]] {
 }
 func stableTextAnchor(_ image:CGImage,_ req:[String:Any],_ x:Double,_ y:Double)->Bool {
     guard let anchor=req["anchor"] as? [String:Any],let label=anchor["text"] as? String,
-          !label.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+          label.trimmingCharacters(in:.whitespacesAndNewlines).count>=3,
           let ax=anchor["x"] as? Double,let ay=anchor["y"] as? Double,
           abs(ax-x)<0.001,abs(ay-y)<0.001 else {return false}
     let matches=recognizedRegions(image).filter{r in
         guard let text=r["text"] as? String,let rx=r["x"] as? Double,let ry=r["y"] as? Double,
               let rw=r["w"] as? Double,let rh=r["h"] as? Double else{return false}
-        return text==label && x>=rx && x<=rx+rw && y>=ry && y<=ry+rh
+        return text==label && x>=rx && x<=rx+rw && y>=ry && y<=ry+rh && abs(x-(rx+rw/2))<0.015 && abs(y-(ry+rh/2))<0.015
     }
     return matches.count==1
 }
@@ -178,6 +178,10 @@ func stableTextAnchor(_ image:CGImage,_ req:[String:Any],_ x:Double,_ y:Double)-
 @MainActor func prepareApprovedWindow(_ w:GraphicalWindow,_ app:NSRunningApplication) async throws {
     // Foreground authorization is supplied by the backend's live window grant.
     // Do not fight a human holding the mouse or activate a different process.
+    for _ in 0..<20 {
+        if !CGEventSource.buttonState(.hidSystemState,button:.left) && !CGEventSource.buttonState(.hidSystemState,button:.right) {break}
+        try await Task.sleep(nanoseconds:100_000_000)
+    }
     guard !CGEventSource.buttonState(.hidSystemState,button:.left),
           !CGEventSource.buttonState(.hidSystemState,button:.right) else {
         try fail("NO_INPUT_RETRY:busy: Mouse held while preparing foreground window. No input sent.")
