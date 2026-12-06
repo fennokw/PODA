@@ -247,11 +247,12 @@ def observe(key:str):
         s.update(snapshot=view["snapshot"],elements=view["elements"],pending=None,visual=None)
         return view
 
-def _frame_delta(before,after):
+def _frame_delta(before,after,point=None):
     """Compare low-resolution tile samples, not cursor or raw PNG bytes."""
     changed=0
     total=0
-    for left,right in zip(before.get("tiles",[]),after.get("tiles",[])):
+    near=0
+    for index,(left,right) in enumerate(zip(before.get("tiles",[]),after.get("tiles",[]))):
         if not left or not right:
             continue
         total+=1
@@ -262,7 +263,9 @@ def _frame_delta(before,after):
         except (ValueError,TypeError):
             different=left!=right
         changed+=int(different)
-    return {"changed_tiles":changed,"sampled_tiles":total,
+        if different and point and abs(index%16-int(point[0]*16))<=1 and abs(index//16-int(point[1]*16))<=1:
+            near+=1
+    return {"changed_tiles":changed,"sampled_tiles":total,"target_tiles_changed":near,
             "ocr_changed":before.get("ocr","")!=after.get("ocr",""),
             "geometry_changed":before.get("geometry")!=after.get("geometry")}
 
@@ -279,7 +282,7 @@ def capture(key:str):
         frame={"geometry":shot["geometry"],"tiles":shot.get("tiles",[]),"ocr":shot.get("ocr","")}
         pending=s.pop("pending_observation",None)
         if pending:
-            delta=_frame_delta(pending["before"],frame)
+            delta=_frame_delta(pending["before"],frame,(pending["x"],pending["y"]))
             progress={"action":pending["action"],"x":pending["x"],"y":pending["y"],"delta":pending.get("delta",0),"reason":pending["reason"],
                       "changed":_progress_changed(delta),**delta}
             s.setdefault("progress",[]).append(progress)
@@ -649,7 +652,7 @@ def _visual(key,objective,read_only=False):
     # Give custom-rendered apps time to settle after dispatch. This is not
     # a retry of the action, only a new read of its effects.
     if s.get("pending_observation"):
-        time.sleep(.45)
+        time.sleep(.65)
     shot=capture(key)
     model=inference.vision_model("")
     if not model:
