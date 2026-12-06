@@ -1,6 +1,6 @@
 """Dependency-free regressions for local request routing and retry classification."""
 import unittest
-from poda_app.agent.native_routing import launcher_request,launcher_app_name,app_name_matches,preflight_failure
+from poda_app.agent.native_routing import launcher_request,launcher_app_name,app_name_matches,preflight_failure,project_launcher_name,project_folder_matches
 
 class NativeRoutingTests(unittest.TestCase):
     def test_user_launch_wording(self):
@@ -11,6 +11,15 @@ class NativeRoutingTests(unittest.TestCase):
                     request=prefix+literal+" and click into the rehearsal venue"
                     self.assertEqual(launcher_request(request),path)
                     self.assertEqual(launcher_app_name(request),"VJ Studio")
+
+    def test_named_project_launcher(self):
+        text="Ok. Open up VJ Studio using the .command file in my file and go to the rehearsal venue"
+        self.assertEqual(project_launcher_name(text),"VJ Studio")
+        self.assertEqual(launcher_app_name(text),"VJ Studio")
+        self.assertTrue(project_folder_matches("VJ Studio","VJ-Studio-main"))
+        self.assertFalse(project_folder_matches("VJ Studio","PODA-main"))
+        self.assertFalse(project_launcher_name("Explain how to open VJ Studio using the .command file"))
+        self.assertEqual(launcher_request("Ok. Open VJ Studio in ~/Projects/VJ Studio/Start-Mac.command"),"~/Projects/VJ Studio/Start-Mac.command")
 
     def test_literal_only(self):
         path="~/Desktop/VJ Studio/Start-Mac.command"
