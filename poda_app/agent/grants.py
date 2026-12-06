@@ -60,7 +60,8 @@ def set_broad_access(enabled):
 
 def routine_local_action(name,args):
     if name=="fs_write":
-        return not args.get("overwrite") and not canonical(args["path"]).exists()
+        p=canonical(args["path"])
+        return not args.get("overwrite") and not p.exists() and p.suffix.lower() not in {".command",".sh",".bash",".zsh",".ps1",".bat",".cmd",".plist",".py",".js",".mjs",".cjs"} and not any(part.startswith(".") for part in p.parts[1:])
     if name=="fs_edit":
         # Hash-bound backed-up edits are routine, except security-sensitive
         # paths and executable/startup/configuration scripts.
@@ -237,7 +238,7 @@ def filesystem_capability() -> dict[str, Any]:
         "general_user_file_read": bool(readable),
         "general_user_file_create": any(g.get("target_kind") != "file" for g in writable),
         "general_user_file_edit": bool(writable),
-        "general_user_file_delete": False,
+        "general_user_file_delete": bool(writable) and sys.platform=="darwin",
         "code_execution": bool(executable) and run_allowed,
         "desktop_access": any(covers_desktop(g) for g in readable),
         "desktop_write_access": any(covers_desktop(g) for g in writable),
