@@ -325,6 +325,7 @@ def test_broad_access_is_not_blanket_auto_approval(tmp_path,monkeypatch):
     monkeypatch.setattr(grants,"get_setting",lambda key,default=None:settings.get(key,default))
     monkeypatch.setattr(grants,"set_setting",lambda key,value:settings.__setitem__(key,value))
     grants.set_broad_access(True)
+    (tmp_path/"a.txt").write_text("test")
     args={"src":str(tmp_path/"a.txt"),"dst":str(tmp_path/"b.txt")}
     assert grants.routine_local_action("fs_write",{"path":str(tmp_path/"new.txt")})
     assert not grants.routine_local_action("fs_write",{"path":str(tmp_path/"new.txt"),"overwrite":True})
