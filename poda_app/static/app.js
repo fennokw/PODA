@@ -355,8 +355,32 @@
     const filing = el('div', {class:'chat-filing', hidden:true},
       el('label', {}, 'Project', project), el('label', {}, 'Task', task), rename);
     const modeStatus = el('span', {class:'chat-mode-badge', hidden:true, role:'status'});
+    const diagnosticToggle=el('input',{type:'checkbox'});
+    const diagnosticLabel=el('label',{class:'check',title:'Opt in to locally storing emitted thought and workflow events for subsequent diagnostic export. May contain private information.'},diagnosticToggle,'Record diagnostics');
+    diagnosticToggle.onchange=async()=>{
+      if(diagnosticToggle.checked&&!await confirmDialog({title:'Record detailed chat diagnostics?',body:'For subsequent requests, PODA stores emitted local-model thought text, replies and workflow events locally. This may contain private information. Records are bounded and can be cleared; no data is uploaded automatically.',confirmLabel:'Enable recording'}))diagnosticToggle.checked=false;
+    };
+    const exportChat=el('button',{class:'btn btn-sm',type:'button',onclick:async()=>{
+      if(!askState.sessionId)return toast('Send a message before exporting this chat.','warn');
+      if(askState.controller)return toast('Stop or finish the current response before exporting.','warn');
+      if(!await confirmDialog({title:'Export chat diagnostics?',body:'The JSON report contains chat text, local paths, recorded tool arguments, receipts and available model-emitted thought text. It can contain private information even after best-effort redaction. Review it before sharing with another AI.',confirmLabel:'Export JSON'}))return;
+      try{
+        const report=await api('/chat/session/'+encodeURIComponent(askState.sessionId)+'/diagnostics');
+        // Ordinary chats may be pruned server-side; preserve the current visible
+        // transcript as well, without attaching local binary files or secrets.
+        report.visible_transcript=askState.transcript.map(m=>({role:m.role,content:m.content,at:m.at,id:m.id,activity:m.activity}));
+        const blob=new Blob([JSON.stringify(report,null,2)],{type:'application/json'});
+        const url=URL.createObjectURL(blob);const a=el('a',{href:url,download:'poda-chat-diagnostics-'+askState.sessionId.slice(0,8)+'.json'});a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+      }catch(e){toast(errorDetail(e).message,'danger');}
+    }},'Export chat');
+    const clearTrace=el('button',{class:'btn btn-sm btn-ghost',type:'button',onclick:async()=>{
+      if(!askState.sessionId||askState.controller)return;
+      if(!await confirmDialog({title:'Clear recorded diagnostics?',body:'Delete this chat’s optional recorded runs. Existing messages and ordinary execution receipts are not deleted.',confirmLabel:'Clear records'}))return;
+      try{await api('/chat/session/'+encodeURIComponent(askState.sessionId)+'/diagnostics',{method:'DELETE'});diagnosticToggle.checked=false;toast('Diagnostic records cleared.','ok');}catch(e){toast(errorDetail(e).message,'danger');}
+    }},'Clear diagnostics');
+    inspector.prepend(el('div',{class:'stack-sm'},el('h3',{},'Chat diagnostics'),diagnosticLabel,clearTrace));
     const toolbar = el('div', {class:'chat-work-toolbar', role:'group', 'aria-label':'Chat organization'},
-      workControl, filing, modeStatus);
+      workControl, filing, modeStatus,exportChat);
     chatScreen.prepend(toolbar);
 
     let workHeader, projects, headerRevision = 0;
@@ -795,7 +819,7 @@
       askState.controller = subscription;
       sendBtn.disabled = attachBtn.disabled = true; stopBtn.hidden = false;
       setStatus(files.length ? 'Uploading files locally…' : 'Contacting PODA…', true);
-      const body = { message: text, mode: askState.mode, thinking_level: askState.thinking, use_memory: askState.useMemory, session_id: askState.sessionId };
+      const body = { message: text, mode: askState.mode, thinking_level: askState.thinking, use_memory: askState.useMemory, session_id: askState.sessionId, record_diagnostics:diagnosticToggle.checked };
       if (practiceReply) body.practice = practiceReply;
       if (continuationOf) body.continuation_of = continuationOf;
       if (resumeWorkflow) body.resume_workflow = true;
