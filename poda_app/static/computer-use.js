@@ -104,7 +104,7 @@
     }
     async function setup(){
       const state=await api('/computer-use');
-      panel.replaceChildren(el('h2',{},'PODA Native'),note('Local accessibility driver · no third-party computer-control service'));
+      panel.replaceChildren(el('h2',{},'PODA Native'),note('Local accessibility driver · no third-party computer-control service · native network sandbox'));
       controls.replaceChildren();results.replaceChildren();
       if(!state.available){panel.append(note('Install the packaged macOS build to use the native helper.'));return;}
       if(!state.driver.trusted){panel.append(note('Allow PODA in System Settings → Privacy & Security → Accessibility, then refresh.'),btn('Refresh',()=>run(setup)));return;}
