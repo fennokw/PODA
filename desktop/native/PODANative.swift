@@ -175,6 +175,23 @@ func stableTextAnchor(_ image:CGImage,_ req:[String:Any],_ x:Double,_ y:Double)-
             "width":image.width,"height":image.height,"window":"cg:"+String(w.id),"geometry":geometry(w),
             "tiles":(0..<(tileCount*tileCount)).map{tileSignature(image,$0%tileCount,$0/tileCount)?.base64EncodedString() ?? ""}]
 }
+@MainActor func prepareApprovedWindow(_ w:GraphicalWindow,_ app:NSRunningApplication) async throws {
+    // Foreground authorization is supplied by the backend's live window grant.
+    // Do not fight a human holding the mouse or activate a different process.
+    guard !CGEventSource.buttonState(.hidSystemState,button:.left),
+          !CGEventSource.buttonState(.hidSystemState,button:.right) else {
+        try fail("NO_INPUT_RETRY:busy: Mouse held while preparing foreground window. No input sent.")
+    }
+    if NSWorkspace.shared.frontmostApplication?.processIdentifier != w.pid {
+        _=app.activate(options:[])
+    }
+    if AXIsProcessTrusted() {
+        let ax=AXUIElementCreateApplication(w.pid)
+        let candidates=elements(ax,"AXWindows").filter{matchesAX($0,w)}
+        if candidates.count==1 { _=AXUIElementPerformAction(candidates[0],kAXRaiseAction as CFString) }
+    }
+    try await Task.sleep(nanoseconds:350_000_000)
+}
 @MainActor func pointer(_ req:[String:Any],_ w:GraphicalWindow,_ app:NSRunningApplication) async throws -> [String:Any] {
     // Delegated input is process-targeted; supervised mode may activate the app.
     // Both paths verify the exact window and current control pixels.
@@ -447,6 +464,13 @@ func accessibilityDenied() throws -> Never {
     let title=selectedCG?.title ?? selectedAX.map{string($0,"AXTitle")} ?? ""
     if op == "capture" {
         guard let w=selectedCG else { try fail("Select a WindowServer window to capture it.") }
+        if req["prepare_foreground"] as? Bool == true {
+            try await prepareApprovedWindow(w,app)
+            guard let fresh=graphicalWindows(w.pid).first(where:{$0.id==w.id}) else{
+                try fail("Authorized window disappeared while preparing foreground capture.")
+            }
+            return try await capture(fresh)
+        }
         return try await capture(w)
     }
     if op == "point" {
