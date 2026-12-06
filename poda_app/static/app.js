@@ -859,7 +859,7 @@
               case 'tool': {
                 addActivity([data.name, data.outcome, data.verification].filter(Boolean).join(' · '));
                 const ok = ['success', 'succeeded', 'verified'].includes(String(data.outcome || ''));
-                if(String(data.name||'').startsWith('desktop_native_'))nativeActivity((data.outcome||'')+' · '+(data.verification||data.args_summary||data.name));
+                if(String(data.name||'').startsWith('desktop_native_'))nativeActivity((data.outcome==='succeeded'&&['desktop_native_point','desktop_native_action'].includes(data.name)?'Dispatched · effect not yet verified':data.outcome||'')+' · '+(data.verification||data.args_summary||data.name));
                 if (data.name === 'memory_dive') { badges.appendChild(el('span', { class: 'receipt-chip dive', title: data.args_summary || '' }, pill(ok ? 'read' : (data.outcome || 'ran'), ok ? 'lav' : 'danger'), el('span', {}, `Read in-depth memory: ${data.surface_title || data.args_summary || 'surface'}`), data.receipt_id ? el('span', { class: 'mono' }, `#${String(data.receipt_id).slice(0, 8)}`) : null)); break; }
                 badges.appendChild(el('span', { class: 'receipt-chip', title: data.args_summary || '' }, pill(data.outcome || 'ran', ok ? 'ok' : data.outcome === 'failed' ? 'danger' : 'accent'), el('span', {}, data.name), data.verification ? el('span', { class: 'mono' }, data.verification) : null, data.receipt_id ? el('span', { class: 'mono' }, `#${String(data.receipt_id).slice(0, 8)}`) : null)); break;
               }
@@ -975,6 +975,7 @@
       const proposalUrl = '/agent/proposals/' + encodeURIComponent(data.proposal_id);
       const autoOk=el('input',{type:'checkbox'});
       const foregroundOk=el('input',{type:'checkbox'});
+      const continueOk=el('input',{type:'checkbox',checked:true});
       if (status === 'pending') {
         if(nativeStep){
           const args=nativeStep.args||{};
@@ -996,6 +997,7 @@
         const reject = el('button', { class: 'btn btn-ghost btn-sm' }, 'Reject');
         if(nativeStep && nativeStep.tool!=='desktop_native_launch' && nativeStep.args?.mode!=='observe')card.append(el('label',{class:'check'},autoOk,'Auto-OK routine actions for this chat and authorized window (15 min idle expiry). Risky or ambiguous actions still require review. Delegated graphical control may not work in every app.'));
         if(nativeStep&&(nativeStep.tool==='desktop_native_point'||nativeStep.tool==='desktop_native_connect'&&nativeStep.args?.mode==='graphical'))card.append(el('label',{class:'check'},foregroundOk,nativeStep.foreground_required?'Required for this recovery: allow PODA to bring the authorized app forward and use foreground input.':'Allow foreground input in this authorized window (may interrupt your current app).'));
+        if(!nativeStep)card.append(el('label',{class:'check'},continueOk,'Continue the original task after this approved checkpoint. Further protected actions still require approval.'));
         async function decide(approved) {
           if(approved&&nativeStep?.foreground_required&&!foregroundOk.checked){toast('Explicitly allow foreground input for this retry, or reject.','warn');return;}
           if(askState.controller){toast('Wait for the current response to finish first.','warn');return;}
@@ -1012,7 +1014,7 @@
             addActivity('Proposal · ' + nextStatus);
             renderProposal(wrap, { ...data, status: nextStatus, receipts: result.receipts || [] }, addActivity);
             if (approved && cardSessionIsOpen(sessionId) && ['executed', 'failed'].includes(nextStatus)) {
-              if(nativeStep && nextStatus==='executed') {
+              if((nativeStep||continueOk.checked) && nextStatus==='executed') {
                 await send('Continue the original request.',data.proposal_id,null,true);
               } else {
                 await send('Report the outcome using the receipts.', data.proposal_id);
