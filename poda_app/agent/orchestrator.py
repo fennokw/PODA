@@ -127,15 +127,20 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
          allowed_tools: set[str] | None = None, unattended_authorizer: Callable[[str, dict], tuple[bool, str]] | None = None,
          tool_guard: Callable[[str, dict], tuple[bool, str]] | None = None,
          execution_context: str = "", require_tool_attempt: bool = False,
-         workflow_mode: str = "") -> dict[str, Any]:
+         workflow_mode: str = "", native_requested: bool = False) -> dict[str, Any]:
     """Return {needs_tools, steps, rationale, executed:[{step, receipt, result}], flagged:[...], proposal_id|None}."""
+    if native_requested and not unattended:
+        from . import native_workflow
+        return native_workflow.plan(message,session_id,profile_model,emit,stop,continuation_of,previous_steps)
     specs = tools.model_tool_specs(snapshot)
     from ..connectors import research
     from ..security.public_research import ResearchScope
     research_scope=ResearchScope(message)
     allow_public_web = research.should_plan(message, explicit_plugin=workflow_mode=="research" or bool(allowed_tools and any(name.startswith("web_") for name in allowed_tools)))
     disabled = set() if allow_public_web else {name for name in tools.TOOLS if name.startswith("web_")}
-    # Desktop is a separate foreground-only privilege, even with broad file access.
+    # Native tools are reachable only through the scoped interactive workflow.
+    disabled.update(name for name in tools.TOOLS if name.startswith("desktop_native_"))
+    # Legacy desktop is a separate foreground-only privilege.
     desktop_intent = bool(re.search(r"\b(?:click|type into|open (?:the |my )?(?:app|application|browser)|minimi[sz]e|window|accessibility|desktop interaction)\b",message,re.I))
     if unattended or not (desktop_intent or (allowed_tools and any(name.startswith("desktop_") for name in allowed_tools))):
         disabled.update(name for name in tools.TOOLS if name.startswith("desktop_"))
