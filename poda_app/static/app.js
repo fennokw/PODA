@@ -568,7 +568,10 @@
       if (!entries?.length) return;
       const add = workflowActivity(wrap);
       for (const entry of entries) {
-        if (entry.event === 'status') add([entry.message?.replaceAll('_', ' '), entry.model, entry.profile].filter(Boolean).join(' · '));
+        if (entry.event === 'status') {
+          add([entry.message?.replaceAll('_', ' '), entry.model, entry.profile, entry.detail].filter(Boolean).join(' · '));
+          if(entry.message==='native_computer_access')wrap.append(el('div',{class:'native-chat-notice'},'Computer Use · '+entry.detail));
+        }
         if (entry.event === 'recall') add(recallActivity(entry.relationships, entry.memories, entry.graph_ms));
         if (entry.event === 'tool') add([entry.name, entry.outcome, entry.receipt_id ? '#' + entry.receipt_id.slice(0, 8) : ''].filter(Boolean).join(' · '));
         if (entry.event === 'proposal') {
@@ -817,7 +820,12 @@
                 }
                 break;
               case 'status': {
-                const label = chatPhase[data.message] || String(data.message || '').replaceAll('_', ' ');
+                const label = data.message==='native_computer_access' ? data.detail : chatPhase[data.message] || String(data.message || '').replaceAll('_', ' ');
+                if(data.message==='native_computer_access') {
+                  let notice=wrap.querySelector('.native-chat-notice');
+                  if(!notice){notice=el('div',{class:'native-chat-notice',role:'status'});wrap.insertBefore(notice,bubble);}
+                  notice.textContent='Computer Use · '+data.detail;
+                }
                 addActivity([String(data.message || '').replaceAll('_', ' '), data.model, data.detail].filter(Boolean).join(' · '));
                 if (data.message === 'cancelled') finished = true;
                 const text = data.message === 'routing' ? `Preparing ${data.model}…` :
@@ -926,8 +934,10 @@
 
     function renderProposal(wrap, data, addActivity = () => {}) {
       const status = data.status || 'pending';
-      const card = el('div', { class: 'proposal', role: 'group', 'aria-label': 'Workflow proposal' },
-        el('div', { class: 'row-between' }, el('strong', {}, status === 'pending' ? 'PODA proposes these actions' : 'Workflow checkpoint'),
+      const nativeStep=(data.steps||[]).find(step=>step.tool.startsWith('desktop_native_'));
+      const nativeAccess=nativeStep?.tool==='desktop_native_connect';
+      const card = el('div', { class: 'proposal'+(nativeStep?' native-chat-proposal':''), role: 'group', 'aria-label': nativeStep?'Local computer use approval':'Workflow proposal' },
+        el('div', { class: 'row-between' }, el('strong', {}, status === 'pending' ? (nativeAccess?'PODA requests application access':nativeStep?'PODA requests a local action':'PODA proposes these actions') : 'Workflow checkpoint'),
           pill(status === 'pending' ? 'needs approval' : status, status === 'executed' ? 'ok' : 'lav')),
         data.rationale ? el('p', { class: 'small muted' }, data.rationale) : null,
         el('ol', {}, ...(data.steps || []).map((step) =>
@@ -942,9 +952,25 @@
         }));
       const proposalUrl = '/agent/proposals/' + encodeURIComponent(data.proposal_id);
       if (status === 'pending') {
-        const approve = el('button', { class: 'btn btn-primary btn-sm' }, 'Approve and run');
+        if(nativeStep){
+          const args=nativeStep.args||{};
+          card.append(el('p',{class:'small muted'},nativeAccess?'The selected app/window will be inspected locally only after approval. The permission lasts 15 minutes and is bound to this chat. Other apps may have their own cloud/network behavior.':'Review the exact operation. A graphical action may bring the app to the foreground. No screenshot is sent outside PODA.'));
+          if(nativeStep.tool==='desktop_native_action'&&args.action_name==='set_text')card.append(el('pre',{},args.text||''));
+          if(nativeStep.tool==='desktop_native_point'){
+            const preview=el('div',{class:'native-point-preview'},el('p',{class:'small muted'},'Loading the exact local preview…'));
+            card.append(preview);
+            api('/computer-use/sessions/'+encodeURIComponent(args.scope)+'/preview/'+encodeURIComponent(args.visual_id)).then(shot=>{
+              const image=el('img',{src:'data:image/png;base64,'+shot.image,alt:'Window at time of proposed action'});
+              const mark=el('span',{class:'native-point-marker',style:{left:(args.x*100)+'%',top:(args.y*100)+'%'},title:args.reason||'Proposed click'});
+              preview.replaceChildren(el('div',{class:'native-point-frame'},image,mark),el('p',{class:'small muted'},args.reason||'Proposed click'));
+              approve.disabled=false;
+            }).catch(()=>{preview.textContent='Preview expired. Reject and request a fresh observation.';approve.disabled=true;});
+          }
+        }
+        const approve = el('button', { class: 'btn btn-primary btn-sm',disabled:nativeStep?.tool==='desktop_native_point' }, nativeAccess?'Allow access and continue':nativeStep?'Approve local action':'Approve and run');
         const reject = el('button', { class: 'btn btn-ghost btn-sm' }, 'Reject');
         async function decide(approved) {
+          if(askState.controller){toast('Wait for the current response to finish first.','warn');return;}
           const sessionId = askState.sessionId;
           approve.disabled = reject.disabled = true;
           try {
@@ -953,7 +979,11 @@
             addActivity('Proposal · ' + nextStatus);
             renderProposal(wrap, { ...data, status: nextStatus, receipts: result.receipts || [] }, addActivity);
             if (approved && cardSessionIsOpen(sessionId) && ['executed', 'failed'].includes(nextStatus)) {
-              await send('Report the outcome using the receipts.', data.proposal_id);
+              if(nativeStep && nextStatus==='executed') {
+                await send('Continue the original request.',data.proposal_id,null,true);
+              } else {
+                await send('Report the outcome using the receipts.', data.proposal_id);
+              }
             }
           } catch (err) {
             card.append(errorNode(err));
@@ -963,6 +993,9 @@
         approve.onclick = () => decide(true);
         reject.onclick = () => decide(false);
         card.append(el('div', { class: 'row' }, approve, reject));
+        if(nativeStep)card.append(el('button',{class:'btn btn-ghost btn-sm',type:'button',onclick:async()=>{
+          try{await api('/computer-use/stop-all',{method:'POST'});approve.disabled=true;reject.disabled=true;toast('Computer Use stopped.','ok');}catch(e){toast(errorDetail(e).message,'danger');}
+        }},'Stop Computer Use'));
       } else if (['executed', 'failed'].includes(status) && !data.has_followup) {
         const next = el('button', { class: 'btn btn-sm', type: 'button', 'data-resume-workflow': '1' }, 'Continue original workflow');
         next.onclick = async () => {
