@@ -148,6 +148,14 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
         apps=run("desktop_native_discover",{})["apps"]
         app_request=native.launcher_app_name(message) if (script or project) else message
         matches=_named_apps(app_request,apps)
+        lookup={"label":app_request}
+        if launched_script:
+            from pathlib import Path
+            approved=next((x.get("args",{}).get("path") for x in previous_steps or [] if x["tool"]=="desktop_native_launch_script"),None)
+            if approved:
+                root=Path(approved).parent
+                if root.name=="scripts": root=root.parent
+                lookup["project_root"]=str(root)
         # A previously launched dev app can still advertise "Electron". On
         # subsequent requests use the explicit project name and title metadata.
         if project and not matches and not launched_script:
@@ -164,7 +172,7 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
             while time.monotonic()<deadline:
                 if cancelled(): return blocked("Computer Use was cancelled.")
                 if app_request:
-                    matches=run("desktop_native_find_window",{"label":app_request}).get("apps",[])
+                    matches=run("desktop_native_find_window",lookup).get("apps",[])
                     if matches:
                         apps=apps+matches
                         break
