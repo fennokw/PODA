@@ -365,10 +365,8 @@
       if(askState.controller)return toast('Stop or finish the current response before exporting.','warn');
       if(!await confirmDialog({title:'Export chat diagnostics?',body:'The JSON report contains chat text, local paths, recorded tool arguments, receipts and available model-emitted thought text. It can contain private information even after best-effort redaction. Review it before sharing with another AI.',confirmLabel:'Export JSON'}))return;
       try{
-        const report=await api('/chat/session/'+encodeURIComponent(askState.sessionId)+'/diagnostics');
-        // Ordinary chats may be pruned server-side; preserve the current visible
-        // transcript as well, without attaching local binary files or secrets.
-        report.visible_transcript=askState.transcript.map(m=>({role:m.role,content:m.content,at:m.at,id:m.id,activity:m.activity}));
+        const visible_transcript=askState.transcript.map(m=>({role:m.role,content:m.content,at:m.at,id:m.id,activity:m.activity,emitted_thought_text:m.emittedThoughtText}));
+        const report=await api('/chat/session/'+encodeURIComponent(askState.sessionId)+'/diagnostics',{method:'POST',body:{visible_transcript}});
         const blob=new Blob([JSON.stringify(report,null,2)],{type:'application/json'});
         const url=URL.createObjectURL(blob);const a=el('a',{href:url,download:'poda-chat-diagnostics-'+askState.sessionId.slice(0,8)+'.json'});a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
       }catch(e){toast(errorDetail(e).message,'danger');}
@@ -934,7 +932,7 @@
                 addTraceFeedback(metaRow,data.trace_id);
                 addSpeak(metaRow,full);
                 askState.transcript.push({ role: 'assistant', content: full, at: new Date().toISOString(), download: data.download, widgets:data.learning_widgets, sources:data.source_excerpts,
-                  id:data.download?.message_id,traceId:data.trace_id });
+                  id:data.download?.message_id,traceId:data.trace_id,emittedThoughtText:thoughtText });
                 break;
               }
               case 'error': responseError = data; setStatus('Error', false); finished = true; break;
