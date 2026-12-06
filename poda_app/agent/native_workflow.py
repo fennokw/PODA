@@ -64,7 +64,7 @@ def _public_help(app_name,message,emit=None,cancelled=lambda:False):
 
 def _same_control(a,b):
     return (a.get("gesture",a.get("action"))==b.get("gesture",b.get("action"))
-            and a.get("gesture",a.get("action"))!="scroll"
+            and (a.get("gesture",a.get("action"))!="scroll" or a.get("delta")==b.get("delta"))
             and all(isinstance(z.get(k),(int,float)) for z in (a,b) for k in ("x","y"))
             and abs(a["x"]-b["x"])<.02 and abs(a["y"]-b["y"])<.02)
 
@@ -97,7 +97,7 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
         # No silent repeats of writes in continuation workflows. In particular,
         # dynamic screens must not trigger the same point indefinitely.
         if len(previous_steps or [])>=40:
-            return blocked("Reached the supervised workflow step budget. Review the app and send a new instruction.")
+            return blocked("Warning: task completion is not verified. Reached the supervised workflow step budget; review the app before continuing.")
         step={"tool":name,"args":args,"summary":summary,"requires_confirmation":True,"mutating":True}
         if foreground_required: step["foreground_required"]=True
         out["steps"]=[step]
@@ -279,7 +279,10 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                     args={k:result[k] for k in ("scope","visual_id","x","y","reason","gesture","x2","y2","delta") if k in result}
                     # Identical position can legitimately be reused after the
                     # screen changes. Do not automatically repeat no-effect input.
-                    recent_unchanged=[e for e in effects[-5:] if not e.get("changed")]
+                    recent_unchanged=[]
+                    for effect in reversed(effects[-5:]):
+                        if effect.get("changed"): break
+                        recent_unchanged.append(effect)
                     if not any(_same_control(e,args) for e in recent_unchanged):
                         return propose("desktop_native_point",args,"In "+s["label"]+": "+args["gesture"].replace("_"," ")+" — "+args["reason"]+". Review the marked window preview before approving.")
                     first_stalled=args
@@ -300,9 +303,9 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                 args={k:result[k] for k in ("scope","visual_id","x","y","reason","gesture","x2","y2","delta") if k in result}
                 return propose("desktop_native_point",args,"Background input may be ignored by "+s["label"]+". Approve a foreground retry only if you want PODA to take focus temporarily.",foreground_required=True)
             return blocked("Warning: the full task is not verified. PODA inspected the result, tried alternative strategies and attempted public documentation lookup where enabled and supported. Remaining blocker: "+issue)
-        return blocked("No supported local action was identified.")
+        return blocked("Warning: task completion is not verified. No supported local action was identified.")
     except Exception as exc:
-        return blocked(str(getattr(exc,"detail",str(exc)))[:500])
+        return blocked("Warning: task completion is not verified. "+str(getattr(exc,"detail",str(exc)))[:500])
 
 
 def plan_until_checkpoint(message,session_id,model,emit=None,stop=None,continuation_of=None,previous_steps=None):
