@@ -146,22 +146,46 @@ func geometry(_ w:GraphicalWindow)->String {
     down.postToPid(w.pid);up.postToPid(w.pid)
     return ["submitted":true,"verified":false,"detail":"Click submitted to the authorized process; verify the resulting window before claiming success."]
 }
+func installedApps()->[[String:Any]] {
+    let dirs=["/Applications","/System/Applications","/System/Applications/Utilities",NSHomeDirectory()+"/Applications"]
+    var result:[[String:Any]]=[],seen=Set<String>()
+    for path in dirs {
+        let urls=(try? FileManager.default.contentsOfDirectory(at:URL(fileURLWithPath:path),includingPropertiesForKeys:nil,options:[.skipsHiddenFiles])) ?? []
+        for url in urls where url.pathExtension=="app" {
+            guard let bundle=Bundle(url:url),let id=bundle.bundleIdentifier,!seen.contains(id) else {continue}
+            seen.insert(id)
+            result.append(["bundle":id,"name":bundle.object(forInfoDictionaryKey:"CFBundleDisplayName") as? String ?? url.deletingPathExtension().lastPathComponent])
+        }
+    }
+    return result
+}
 @MainActor func run(_ req: [String:Any]) async throws -> [String:Any] {
     let op = req["op"] as? String ?? ""
     if op == "status" { return ["trusted":AXIsProcessTrusted(),"version":1,"transport":"stdio","network":false] }
+    if op == "installed" { return ["apps":installedApps()] }
+    if op == "launch" {
+        guard let bundle=req["bundle"] as? String, installedApps().contains(where:{$0["bundle"] as? String==bundle}),
+              let url=NSWorkspace.shared.urlForApplication(withBundleIdentifier:bundle),
+              Bundle(url:url)?.bundleIdentifier==bundle else {try fail("Installed application no longer matches.")}
+        let config=NSWorkspace.OpenConfiguration()
+        config.activates=true
+        let app=try await NSWorkspace.shared.openApplication(at:url,configuration:config)
+        guard app.bundleIdentifier==bundle else {try fail("Launched application identity could not be verified.")}
+        return ["bundle":bundle,"pid":Int(app.processIdentifier),"submitted":true,"verified":true,"detail":"Application process is running; discover its windows next."]
+    }
     if op == "apps" {
         return ["apps":NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap { a -> [String:Any]? in
             guard let id = a.bundleIdentifier, let name = a.localizedName else { return nil }
             return ["bundle":id,"name":name,"pid":Int(a.processIdentifier)]
         }]
     }
-    guard AXIsProcessTrusted() else { try fail("Grant Accessibility permission to PODA in System Settings.") }
+    if op != "windows" && !AXIsProcessTrusted() { try fail("Grant Accessibility permission to PODA in System Settings.") }
     guard let bundle = req["bundle"] as? String, let pid = req["pid"] as? Int,
           let app = NSRunningApplication(processIdentifier:pid_t(pid)), app.bundleIdentifier == bundle,
           !app.isTerminated else { try fail("Application identity changed; select it again.") }
     let ax = AXUIElementCreateApplication(pid_t(pid))
     AXUIElementSetMessagingTimeout(ax,1.5)
-    let windows = elements(ax,"AXWindows")
+    let windows = AXIsProcessTrusted() ? elements(ax,"AXWindows") : []
     let titles = windows.map { string($0,"AXTitle") }
     let graphics = graphicalWindows(pid_t(pid))
     var choices: [[String:Any]] = graphics.map { w in
