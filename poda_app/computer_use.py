@@ -314,7 +314,7 @@ def capture(key:str):
         s=_get(key)
         if s["state"]!="active":
             raise HTTPException(409,"Resume the authorized window first.")
-        shot=guarded({"op":"capture",**_target(s)},epoch=s["epoch"])
+        shot=guarded({"op":"capture",**_target(s),"prepare_foreground":bool(s.get("foreground"))},epoch=s["epoch"])
         frame={"geometry":shot["geometry"],"tiles":shot.get("tiles",[]),"ocr":shot.get("ocr","")}
         pending=s.pop("pending_observation",None)
         if pending:
