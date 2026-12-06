@@ -138,6 +138,8 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
         apps=run("desktop_native_discover",{})["apps"]
         app_request=native.launcher_app_name(message) if script else message
         matches=_named_apps(app_request,apps)
+        if launched_script and not app_request:
+            return blocked("The exact launcher was submitted. Its exit or resulting application was not independently verified; specify the program/window name if you want PODA to continue interacting with it.")
         if launched_script and not matches:
             import time
             status("Waiting for the approved launcher to open the requested application.")
@@ -211,6 +213,8 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                 return out
             target_id=app.get("matched_window",{}).get("id")
             named=[w for w in windows if (target_id and w["id"]==target_id) or (not target_id and (w["title"].casefold() in message.casefold() or w["id"] in message))]
+            if target_id and len(named)!=1:
+                return blocked("The exact discovered application window changed before authorization. Request a fresh window discovery.")
             if len(named)==1:
                 win=named[0]
             elif len(windows)==1:
