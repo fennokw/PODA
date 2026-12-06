@@ -433,7 +433,12 @@ def _invoke_handler(name, clean, spec, rid):
         outcome = "failed"
     # Native window values and images must never enter persistent receipt details.
     if name in {"desktop_native_observe","desktop_native_visual","desktop_native_windows","desktop_native_discover","desktop_native_installed","desktop_native_find_window"}:
-        detail=json.dumps({"local_observation":True})
+        metadata={"local_observation":True}
+        if name=="desktop_native_find_window":
+            matches=(result.get("result") or {}).get("apps",[])
+            metadata["match_count"]=len(matches)
+            metadata["matched_identities"]=[{"bundle":a.get("bundle"),"pid":a.get("pid"),"window":a.get("matched_window",{}).get("id")} for a in matches[:12]]
+        detail=json.dumps(metadata)
         receipt=receipts.close_receipt(rid,outcome,result.get("verification"),detail=detail,error=result.get("error"))
         return {"receipt":receipt,"result":result}
     detail = json.dumps({k: v for k, v in (result.get("result") or {}).items() if k not in {"content", "entries", "hits", "stdout", "stderr", "pages"}} if isinstance(result.get("result"), dict) else result.get("result"), default=str)[:3000]
