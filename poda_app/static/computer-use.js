@@ -122,25 +122,57 @@
       controls.replaceChildren();results.replaceChildren();
       if(!state.available){panel.append(note('Install the packaged macOS build to use the native helper.'));return;}
       panel.append(note('Actual native worker permissions: Accessibility '+(state.driver.trusted?'granted':'not granted')+' · Screen Recording '+(state.driver.screen_recording?'granted':'not granted')+' · Input events '+(state.driver.post_events?'granted':'not granted')),btn('Refresh permissions',()=>run(setup))); if(!state.driver.trusted)panel.append(note('If PODA is already enabled, remove and re-add the current app in Accessibility, or authorize the helper named by macOS. Quit and reopen PODA if required. Graphical discovery remains available.'));
+      panel.append(note('Native helper: '+(state.driver.helper_bundle||'Unknown')+' · '+(state.driver.helper_app||state.driver.helper_path||'')),
+        el('div',{class:'row'},btn('Request permissions',()=>run(async()=>{
+          await api('/computer-use/permissions/request',{method:'POST',timeoutMs:60000});
+          await setup();
+        })),btn('Repair permissions',()=>run(async()=>{
+          if(!await confirmDialog({title:'Reset PODA computer-use permissions?',body:'This stops active sessions and clears only PODA and PODA Native Accessibility, input-event and Screen Recording decisions. Your chats, memory, models, files and connections remain intact. Quit and reopen PODA afterward, then choose Request permissions.',confirmLabel:'Reset permissions'}))return;
+          const repair=await api('/computer-use/permissions/reset',{method:'POST',timeoutMs:90000});
+          const failures=repair.results.filter(r=>!r.ok);
+          session=observation=proposal=null;
+          await setup();
+          panel.append(el('div',{class:'notice stack-sm'},el('strong',{},'Permission reset finished. Quit PODA completely, reopen it and choose Request permissions.'),...failures.map(r=>note(r.bundle+' · '+r.service+' · '+r.detail))));
+        }))));
       if(state.sessions?.length){session=state.sessions[0];await refresh();return;}
-      const data=await api('/computer-use/apps');
-      const appSelect=el('select',{class:'input'},el('option',{value:''},'Select a running application'),
-        ...(data.apps||[]).map((app,i)=>el('option',{value:String(i)},app.name)));
+      const [data,installed]=await Promise.all([api('/computer-use/apps'),api('/computer-use/installed')]);
+      const own=new Set(['com.fennokw.poda','com.fennokw.poda.native']);
+      const running=(data.apps||[]).filter(a=>!own.has(a.bundle));
+      const available=[...running,...(installed.apps||[]).filter(a=>!own.has(a.bundle)&&!running.some(b=>b.bundle===a.bundle))];
+      available.sort((a,b)=>Number(Boolean(b.pid))-Number(Boolean(a.pid))||a.name.localeCompare(b.name));
+      const appSelect=el('select',{class:'input'},el('option',{value:''},'Select an installed or running application'),
+        ...available.map((app,i)=>el('option',{value:String(i)},app.name+(app.pid?' · Running':' · Closed'))));
       const windowSelect=el('select',{class:'input'},el('option',{value:''},'Select a window'));
       const mode=el('select',{class:'input'},el('option',{value:'observe'},'Observe only'),el('option',{value:'edit'},'Supervised semantic edit'),el('option',{value:'graphical'},'Supervised graphical control'));
       const objective=el('textarea',{class:'input',rows:3,placeholder:'What should PODA do?'});
       let picked=null;
-      appSelect.onchange=()=>run(async()=>{
-        picked=data.apps[Number(appSelect.value)];
+      const launchBtn=btn('Open selected app',()=>run(async()=>{
+        if(!picked||picked.pid)return;
+        const target=picked;
+        if(!await confirmDialog({title:'Open '+target.name+'?',body:'PODA will launch this installed local application. Opening it does not authorize reading or controlling its windows.',confirmLabel:'Open application'}))return;
+        const opened=await api('/computer-use/launch',{method:'POST',body:{bundle:target.bundle}});
+        if(!opened.verified||opened.bundle!==target.bundle)throw new Error('Application launch was not verified.');
+        target.pid=opened.pid;
+        appSelect.options[Number(appSelect.value)+1].textContent=target.name+' · Running';
+        await loadWindows(true);
+      }),{hidden:true});
+      async function loadWindows(wait=false){
         windowSelect.replaceChildren(el('option',{value:''},'Select a window'));
-        if(!appSelect.value||!picked){picked=null;return;}
-        const data2=await api('/computer-use/windows',{method:'POST',body:{bundle:picked.bundle,pid:picked.pid}});
+        launchBtn.hidden=!picked||Boolean(picked.pid);
+        if(!picked||!picked.pid)return;
+        let data2;
+        for(let i=0;i<(wait?12:1);i++){
+          data2=await api('/computer-use/windows',{method:'POST',body:{bundle:picked.bundle,pid:picked.pid}});
+          if(data2.windows?.length)break;
+          if(wait)await new Promise(resolve=>setTimeout(resolve,500));
+        }
         for(const w of data2.windows||[])windowSelect.append(el('option',{value:w.id||w.title},w.title||'Untitled window'));
         if((data2.windows||[]).length===1)windowSelect.value=data2.windows[0].id||data2.windows[0].title;
         if(!data2.windows?.length)toast('No visible window found. Restore the application and check Screen Recording permissions.','warn');
         mode.value='observe';mode.options[1].disabled=!state.supported_edit_apps.includes(picked.bundle);
-      });
-      panel.append(note('Choose a running app and one window, including untitled custom windows. For other apps, use graphical mode from chat with a local vision model. Applications can independently sync data.'),appSelect,windowSelect,mode,objective,
+      }
+      appSelect.onchange=()=>run(async()=>{picked=appSelect.value===''?null:available[Number(appSelect.value)];await loadWindows();});
+      panel.append(note('Choose an installed or running app. Closed apps can be opened with your approval, then authorize an exact window. For other apps, use graphical mode from chat with a local vision model. Applications can independently sync data.'),appSelect,launchBtn,windowSelect,mode,objective,
         btn('Authorize window',()=>run(async()=>{
           if(!picked||!windowSelect.value)return toast('Choose an open window.','warn');
           if(!await confirmDialog({title:'Authorize local window access?',body:picked.name+' · '+windowSelect.value+' · '+mode.value+'. Window contents stay in local memory. The session expires after 15 minutes. Other applications may have independent sync behavior.',confirmLabel:'Authorize'}))return;

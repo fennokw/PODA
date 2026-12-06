@@ -85,11 +85,15 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
         apps=run("desktop_native_discover",{})["apps"]
         matches=_named_apps(message,apps)
         s=native.active_session(session_id)
+        # A closed/restarted app invalidates the old process binding. Never
+        # let an unrelated previous window swallow a new installed-app request.
+        if s and not any(a["bundle"]==s["bundle"] and a["pid"]==s["pid"] for a in apps):
+            s=None
         read_only=bool(re.search(r"\b(?:inspect|read|show|look at|check)\b",message,re.I) and
                        not re.search(r"\b(?:play|edit|click|change|modify|adjust|type|control|load|select|drag|scroll|write)\b",message,re.I))
         if len(matches)>1:
             return blocked("More than one named application matches. Specify one app: "+", ".join(a["name"] for a in matches))
-        if s and not matches and re.search(r"\b(?:open|launch|start|use|in|switch to)\b",message,re.I):
+        if s and not matches:
             installed=run("desktop_native_installed",{}).get("apps",[])
             installed_matches=_named_apps(message,installed)
             if installed_matches and all(a["bundle"]!=s["bundle"] for a in installed_matches):
@@ -119,7 +123,7 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
             windows=data.get("windows",[])
             if not windows and any(x["tool"]=="desktop_native_launch" for x in previous_steps or []):
                 import time
-                for _ in range(4):
+                for _ in range(12):
                     if cancelled(): return blocked("Computer Use was cancelled.")
                     time.sleep(.5)
                     windows=run("desktop_native_windows",{"bundle":app["bundle"],"pid":app["pid"]}).get("windows",[])

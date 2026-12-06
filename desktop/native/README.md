@@ -61,3 +61,11 @@ continuation and cancellation. Actual input delivery in a particular installed
 application and real-device TCC permissions still require testing on that Mac.
 Windows and unrestricted autonomous background operation are not part of this
 macOS integration.
+
+## Repair after reinstall
+
+Interactive installs use `~/Applications/PODA.app`. The native worker is now a separately identified app bundle (`com.fennokw.poda.native`) inside PODA's resources. The installer accepts `--reset-computer-use` to clear only Accessibility, PostEvent and ScreenCapture for the two PODA bundle IDs. The Computer Use panel has equivalent Repair permissions and Request permissions controls. Fully quit PODA after resetting; reopen, request permissions and approve the actual identity shown by macOS. Refresh verifies the worker rather than trusting a Settings toggle. If an old unbundled helper remains listed, remove that obsolete entry manually. The app cannot silently grant its own permissions.
+
+Source installs default to ad-hoc signing. To preserve signing identity across updates, set `PODA_CODESIGN_IDENTITY` to a valid installed code-signing identity you control and use the same identity for subsequent builds. Ad-hoc builds can still require fresh grants. No other app's TCC records or PODA data are reset.
+
+The dashboard lists installed and running applications, including apps in vendor subfolders under the standard Applications directories. Opening a closed app requires a separate approval; then select and authorize its exact window. Chat similarly proposes a launch before window inspection. Apps outside the scanned locations may not be listed.

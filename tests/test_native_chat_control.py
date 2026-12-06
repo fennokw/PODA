@@ -168,3 +168,47 @@ def test_delegation_requires_review_for_risky_or_ambiguous_actions(client,driver
     client.post("/computer-use/stop-all").raise_for_status()
     assert not native.delegation_allowed(sid,step,PROMPT)
     assert not any(x["op"]=="point" for x in driver)
+
+
+def test_closed_application_requires_launch_then_window_approval(client,driver,monkeypatch):
+    original=native.guarded
+    launched=False
+    def call(payload,**kw):
+        nonlocal launched
+        if payload["op"]=="apps" and not launched:
+            driver.append(dict(payload))
+            return {"apps":[]}
+        if payload["op"]=="launch":
+            assert payload["bundle"]==APP["bundle"]
+            driver.append(dict(payload))
+            launched=True
+            return {"bundle":APP["bundle"],"pid":APP["pid"],"submitted":True,"verified":True,"detail":"Process running."}
+        return original(payload,**kw)
+    monkeypatch.setattr(native,"guarded",call)
+    sid=work(client)
+    first=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":PROMPT})),"proposal")
+    assert first["steps"][0]["tool"]=="desktop_native_launch"
+    assert not launched and not any(x["op"]=="observe" for x in driver)
+    assert client.post("/agent/proposals/"+first["proposal_id"]+"/approve").json()["status"]=="executed"
+    assert launched and not any(x["op"]=="observe" for x in driver)
+    second=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":"Continue",
+                  "continuation_of":first["proposal_id"],"resume_workflow":True})),"proposal")
+    assert second["steps"][0]["tool"]=="desktop_native_connect"
+    assert second["steps"][0]["args"]["pid"]==APP["pid"]
+    assert not any(x["op"]=="observe" for x in driver)
+
+def test_permission_reset_is_limited_to_poda_computer_use(client,driver,monkeypatch):
+    from types import SimpleNamespace
+    calls=[]
+    def reset(args,**kw):
+        calls.append(args)
+        return SimpleNamespace(returncode=0,stdout="reset",stderr="")
+    monkeypatch.setattr(native.subprocess,"run",reset)
+    response=client.post("/computer-use/permissions/reset")
+    response.raise_for_status()
+    assert response.json()["restart_required"]
+    assert len(calls)==6
+    assert {tuple(a) for a in calls}=={
+        ("/usr/bin/tccutil","reset",service,bundle)
+        for service in ("Accessibility","PostEvent","ScreenCapture")
+        for bundle in ("com.fennokw.poda","com.fennokw.poda.native")}
