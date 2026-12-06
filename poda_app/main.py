@@ -18,7 +18,7 @@ from .memory.router import router as memory_router
 from .memory.knowledge_router import router as knowledge_router
 from .connectors.research_router import router as research_router
 from .connectors.desktop_access import router as desktop_access_router
-from .computer_use import router as computer_use_router
+from .computer_use import router as computer_use_router, stop_all as stop_computer_use
 from .connectors.voice import router as voice_router
 from .connectors.github.router import router as github_router
 from .chat import discussions
@@ -89,6 +89,7 @@ async def lifespan(app: FastAPI):
         for running in (runner, surface_runner, memory_runner, message_runner, notification_runner, capability_runner):
             try: await running
             except asyncio.CancelledError: pass
+        await asyncio.to_thread(stop_computer_use)
         await asyncio.to_thread(inference.shutdown)
 
 
