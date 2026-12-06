@@ -9,7 +9,7 @@ import re
 import unicodedata
 from urllib.parse import unquote, urlsplit
 
-_SECRET = re.compile(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|(?:api[_ -]?key|password|secret|bearer|token|authorization|cookie|session[_-]?id)\s*[:=]|(?:gh[pousr]_|sk-|AKIA)[A-Za-z0-9_-]{12,}|(?:/Users/|/home/|file://|[A-Za-z]:\\\\)|\b\d{3}-\d{2}-\d{4}\b|\b(?:\d[ -]?){13,19}\b|\b[A-Za-z0-9_-]{40,}\b",re.I)
+_SECRET = re.compile(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|(?:api[_ -]?key|password|secret|bearer|token|authorization|cookie|session[_-]?id)\s*[:=]|(?:gh[pousr]_|sk-|AKIA)[A-Za-z0-9_-]{12,}|(?:/Users/|/home/|file://|[A-Za-z]:\\)|\b\d{3}-\d{2}-\d{4}\b|\b(?:\d[ -]?){13,19}\b|\b[A-Za-z0-9_-]{40,}\b",re.I)
 _PRIVATE = re.compile(r"\b(?:my|our|private|confidential)\s+(?:chat|conversation|memory|email|inbox|message|file|document|calendar|password|credential|account|address|phone|repository|repo|notes|transcript|name|client)\b",re.I)
 _EXPANSIONS = set("official documentation docs reference tutorial guide current latest version release example examples how to what is comparison compare alternatives public open source research review best support api github library libraries framework frameworks software optimization performance error fix troubleshooting benchmark benchmarks free price pricing overview information search results weather forecast news".split())
 
