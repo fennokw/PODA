@@ -69,7 +69,7 @@ struct GraphicalWindow {
     let title: String
     let bounds: CGRect
 }
-func graphicalWindows(_ pid: pid_t? = nil) -> [GraphicalWindow] {
+func graphicalWindows(_ pid: pid_t? = nil, hitTest: Bool = false) -> [GraphicalWindow] {
     guard let entries=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] else { return [] }
     return entries.compactMap { entry in
         guard let owner=(entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
@@ -77,8 +77,8 @@ func graphicalWindows(_ pid: pid_t? = nil) -> [GraphicalWindow] {
               let id=(entry[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
               let raw=entry[kCGWindowBounds as String] as? NSDictionary,
               let bounds=CGRect(dictionaryRepresentation:raw as CFDictionary),
-              bounds.width>=100,bounds.height>=70,
-              (entry[kCGWindowLayer as String] as? NSNumber)?.intValue==0,
+              bounds.width >= (hitTest ? 1 : 100),bounds.height >= (hitTest ? 1 : 70),
+              (hitTest || (entry[kCGWindowLayer as String] as? NSNumber)?.intValue==0),
               ((entry[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1)>0 else { return nil }
         return GraphicalWindow(id:id,pid:owner,title:entry[kCGWindowName as String] as? String ?? "",bounds:bounds)
     }
@@ -102,7 +102,7 @@ func matchesAX(_ e:AXUIElement,_ w:GraphicalWindow)->Bool {
 func geometry(_ w:GraphicalWindow)->String {
     sha(Data("\(w.pid):\(w.id):\(w.bounds.minX):\(w.bounds.minY):\(w.bounds.width):\(w.bounds.height)".utf8))
 }
-@MainActor func capture(_ w:GraphicalWindow) async throws -> [String:Any] {
+@MainActor func windowImage(_ w:GraphicalWindow) async throws -> CGImage {
     guard #available(macOS 14.0, *) else { try fail("Window previews require macOS 14 or later.") }
     guard CGPreflightScreenCaptureAccess() else { try fail("Allow Screen Recording for PODA in System Settings before capturing a window.") }
     let content=try await SCShareableContent.excludingDesktopWindows(true,onScreenWindowsOnly:false)
@@ -113,14 +113,40 @@ func geometry(_ w:GraphicalWindow)->String {
     conf.width=max(1,Int(selected.frame.width*scale))
     conf.height=max(1,Int(selected.frame.height*scale))
     conf.showsCursor=false
-    let image=try await SCScreenshotManager.captureImage(contentFilter:filter,configuration:conf)
+    return try await SCScreenshotManager.captureImage(contentFilter:filter,configuration:conf)
+}
+let tileCount=16
+func tileSignature(_ image:CGImage,_ col:Int,_ row:Int)->Data? {
+    guard (0..<tileCount).contains(col),(0..<tileCount).contains(row) else{return nil}
+    let left=image.width*col/tileCount, top=image.height*row/tileCount
+    let right=image.width*(col+1)/tileCount,bottom=image.height*(row+1)/tileCount
+    guard let tile=image.cropping(to:CGRect(x:left,y:top,width:right-left,height:bottom-top)),
+          let ctx=CGContext(data:nil,width:8,height:8,bitsPerComponent:8,bytesPerRow:32,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else{return nil}
+    ctx.interpolationQuality = .medium
+    ctx.draw(tile,in:CGRect(x:0,y:0,width:8,height:8))
+    guard let bytes=ctx.data else{return nil}
+    return Data(bytes:bytes,count:256)
+}
+func tileIndex(_ x:Double,_ y:Double)->Int {
+    min(tileCount-1,Int(y*Double(tileCount)))*tileCount+min(tileCount-1,Int(x*Double(tileCount)))
+}
+func patchMatches(_ image:CGImage,_ x:Double,_ y:Double,_ expected:String)->Bool {
+    let i=tileIndex(x,y)
+    guard let before=Data(base64Encoded:expected),let after=tileSignature(image,i%tileCount,i/tileCount),before.count==after.count,before.count==256 else{return false}
+    let differences=zip(before,after).map{abs(Int($0.0)-Int($0.1))}
+    let average=Double(differences.reduce(0,+))/Double(differences.count)
+    return average<=8 && differences.filter{$0>35}.count<=20
+}
+@MainActor func capture(_ w:GraphicalWindow) async throws -> [String:Any] {
+    let image=try await windowImage(w)
     guard let png=NSBitmapImageRep(cgImage:image).representation(using:.png,properties:[:]),png.count<=2_500_000 else { try fail("Window image exceeds preview size.") }
     let recognition=VNRecognizeTextRequest()
     recognition.recognitionLevel = .fast
     try? VNImageRequestHandler(cgImage:image,options:[:]).perform([recognition])
     let lines=(recognition.results ?? []).prefix(60).compactMap{$0.topCandidates(1).first?.string}
     return ["image":png.base64EncodedString(),"ocr":lines.joined(separator:"\n").prefix(4000).description,
-            "width":image.width,"height":image.height,"window":"cg:"+String(w.id),"geometry":geometry(w)]
+            "width":image.width,"height":image.height,"window":"cg:"+String(w.id),"geometry":geometry(w),
+            "tiles":(0..<(tileCount*tileCount)).map{tileSignature(image,$0%tileCount,$0/tileCount)?.base64EncodedString() ?? ""}]
 }
 @MainActor func pointer(_ req:[String:Any],_ w:GraphicalWindow,_ app:NSRunningApplication) async throws -> [String:Any] {
     // Foreground interaction, not invisible background pointer injection.
@@ -128,23 +154,68 @@ func geometry(_ w:GraphicalWindow)->String {
     guard req["geometry"] as? String == geometry(w),
           let x=req["x"] as? Double,let y=req["y"] as? Double,
           x.isFinite,y.isFinite,x>0.01,x<0.99,y>0.01,y<0.99 else {try fail("Window geometry changed or point is outside the safe interior.")}
-    guard req["action"] as? String=="click" else {try fail("Unsupported graphical action.")}
-    guard !CGEventSource.buttonState(.hidSystemState,button:.left),
-          !CGEventSource.buttonState(.hidSystemState,button:.right) else {try fail("User is interacting with the mouse.")}
-    let point=CGPoint(x:w.bounds.minX+x*w.bounds.width,y:w.bounds.minY+y*w.bounds.height)
-    // Activate only after explicit approval; do not click through another window.
-    _ = app.activate(options:[])
+    let gesture=req["action"] as? String ?? ""
+    guard ["click","double_click","drag","scroll"].contains(gesture),
+          let patch=req["patch"] as? String else{try fail("Unsupported or unreviewed graphical action.")}
+    let endX=req["x2"] as? Double ?? x, endY=req["y2"] as? Double ?? y
+    guard endX.isFinite,endY.isFinite,endX>0.01,endX<0.99,endY>0.01,endY<0.99 else{try fail("Drag endpoint is outside the safe interior.")}
+    func mouseHeld()->Bool {
+        CGEventSource.buttonState(.hidSystemState,button:.left) || CGEventSource.buttonState(.hidSystemState,button:.right)
+    }
+    guard !mouseHeld() else{try fail("User is interacting with the mouse.")}
+    func screenPoint(_ nx:Double,_ ny:Double)->CGPoint {
+        CGPoint(x:w.bounds.minX+nx*w.bounds.width,y:w.bounds.minY+ny*w.bounds.height)
+    }
+    let point=screenPoint(x,y),end=screenPoint(endX,endY)
+    _=app.activate(options:[])
     try await Task.sleep(nanoseconds:350_000_000)
     guard NSWorkspace.shared.frontmostApplication?.processIdentifier==w.pid,
           let fresh=graphicalWindows(w.pid).first(where:{$0.id==w.id}),geometry(fresh)==geometry(w),
-          let top=graphicalWindows().first(where:{$0.bounds.contains(point)}),top.id==w.id,top.pid==w.pid,
-          !CGEventSource.buttonState(.hidSystemState,button:.left),
-          !CGEventSource.buttonState(.hidSystemState,button:.right) else {try fail("Target is no longer the topmost authorized window. No input sent.")}
-    guard let source=CGEventSource(stateID:.privateState),
-          let down=CGEvent(mouseEventSource:source,mouseType:.leftMouseDown,mouseCursorPosition:point,mouseButton:.left),
-          let up=CGEvent(mouseEventSource:source,mouseType:.leftMouseUp,mouseCursorPosition:point,mouseButton:.left) else {try fail("Cannot create mouse event.")}
-    down.postToPid(w.pid);up.postToPid(w.pid)
-    return ["submitted":true,"verified":false,"detail":"Click submitted to the authorized process; verify the resulting window before claiming success."]
+          !mouseHeld() else{try fail("Target window changed. No input sent.")}
+    let freshImage=try await windowImage(fresh)
+    guard patchMatches(freshImage,x,y,patch) else{try fail("The control at the approved point changed. Capture a new preview.")}
+    if gesture=="drag" {
+        guard let endPatch=req["end_patch"] as? String,patchMatches(freshImage,endX,endY,endPatch) else{try fail("Drag destination changed.")}
+    }
+    let points=(0...12).map{i in screenPoint(x+(endX-x)*Double(i)/12,y+(endY-y)*Double(i)/12)}
+    // Verify occlusion, including nonzero-layer overlays and menus.
+    let zOrder=graphicalWindows(nil,hitTest:true)
+    let targets=gesture=="drag" ? points : [point]
+    guard targets.allSatisfy({ p in zOrder.first(where:{$0.bounds.contains(p)}).map{$0.id==w.id && $0.pid==w.pid}==true }),
+          NSWorkspace.shared.frontmostApplication?.processIdentifier==w.pid,!mouseHeld(),
+          let current=graphicalWindows(w.pid).first(where:{$0.id==w.id}),geometry(current)==geometry(w) else{try fail("Target is occluded or changed. No input sent.")}
+    let recentInput=[CGEventType.leftMouseDown,.rightMouseDown,.keyDown,.scrollWheel].contains{
+        let age=CGEventSource.secondsSinceLastEventType(.hidSystemState,eventType:$0)
+        return age.isFinite && age>=0 && age<0.25
+    }
+    guard !recentInput,let source=CGEventSource(stateID:.privateState) else{try fail("User input detected; approve again after observing.")}
+    func send(_ type:CGEventType,_ p:CGPoint,_ count:Int64=1) throws {
+        guard let event=CGEvent(mouseEventSource:source,mouseType:type,mouseCursorPosition:p,mouseButton:.left) else{try fail("Cannot create mouse event.")}
+        event.setIntegerValueField(.mouseEventClickState,value:count)
+        event.postToPid(w.pid)
+    }
+    if gesture=="scroll" {
+        let delta=req["delta"] as? Int ?? 0
+        guard delta != 0,abs(delta)<=12,
+              let event=CGEvent(scrollWheelEvent2Source:source,units:.line,wheelCount:1,wheel1:Int32(delta),wheel2:0,wheel3:0) else{try fail("Invalid scroll amount.")}
+        event.location=point;event.postToPid(w.pid)
+    } else if gesture=="drag" {
+        try send(.leftMouseDown,point)
+        var last=point
+        defer {try? send(.leftMouseUp,last)}
+        for p in points.dropFirst() {
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier==w.pid,!mouseHeld() else{try fail("Drag interrupted; review application state.")}
+            try send(.leftMouseDragged,p);last=p
+            try await Task.sleep(nanoseconds:18_000_000)
+        }
+    } else {
+        try send(.leftMouseDown,point);try send(.leftMouseUp,point)
+        if gesture=="double_click" {
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier==w.pid,!mouseHeld() else{try fail("First click sent; second click cancelled.")}
+            try send(.leftMouseDown,point,2);try send(.leftMouseUp,point,2)
+        }
+    }
+    return ["submitted":true,"verified":false,"detail":"Graphical \(gesture) submitted to the authorized process; observe the resulting window to verify the task."]
 }
 func installedApps()->[[String:Any]] {
     let dirs=["/Applications","/System/Applications","/System/Applications/Utilities",NSHomeDirectory()+"/Applications"]
