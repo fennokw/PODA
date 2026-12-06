@@ -642,7 +642,7 @@ def _record_execution(out: dict, step: dict, run: dict, emit: Callable | None) -
     if emit:
         emit("tool", {"name": step["tool"], "args_summary": step["summary"],
                       "receipt_id": receipt.get("id"), "outcome": receipt.get("outcome"),
-                      "verification": receipt.get("verification")})
+                      "verification": receipt.get("verification"), "error":receipt.get("error")})
 
 
 def receipts_block(proposal_id: str, lineage: list[dict] | None = None) -> str:
