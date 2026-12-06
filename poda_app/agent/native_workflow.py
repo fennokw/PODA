@@ -16,8 +16,8 @@ def _norm(value):
     return re.sub(r"[^\w]","",str(value).casefold())
 
 def _named_apps(message,apps):
-    normal=_norm(message)
-    return [a for a in apps if len(_norm(a.get("name","")))>=3 and _norm(a["name"]) in normal
+    return [a for a in apps if len(_norm(a.get("name","")))>=3 and
+            re.search(r"(?<!\w)"+re.escape(a["name"])+r"(?!\w)",message,re.I)
             and a["bundle"]!="com.fennokw.poda"]
 
 def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previous_steps=None):
@@ -85,7 +85,14 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
             s=None
         if not s:
             if not matches:
-                return blocked("Name the running application you want PODA to access. Available applications: "+", ".join(a["name"] for a in apps[:20]))
+                installed=run("desktop_native_installed",{}).get("apps",[])
+                candidates=_named_apps(message,installed)
+                if len(candidates)==1 and not any(x["tool"]=="desktop_native_launch" for x in previous_steps or []):
+                    app=candidates[0]
+                    args={"bundle":app["bundle"],"label":app["name"]}
+                    args["ticket"]=native.issue_ticket(session_id,"launch",args)
+                    return propose("desktop_native_launch",args,"PODA will open "+app["name"]+" locally. Approve to launch this application.")
+                return blocked("Name the application you want PODA to access. Running apps: "+", ".join(a["name"] for a in apps[:20]))
             app=matches[0]
             status("Locating "+app["name"]+" windows (metadata only)")
             data=run("desktop_native_windows",{"bundle":app["bundle"],"pid":app["pid"]})
@@ -105,6 +112,7 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
             if mode=="graphical" and win.get("source")!="window-server":
                 return blocked("The selected application has no visible graphical window. Restore it and allow Screen Recording.")
             args={"bundle":app["bundle"],"pid":app["pid"],"window":win["id"],"label":app["name"]+" — "+win["title"],"mode":mode,"objective":message[:2000]}
+            args["ticket"]=native.issue_ticket(session_id,"connect",args)
             status("PODA requests access to "+args["label"])
             return propose("desktop_native_connect",args,"Authorize "+args["label"]+" ("+mode+"). PODA will inspect this exact local window only after approval.")
         status("Accessing "+s["label"]+" locally")
@@ -123,7 +131,7 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
             if result["action"]=="blocked":
                 return blocked(result.get("reason") or "Cannot safely identify the next control.")
             args={k:result[k] for k in ("scope","visual_id","x","y","reason")}
-            last=next((a["args"] for a in reversed(previous_steps or []) if a["tool"]=="desktop_native_point"),None)
+            last=next((a["args"] for a in previous_steps or [] if a["tool"]=="desktop_native_point"),None)
             if last and abs(last["x"]-args["x"])<.015 and abs(last["y"]-args["y"])<.015:
                 return blocked("The next suggested click repeats the last location. Inspect the resulting state before retrying.")
             return propose("desktop_native_point",args,"In "+s["label"]+": "+args["reason"]+". Review the marked window preview before approving.")
