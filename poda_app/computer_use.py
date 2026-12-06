@@ -120,7 +120,8 @@ def _target(s):
     return {k:s[k] for k in ("bundle","pid","window")}
 
 def _public(s):
-    return {k:s[k] for k in ("id","bundle","pid","window","mode","state","actions","objective","history","owner","label")}
+    return {**{k:s[k] for k in ("id","bundle","pid","window","mode","state","actions","objective","history","owner","label")},
+            "delegated":bool(s.get("delegated"))}
 
 @router.get("")
 def status():
@@ -326,7 +327,7 @@ def pause(key:str):
     interrupt_helpers()
     with _LOCK:
         s=_get(key)
-        s.update(state="paused",snapshot="",pending=None,visual=None,epoch=_STOP_EPOCH)
+        s.update(state="paused",snapshot="",pending=None,visual=None,epoch=_STOP_EPOCH,delegated=False)
         return _public(s)
 
 @router.post("/sessions/{key}/resume")
@@ -349,6 +350,42 @@ def stop(key:str):
 def current_epoch():
     with _PROCESS_LOCK:
         return _STOP_EPOCH
+
+# Delegation is enabled only by the interactive approval endpoint, never by
+# a model or an application screenshot. It is scoped to one live window/chat.
+_DELEGATION_RISK = re.compile(r"\b(?:delet\w*|trash|erase|remove|discard|destroy|mov\w*|renam\w*|replac\w*|overwrit\w*|format|export|import|send|share|upload|publish|purchase|password|credentials|sign[ -]?in|checkout|cloud|account|install|terminal|script|execute|command|transfer|sync|permission|quit|close|reset)\b",re.I)
+_DELEGATION_BLOCKED_APPS = {"com.apple.finder","com.apple.Terminal","com.apple.systempreferences","com.apple.systemsettings","com.apple.ScriptEditor2","com.apple.ActivityMonitor"}
+def enable_delegation(owner, scope):
+    with _LOCK:
+        s=active_session(owner)
+        if not s or s["id"]!=scope or s["mode"]=="observe" or s["bundle"] in _DELEGATION_BLOCKED_APPS:
+            return False
+        s["delegated"]=True
+        s["expires"]=time.monotonic()+_TTL
+        return True
+
+def delegation_allowed(owner, step, objective):
+    with _LOCK:
+        s=active_session(owner)
+        args=step.get("args",{})
+        if (not s or not s.get("delegated") or s["id"]!=args.get("scope") or
+            s["bundle"] in _DELEGATION_BLOCKED_APPS or _DELEGATION_RISK.search(objective or "")):
+            return False
+        # Drags may move files or objects. Keep them individually reviewed.
+        if step["tool"]=="desktop_native_point":
+            if args.get("gesture") not in {"click","double_click","scroll"}:
+                return False
+            reason=args.get("reason","")
+            v=s.get("visual") or {}
+            return bool(reason and not _DELEGATION_RISK.search(reason) and
+                        v.get("id")==args.get("visual_id") and v.get("proposal"))
+        if step["tool"]=="desktop_native_action":
+            node=next((n for n in s["elements"] if n["id"]==args.get("element")),None)
+            if not node or args.get("action_name")!="press":
+                return False
+            label=" ".join(str(node.get(k) or "") for k in ("title","description"))
+            return bool(label.strip() and not _DELEGATION_RISK.search(label))
+        return False
 
 def active_session(owner=None):
     with _LOCK:
@@ -496,7 +533,7 @@ def graphical_action(key:str,req:Point):
             s["actions"]>=MAX_ACTIONS or not _valid_point(req)):
             raise HTTPException(409,"Graphical approval or window preview expired. Capture a new preview.")
         payload={"op":"point",**_target(s),"geometry":visual["geometry"],"x":req.x,"y":req.y,"action":req.gesture,
-                 "patch":_tile(visual,req.x,req.y),"delta":req.delta}
+                 "patch":_tile(visual,req.x,req.y),"delta":req.delta,"delegated":bool(s.get("delegated"))}
         if req.gesture=="drag":
             payload.update(x2=req.x2,y2=req.y2,end_patch=_tile(visual,req.x2,req.y2))
         s["visual"]=None
@@ -506,7 +543,9 @@ def graphical_action(key:str,req:Point):
             result=guarded(payload,epoch=s["epoch"])
         except HTTPException:
             s["state"]="paused"
+            s["delegated"]=False
             raise
+        if s.get("delegated"): s["expires"]=time.monotonic()+_TTL
         s["history"].append({"action":req.gesture,"submitted":bool(result.get("submitted")),"verified":False,"detail":result["detail"]})
         return result
 
