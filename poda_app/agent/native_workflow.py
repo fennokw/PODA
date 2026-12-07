@@ -274,7 +274,10 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
             if not s.get("knowledge_checked"):
                 s["knowledge_checked"]=True
                 s["application_knowledge"]=_public_help(app_name,message,emit,cancelled)
+            taught=app_knowledge.taught_guidance(s["bundle"],message if not continuation_of else "")
             docs=s.get("application_knowledge","")
+            if taught:
+                docs="Previously taught local procedures (apply only where relevant; current user instruction wins): "+taught[:1500]+"\n"+docs
             if cancelled(): return blocked("Computer Use was cancelled.")
         foreground_permitted=_foreground_requested(message) and not s.get("background_only")
         if read_only or s["mode"]=="observe":
@@ -374,7 +377,7 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                         recent_unchanged.append(effect)
                     repeated_without_target_effect=sum(1 for e in effects[-5:] if _same_control(e,args) and not e.get("ocr_changed") and not e.get("target_tiles_changed"))
                     if failure and (failure["code"]=="occluded" or failure["attempts"]>=2):
-                        if not foreground_permitted:
+                        if not foreground_permitted or args.get("gesture") in {"key","type"}:
                             return blocked("Background-only input cannot be delivered to this control: "+failure.get("detail",failure["code"])+". No foreground input was attempted. An application-specific API or a different rendered window may be needed.")
                         return propose("desktop_native_point",args,"Background preflight rejected input ("+failure["code"]+"). Approve foreground control to bring the exact authorized window forward, then revalidate and attempt: "+args["reason"],foreground_required=True)
                     if not any(_same_control(e,args) for e in recent_unchanged) and repeated_without_target_effect<2:
@@ -388,7 +391,7 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                     # Documentation was acquired before action selection.
                     status("Final recovery attempt using fresh evidence; no repeated foreground takeover.")
                     context+="\nFINAL RECOVERY: "+issue+" Use a genuinely different documented method, or report the delivery limitation."
-            if first_stalled and result and result.get("action") not in {"blocked","done"} and foreground_permitted:
+            if first_stalled and result and result.get("action") not in {"blocked","done"} and foreground_permitted and result.get("action") not in {"key","type"}:
                 args={k:result[k] for k in ("scope","visual_id","x","y","reason","gesture","x2","y2","delta","key","text") if k in result}
                 return propose("desktop_native_point",args,"Background input may be ignored by "+s["label"]+". Approve a foreground retry only if you want PODA to take focus temporarily.",foreground_required=True)
             return blocked("Warning: the full task is not verified. PODA inspected the result and tried alternative strategies without taking foreground control. Remaining blocker: "+issue+" If the app rejects window-routed input, use an application-specific API or an isolated desktop; no focus takeover was attempted.")
