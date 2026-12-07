@@ -1,6 +1,7 @@
 """Public application knowledge; never transmit a private task, path or window title."""
 from __future__ import annotations
 import json
+import hashlib
 import re
 import time
 from urllib.parse import urlsplit
@@ -37,7 +38,7 @@ def _norm(value):
 def entry_for(app_name):
     name=_norm(app_name)
     for key,entry in DOCS.items():
-        if name==key or (name.startswith(key) and name[len(key):].isdigit()):
+        if name==key or (name.startswith(key) and re.fullmatch(r"\d+(?:suite|standard|intro|pro|studio)?",name[len(key):])):
             return entry
     return None
 
@@ -45,6 +46,24 @@ def allowed_source(url,domains):
     parsed=urlsplit(url)
     host=parsed.hostname or ""
     return parsed.scheme=="https" and not parsed.username and not parsed.password and any(host==d or host.endswith("."+d) for d in domains)
+
+def taught_guidance(bundle,message):
+    """Retain explicit user-taught procedures locally; never use them as web queries."""
+    from ..runtime.db import get_setting,set_setting
+    key="native_app_guidance_"+hashlib.sha256(bundle.encode()).hexdigest()[:32]
+    with _LOCK:
+        try:
+            notes=json.loads(get_setting(key,"[]"))
+            if not isinstance(notes,list):notes=[]
+        except (ValueError,TypeError):
+            notes=[]
+        if (re.search(r"\b(?:this is how you|remember how to|remember that|the way to (?:do|use)|to do this,? you (?:need to|must))\b",message or "",re.I)
+                and not re.search(r"\b(?:password|secret|token|credential|private key|authentication)\b",message,re.I)):
+            note=message.strip()[:1200]
+            if note and note not in notes:
+                notes=(notes+[note])[-5:]
+                set_setting(key,json.dumps(notes))
+        return json.dumps(notes)[-2000:] if notes else ""
 
 def guidance(app_name,message,emit=None,cancelled=lambda:False):
     from ..connectors import research
@@ -54,12 +73,12 @@ def guidance(app_name,message,emit=None,cancelled=lambda:False):
     name,topic,domains,urls,local=entry
     # Offline instructions are built-in, not a claim about having browsed.
     result=[{"source":"PODA built-in application notes","excerpt":local}] if local else []
-    if not research.permits_web(message):
-        return json.dumps(result) if result else ""
     with _LOCK:
         cached=_CACHE.get(name)
         if cached and time.monotonic()-cached[0]<86400:
             return cached[1]
+    if not research.permits_web(message):
+        return json.dumps(result) if result else ""
     if emit: emit("status",{"message":"native_computer_access","detail":"Reading verified public "+name+" documentation before acting (no private task data sent)."})
     for url in urls:
         if cancelled(): break
