@@ -514,7 +514,7 @@ async def chat_stream(messages: list[dict], model: str, options: dict | None = N
                             if not (part := _chunk(line)):
                                 continue
                             if part.get("done"):
-                                yield {**terminal, "message": {}, "done": True, "speculation": worker.speculation}
+                                yield {**terminal, "message": {}, "done": True, "speculation": worker.speculation, "actual_context":worker.context}
                                 return
                             if part.get("done_reason"):
                                 terminal["done_reason"] = part["done_reason"]
