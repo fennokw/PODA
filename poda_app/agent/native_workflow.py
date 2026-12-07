@@ -247,6 +247,27 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
         if not continuation_of:
             with native._LOCK:
                 s.pop("preflight_failure",None)
+        # Prefer a configured, verified application API for simple playback;
+        # never translate an arbitrary user string into executable VDJScript.
+        from . import virtualdj_local
+        simple_play=bool(re.search(r"\bplay\s+(?:a|any|the selected|the highlighted|this)\s+(?:song|track)\b",message,re.I)
+                         and not re.search(r"\b(?:mix|crossfade|pause|stop|delete|volume|playlist|drag|specific|stream|online)\b",message,re.I))
+        if not read_only and s["bundle"]==virtualdj_local.BUNDLE and simple_play and virtualdj_local.config()["enabled"]:
+            previous=next((p["args"] for p in previous_steps or [] if p["tool"]=="desktop_native_virtualdj_play"),None)
+            if previous:
+                status("Verifying selected track and playhead directly through VirtualDJ's local API.")
+                checked=run("desktop_native_virtualdj_verify",{k:previous[k] for k in ("scope","deck","track_hash")})
+                if not checked["verified"]:return blocked(checked["detail"])
+                out["rationale"]=checked["detail"];return out
+            status("Using the configured VirtualDJ local control adapter without mouse or keyboard.")
+            target=run("desktop_native_virtualdj_prepare",{"scope":s["id"]})
+            args={"scope":s["id"],"deck":target["deck"],"track_hash":target["track_hash"]}
+            if target.get("already_playing"):
+                checked=run("desktop_native_virtualdj_verify",args)
+                if not checked["verified"]:return blocked(checked["detail"])
+                out["rationale"]=checked["detail"];return out
+            args["ticket"]=native.issue_ticket(session_id,"virtualdj_play",args,epoch)
+            return propose("desktop_native_virtualdj_play",args,"Use VirtualDJ's local API to load the selected local track "+target["title"]+" on deck "+str(target["deck"])+", play it, and verify the advancing playhead. No foreground input.")
         docs=""
         if not read_only and s["mode"]!="observe":
             app_name=next((a["name"] for a in apps if a["bundle"]==s["bundle"]),"")
