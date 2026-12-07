@@ -700,3 +700,70 @@ def test_drag_endpoints_and_scoped_keyboard_validation():
     assert native._valid_point(native.Point(visual_id="v",x=.5,y=.5,gesture="key",key="space"))
     assert not native._valid_point(native.Point(visual_id="v",x=.5,y=.5,gesture="key",key="cmd+q"))
     assert native._valid_point(native.Point(visual_id="v",x=.5,y=.5,gesture="type",text="local text"))
+
+def test_master_policy_does_not_approve_protected_operations():
+    from poda_app.agent import approval_policy
+    approval_policy.set_enabled(True)
+    try:
+        def proposed(tool,**extra):
+            return {"status":"pending","session_id":"interactive","plan":{"steps":[{"tool":tool,**extra}]}}
+        assert approval_policy.permits(proposed("fs_edit"))
+        for tool in ("fs_trash","fs_move","run_python","github_publish_patch"):
+            assert not approval_policy.permits(proposed(tool))
+        assert not approval_policy.permits(proposed("fs_edit",foreground_required=True))
+        p=proposed("fs_edit")
+        p["session_id"]="daily-1"
+        assert not approval_policy.permits(p)
+    finally:
+        approval_policy.set_enabled(False)
+
+
+def test_virtualdj_adapter_validates_selected_track_and_real_progress(tmp_path,monkeypatch):
+    from poda_app.agent import virtualdj_local as vdj
+    song=tmp_path/"synthetic.wav"
+    song.write_bytes(b"fixture")
+    selected=str(song)
+    states={1:[False,False,""],2:[False,False,""]}
+    position=[0]
+    executed=[]
+    monkeypatch.setattr(vdj,"_session",lambda:(8765,None))
+    monkeypatch.setattr(vdj.time,"sleep",lambda _:None)
+    def request(port,token,operation,script=None):
+        assert port==8765 and token is None
+        if operation=="query":
+            if script=="get_browsed_filepath": return selected
+            if script=="get_browsed_song 'title'": return "Synthetic fixture"
+            _,d,verb=script.split(" ",2)
+            state=states[int(d)]
+            if verb=="loaded": return str(state[0]).lower()
+            if verb=="play": return str(state[1]).lower()
+            if verb=="get_loaded_song 'fullpath'": return state[2]
+            if verb=="get_position":
+                position[0]+=1
+                return str(position[0])+"%"
+        if operation=="execute":
+            assert script in vdj.EXECUTES
+            executed.append(script)
+            _,d,verb=script.split(" ",2)
+            state=states[int(d)]
+            if verb=="load": state[:]=[True,False,selected]
+            elif verb=="play": state[1]=True
+            return "true"
+        raise AssertionError((operation,script))
+    monkeypatch.setattr(vdj,"_http",request)
+    target=vdj.prepare()
+    assert target["deck"]==1
+    with pytest.raises(RuntimeError,match="Selected track changed"):
+        vdj.play_selected(1,"wrong-hash",lambda:False)
+    assert not executed
+    checked=vdj.play_selected(target["deck"],target["track_hash"],lambda:False)
+    assert checked["verified"]
+    assert executed==["deck 1 load","deck 1 play"]
+    assert vdj.prepare()["already_playing"]
+
+
+def test_virtualdj_adapter_rejects_unknown_server(monkeypatch):
+    from poda_app.agent import virtualdj_local as vdj
+    monkeypatch.setattr(vdj,"_http",lambda *a,**k:"Unrelated localhost HTTP server")
+    with pytest.raises(RuntimeError,match="did not identify"):
+        vdj._identity(80,None)
