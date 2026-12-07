@@ -135,6 +135,8 @@ def privacy_retention(req: RetentionRequest) -> dict[str, Any]:
     try:
         removed: dict[str, int] = {}
         if req.delete_messages_before:
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_diagnostic_runs'").fetchone():
+                removed["diagnostic_runs"]=conn.execute("DELETE FROM chat_diagnostic_runs WHERE created_at < ?",(req.delete_messages_before,)).rowcount
             ids = [r["id"] for r in rows(conn, "SELECT id FROM messages WHERE created_at < ?", (req.delete_messages_before,))]
             removed_nodes = 0
             for mid in ids:

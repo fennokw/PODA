@@ -197,7 +197,7 @@ def _load_extensions() -> None:
     register_extension({
         "desktop_native_discover":{"description":"List running app identities, not contents.","mutating":False,"requires_confirmation":False,"needs":"native_driver",
             "handler":computer_use.chat_discover,"schema":_schema({},[])},
-        "desktop_native_find_window":{"description":"Match a user-named app against local window-title metadata after launching; never inspect window content.","mutating":False,"requires_confirmation":False,"needs":"native_driver","handler":computer_use.chat_find_window,"schema":_schema({"label":_str("Requested application name")},["label"])},
+        "desktop_native_find_window":{"description":"Match a user-named app against local window-title metadata after launching; never inspect window content.","mutating":False,"requires_confirmation":False,"needs":"native_driver","handler":computer_use.chat_find_window,"schema":_schema({"label":_str("Requested application name"),"project_root":_str("Approved launcher project folder, if applicable")},["label"])},
         "desktop_native_windows":{"description":"List exact window IDs and display titles for an app.","mutating":False,"requires_confirmation":False,"needs":"native_driver",
             "handler":computer_use.chat_windows,"schema":_schema({"bundle":_str("Bundle id"),"pid":_int("Process ID",1,2147483647)},["bundle","pid"])},
         "desktop_native_installed":{"description":"List installed local application identities.","mutating":False,"requires_confirmation":False,"needs":"native_driver","handler":computer_use.chat_installed,"schema":_schema({},[])},
@@ -433,7 +433,12 @@ def _invoke_handler(name, clean, spec, rid):
         outcome = "failed"
     # Native window values and images must never enter persistent receipt details.
     if name in {"desktop_native_observe","desktop_native_visual","desktop_native_windows","desktop_native_discover","desktop_native_installed","desktop_native_find_window"}:
-        detail=json.dumps({"local_observation":True})
+        metadata={"local_observation":True}
+        if name=="desktop_native_find_window":
+            matches=(result.get("result") or {}).get("apps",[])
+            metadata["match_count"]=len(matches)
+            metadata["matched_identities"]=[{"bundle":a.get("bundle"),"pid":a.get("pid"),"window":a.get("matched_window",{}).get("id")} for a in matches[:12]]
+        detail=json.dumps(metadata)
         receipt=receipts.close_receipt(rid,outcome,result.get("verification"),detail=detail,error=result.get("error"))
         return {"receipt":receipt,"result":result}
     detail = json.dumps({k: v for k, v in (result.get("result") or {}).items() if k not in {"content", "entries", "hits", "stdout", "stderr", "pages"}} if isinstance(result.get("result"), dict) else result.get("result"), default=str)[:3000]

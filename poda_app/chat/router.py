@@ -28,7 +28,7 @@ from ..agent.sandbox_router import download_file
 from ..connectors.notion import context as notion_context
 from ..project_manager import checklists
 from .prompt import build_system_prompt, tools_block
-from . import commands, discussions, learning, plugins, artifacts, inputs, mail_fulfillment, source_excerpts, working_context
+from . import commands, discussions, learning, plugins, artifacts, inputs, mail_fulfillment, source_excerpts, working_context, diagnostics
 
 router = APIRouter()
 _ARCHIVE_READY = "Your ZIP file is ready to download."
@@ -62,6 +62,7 @@ class ChatRequest(BaseModel):
     mode: str = "auto"            # auto | fast | advanced | deep
     thinking_level: str = "balanced"  # fast | balanced | deep
     use_memory: bool = True
+    record_diagnostics: bool = False
     session_id: str | None = None
     continuation_of: str | None = None  # existing proposal for this session
     resume_workflow: bool = False
@@ -344,6 +345,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
     activity: list[dict] = []
     from ..runtime.adaptive_routing import Trace
     trace = Trace(task_message, scheduled=ephemeral)
+    recording = diagnostics.Recording(req.record_diagnostics and not ephemeral,session_id,trace.id,task_message)
     if input_files:
         trace.category = "attachment"
     elif study_mode:
@@ -355,6 +357,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
         # Keep only bounded operational metadata, never prompts, thoughts, tool
         # arguments, raw connector results or evidence excerpts.
         trace.observe(event, data)
+        recording.record(event,data)
         if event == "done" and not ephemeral:
             data = {**data, "trace_id": trace.id}
         entry = None
@@ -977,8 +980,36 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                 await asyncio.to_thread(trace.save)
             except Exception:
                 pass  # Metrics must never interrupt a reply.
+            try:
+                await asyncio.to_thread(recording.save)
+            except Exception:
+                pass  # Diagnostic persistence must not interrupt a reply.
     return StreamingResponse(traced_generate(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
+
+@router.get("/chat/session/{session_id}/diagnostics")
+def export_diagnostics(session_id:str):
+    if len(session_id)>128 or session_id.startswith("daily-"):
+        raise HTTPException(404,"Interactive chat not found.")
+    return diagnostics.export(session_id)
+
+class DiagnosticExportRequest(BaseModel):
+    visible_transcript: list[dict] = Field(default_factory=list,max_length=10000)
+
+@router.post("/chat/session/{session_id}/diagnostics")
+def export_visible_diagnostics(session_id:str,req:DiagnosticExportRequest):
+    report=export_diagnostics(session_id)
+    if len(json.dumps(req.visible_transcript,default=str).encode())>10_000_000:
+        raise HTTPException(413,"Visible chat exceeds export size limit.")
+    report["visible_transcript"]=diagnostics.clean(req.visible_transcript)
+    return report
+
+@router.delete("/chat/session/{session_id}/diagnostics")
+def clear_diagnostics(session_id:str):
+    if len(session_id)>128 or session_id.startswith("daily-"):
+        raise HTTPException(404,"Interactive chat not found.")
+    diagnostics.Recording.clear(session_id)
+    return {"cleared":True}
 
 @router.get("/chat/session/{session_id}/messages")
 def session_messages(session_id: str, limit: int = 100, before: int | None = None) -> dict[str, Any]:

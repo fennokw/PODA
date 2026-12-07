@@ -278,6 +278,9 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
         reply = response.get("message") or {}
         text = (reply.get("content") or "").strip()
         calls = _parse_calls(reply)
+        if emit:
+            from ..chat.diagnostics import clean
+            emit("planner_decision",clean({"round":_round,"model":model,"rationale":text[:4000],"proposed_calls":calls}))
         if text and not out["rationale"]:
             out["rationale"] = text[:600]
         if not calls:

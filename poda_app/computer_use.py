@@ -423,7 +423,7 @@ def action(key:str, req:Action):
         _validate(s,req)
         s["actions"]+=1
         try:
-            result=guarded({"op":"action",**_target(s),**req.model_dump()},epoch=s["epoch"])
+            result=guarded({"op":"action",**_target(s),**req.model_dump(),"foreground":bool(s.get("foreground"))},epoch=s["epoch"])
         except HTTPException:
             s["state"]="paused"
             s["delegated"]=False
@@ -618,10 +618,18 @@ def chat_discover():
     data=guarded({"op":"apps"})
     return {"ok":True,"result":{"apps":[a for a in data["apps"] if a["bundle"] not in TCC_BUNDLES]},"verification":"Listed running app identities only; no window content inspected."}
 
-def chat_find_window(label):
+def chat_find_window(label,project_root=None):
     _owner()
     if not label or len(label)>120: raise PermissionError("Specify an application name.")
-    return {"ok":True,"result":guarded({"op":"find_window","label":label}),"verification":"Matched requested application name against local window metadata only."}
+    payload={"op":"find_window","label":label}
+    if project_root:
+        from .agent import grants
+        folder,_=grants.resolve(project_root,"read")
+        if not folder.is_dir(): raise PermissionError("Launcher project folder no longer exists.")
+        payload["project_root"]=str(folder)
+    result=guarded(payload)
+    count=len(result.get("apps",[]))
+    return {"ok":True,"result":result,"verification":f"Window metadata lookup: {count} matching window(s) for requested name."}
 
 def chat_windows(bundle,pid):
     _owner()
