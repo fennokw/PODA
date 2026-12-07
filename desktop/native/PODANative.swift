@@ -91,6 +91,17 @@ func graphicalWindows(_ pid: pid_t? = nil, hitTest: Bool = false, includeOffscre
     // layer. Admit only a substantial visible window belonging to that PID.
     return graphicalWindows(pid,hitTest:true,includeOffscreen:includeOffscreen).filter{$0.bounds.width>=240 && $0.bounds.height>=160}
 }
+// The same exact-window resolver is used by observation, capture and input.
+func exactWindow(_ pid:pid_t,_ id:CGWindowID)->GraphicalWindow? {
+    let raw=CGWindowListCopyWindowInfo([.optionAll,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] ?? []
+    guard let entry=raw.first(where:{($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value==id &&
+                                    ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value==pid}),
+          let rect=entry[kCGWindowBounds as String] as? NSDictionary,
+          let bounds=CGRect(dictionaryRepresentation:rect as CFDictionary) else{return nil}
+    return GraphicalWindow(id:id,pid:pid,title:entry[kCGWindowName as String] as? String ?? "",
+                           bounds:bounds,layer:(entry[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0,
+                           ownerName:entry[kCGWindowOwnerName as String] as? String ?? "unknown")
+}
 func axBounds(_ e: AXUIElement) -> CGRect? {
     guard let p=attr(e,"AXPosition"),let s=attr(e,"AXSize"),
           CFGetTypeID(p)==AXValueGetTypeID(),CFGetTypeID(s)==AXValueGetTypeID() else { return nil }
@@ -135,7 +146,7 @@ func geometry(_ w:GraphicalWindow)->String {
     guard #available(macOS 14.0, *) else { try fail("Window previews require macOS 14 or later.") }
     guard CGPreflightScreenCaptureAccess() else { try fail("Allow Screen Recording for PODA in System Settings before capturing a window.") }
     let content=try await SCShareableContent.excludingDesktopWindows(true,onScreenWindowsOnly:false)
-    guard let selected=content.windows.first(where:{$0.windowID==w.id && $0.owningApplication?.processID==w.pid}) else { try fail("Selected window is unavailable for capture.") }
+    guard let selected=content.windows.first(where:{$0.windowID==w.id && $0.owningApplication?.processID==w.pid}) else { try fail("ScreenCaptureKit does not expose this authorized window for capture. It may be minimized or not rendered; no input sent.") }
     let filter=SCContentFilter(desktopIndependentWindow:selected)
     let conf=SCStreamConfiguration()
     let scale=min(1.0,1200.0/max(max(selected.frame.width,selected.frame.height),1))
@@ -200,27 +211,6 @@ func stableTextAnchor(_ image:CGImage,_ req:[String:Any],_ x:Double,_ y:Double)-
             "width":image.width,"height":image.height,"window":"cg:"+String(w.id),"geometry":geometry(w),
             "tiles":(0..<(tileCount*tileCount)).map{tileSignature(image,$0%tileCount,$0/tileCount)?.base64EncodedString() ?? ""}]
 }
-@MainActor func prepareApprovedWindow(_ w:GraphicalWindow,_ app:NSRunningApplication) async throws {
-    // Foreground authorization is supplied by the backend's live window grant.
-    // Do not fight a human holding the mouse or activate a different process.
-    for _ in 0..<20 {
-        if !CGEventSource.buttonState(.hidSystemState,button:.left) && !CGEventSource.buttonState(.hidSystemState,button:.right) {break}
-        try await Task.sleep(nanoseconds:100_000_000)
-    }
-    guard !CGEventSource.buttonState(.hidSystemState,button:.left),
-          !CGEventSource.buttonState(.hidSystemState,button:.right) else {
-        try fail("NO_INPUT_RETRY:busy: Mouse held while preparing foreground window. No input sent.")
-    }
-    if NSWorkspace.shared.frontmostApplication?.processIdentifier != w.pid {
-        _=app.activate(options: [])
-    }
-    if AXIsProcessTrusted() {
-        let ax=AXUIElementCreateApplication(w.pid)
-        let candidates=elements(ax,"AXWindows").filter{matchesAX($0,w)}
-        if candidates.count==1 { _=AXUIElementPerformAction(candidates[0],kAXRaiseAction as CFString) }
-    }
-    try await Task.sleep(nanoseconds:350_000_000)
-}
 @MainActor func pointer(_ req:[String:Any],_ w:GraphicalWindow,_ app:NSRunningApplication) async throws -> [String:Any] {
     // Background input is process-targeted regardless of per-action approval.
     // Both paths verify the exact window and current control pixels.
@@ -269,7 +259,7 @@ func stableTextAnchor(_ image:CGImage,_ req:[String:Any],_ x:Double,_ y:Double)-
         return (!foreground || focused) && (!focused || !mouseHeld())
     }
     guard inputSafe(),
-          let fresh=graphicalWindows(w.pid,hitTest:true,includeOffscreen:true).first(where:{$0.id==w.id}),geometry(fresh)==geometry(w) else{try fail("NO_INPUT_RETRY:geometry: Target window changed or is in use. No input sent.")}
+          let fresh=exactWindow(w.pid,w.id),geometry(fresh)==geometry(w) else{try fail("NO_INPUT_RETRY:geometry: Target window changed or is in use. No input sent.")}
     let freshImage=try await windowImage(fresh)
     // Animated neighboring pixels can change without moving a text control.
     // Accept a uniquely reidentified OCR anchor at the exact approved point,
@@ -285,7 +275,7 @@ func stableTextAnchor(_ image:CGImage,_ req:[String:Any],_ x:Double,_ y:Double)-
     // Verify occlusion, including nonzero-layer overlays and menus.
     let zOrder=graphicalWindows(foreground ? nil : w.pid,hitTest:true)
     let targets=gesture=="drag" ? points : [point]
-    guard inputSafe(),let current=graphicalWindows(w.pid,hitTest:true,includeOffscreen:true).first(where:{$0.id==w.id}),geometry(current)==geometry(w) else{
+    guard inputSafe(),let current=exactWindow(w.pid,w.id),geometry(current)==geometry(w) else{
         try fail("NO_INPUT_RETRY:geometry: Target changed before input. No input sent.")
     }
     var usePIDFallback=false
@@ -308,7 +298,13 @@ func stableTextAnchor(_ image:CGImage,_ req:[String:Any],_ x:Double,_ y:Double)-
     guard let source=CGEventSource(stateID:.privateState) else{try fail("Cannot create private event source.")}
     func dispatch(_ event:CGEvent) {
         if foreground && !usePIDFallback { event.post(tap:.cghidEventTap) }
-        else { event.postToPid(w.pid) }
+        else {
+            // Bind the event to both the intended window and process. This is
+            // not a global HID event and does not move the physical cursor.
+            event.setIntegerValueField(.mouseEventWindowUnderMousePointer,value:Int64(w.id))
+            event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent,value:Int64(w.id))
+            event.postToPid(w.pid)
+        }
     }
     func send(_ type:CGEventType,_ p:CGPoint,_ count:Int64=1) throws {
         guard let event=CGEvent(mouseEventSource:source,mouseType:type,mouseCursorPosition:p,mouseButton:.left) else{try fail("Cannot create mouse event.")}
@@ -450,7 +446,7 @@ func accessibilityDenied() throws -> Never {
               local.bundleIdentifier==bundle,let executable=local.executableURL,
               FileManager.default.isExecutableFile(atPath:executable.path) else {try fail("Installed application identity or executable changed.")}
         let config=NSWorkspace.OpenConfiguration()
-        config.activates=true
+        config.activates=false
         let app=try await NSWorkspace.shared.openApplication(at:url,configuration:config)
         guard app.bundleIdentifier==bundle else {try fail("Launched application identity could not be verified.")}
         return ["bundle":bundle,"pid":Int(app.processIdentifier),"submitted":true,"verified":true,"detail":"Application process is running; discover its windows next."]
@@ -483,9 +479,11 @@ func accessibilityDenied() throws -> Never {
     } else { windows=[] }
     let titles = windows.map { string($0,"AXTitle") }
     let graphics = graphicalWindows(pid_t(pid),includeOffscreen:true)
+    let onscreenIDs=Set(graphicalWindows(pid_t(pid),hitTest:true).map{$0.id})
     var choices: [[String:Any]] = graphics.map { w in
         ["id":"cg:"+String(w.id), "title":w.title.isEmpty ? "\(app.localizedName ?? bundle) — Window \(w.id)" : w.title,
-         "source":"window-server", "width":Int(w.bounds.width),"height":Int(w.bounds.height)]
+         "source":"window-server", "width":Int(w.bounds.width),"height":Int(w.bounds.height),
+         "onscreen":onscreenIDs.contains(w.id),"layer":w.layer]
     }
     for (i,w) in windows.enumerated() {
         let title=titles[i]
@@ -506,19 +504,9 @@ func accessibilityDenied() throws -> Never {
     var selectedCG: GraphicalWindow?
     if selectedID.hasPrefix("cg:") {
         guard let number=UInt32(selectedID.dropFirst(3)) else { try fail("Invalid graphical window identity.") }
-        // Do not re-run discovery eligibility filters for an already approved ID.
-        // The process was verified above. A change of focus/layer/alpha must not
-        // silently replace the window or invalidate its identity.
-        let raw=CGWindowListCopyWindowInfo([.optionAll,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] ?? []
-        let entry=raw.first { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value==number &&
-                              ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value==pid_t(pid) }
-        guard let entry=entry,let rect=entry[kCGWindowBounds as String] as? NSDictionary,
-              let bounds=CGRect(dictionaryRepresentation:rect as CFDictionary) else {
+        guard let w=exactWindow(pid_t(pid),number) else {
             try fail("Selected graphical window identity no longer exists for the approved process. No input sent; rediscover the window.")
         }
-        let w=GraphicalWindow(id:number,pid:pid_t(pid),title:entry[kCGWindowName as String] as? String ?? "",
-            bounds:bounds,layer:(entry[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0,
-            ownerName:entry[kCGWindowOwnerName as String] as? String ?? "unknown")
         selectedCG=w
         let matches=windows.filter{matchesAX($0,w)}
         if matches.count==1 { selectedAX=matches.first }
@@ -553,14 +541,22 @@ func accessibilityDenied() throws -> Never {
     let title=selectedCG?.title ?? selectedAX.map{string($0,"AXTitle")} ?? ""
     if op == "capture" {
         guard let w=selectedCG else { try fail("Select a WindowServer window to capture it.") }
-        if req["prepare_foreground"] as? Bool == true {
-            try await prepareApprovedWindow(w,app)
-            guard let fresh=graphicalWindows(w.pid).first(where:{$0.id==w.id}) else{
-                try fail("Authorized window disappeared while preparing foreground capture.")
+        // ScreenCaptureKit captures the selected window, not the active display.
+        // Observation must never activate or raise any application.
+        for attempt in 0..<3 {
+            guard let fresh=exactWindow(w.pid,w.id) else {
+                try fail("Selected graphical window identity no longer exists for the approved process. No input sent; rediscover the window.")
             }
-            return try await capture(fresh)
+            do {
+                let shot=try await capture(fresh)
+                if let current=exactWindow(w.pid,w.id), geometry(current)==geometry(fresh) { return shot }
+                if attempt==2 {try fail("Window geometry changed during capture. No input sent.")}
+            } catch {
+                if attempt==2 || !CGPreflightScreenCaptureAccess() {throw error}
+            }
+            try await Task.sleep(nanoseconds:200_000_000)
         }
-        return try await capture(w)
+        try fail("Window capture remained unstable. No input sent.")
     }
     if op == "point" {
         guard CGPreflightPostEventAccess() else {

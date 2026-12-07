@@ -9,9 +9,13 @@ def launch_text(message):
 def project_launcher_name(message):
     """Explicit request to run a named app via a .command file, not source text."""
     text=launch_text(message)
-    match=re.match(r"^\s*(?:please\s+)?(?:open|launch|start|run)\s+(?:up\s+)?(.{1,100}?)\s+(?:using|via|with|from|in)\s+(?:the\s+)?(?:[\w.-]+)?\.command\b",text,re.I)
+    match=re.match(r"^\s*(?:please\s+)?(?:open|launch|start|run)\s+(?:up\s+)?(.{1,100}?)\s+(?:using|via|with|from|in)\s+(?:the\s+)?(?:(?:[\w.-]+)?\.command\b|command\s+(?:file|launcher)\b)",text,re.I)
     if not match: return ""
     return match.group(1).strip("\"“”' ")
+
+def background_requested(message):
+    """Explicit user preference; never infer foreground permission from UI text."""
+    return bool(re.search(r"\b(?:in the background|background[- ]only|work in background|without (?:stealing|taking|changing) (?:my )?focus|without bringing (?:it|the (?:app|window)) (?:forward|to the foreground)|do not (?:activate|focus|bring forward))\b",message or "",re.I))
 
 def launcher_request(message):
     """Extract a literal launcher only from an explicit current launch request."""

@@ -9,6 +9,7 @@ import base64
 import re
 import math
 from contextvars import ContextVar
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -35,6 +36,8 @@ _TTL = 900
 LOCAL_APPS = {"com.apple.calculator", "com.apple.TextEdit"}
 MAX_ACTIONS = 50
 CHAT_SCOPE = ContextVar("native_chat_scope",default=None)
+# An explicit approval is bound to a single reviewed input, not a persistent focus grant.
+FOREGROUND_SCOPE = ContextVar("native_foreground_scope",default=None)
 # Graphical editing is explicitly authorized, not silently enabled for a new app.
 GRAPHICAL_TTL = 180
 SANDBOX = Path("/usr/bin/sandbox-exec")
@@ -122,7 +125,7 @@ def _target(s):
 
 def _public(s):
     return {**{k:s[k] for k in ("id","bundle","pid","window","mode","state","actions","objective","history","owner","label")},
-            "delegated":bool(s.get("delegated")),"foreground":bool(s.get("foreground"))}
+            "delegated":bool(s.get("delegated")),"foreground":False,"background_only":bool(s.get("background_only"))}
 
 @router.get("")
 def status():
@@ -133,7 +136,7 @@ def status():
 
 # Only reset these application identities and computer-use services. Never
 # reset TCC globally, edit its database, or remove PODA's persistent data.
-from .agent.native_routing import TCC_BUNDLES, launcher_request, launcher_app_name, app_name_matches, preflight_failure, project_launcher_name, project_folder_matches
+from .agent.native_routing import TCC_BUNDLES, launcher_request, launcher_app_name, app_name_matches, preflight_failure, project_launcher_name, project_folder_matches, background_requested
 TCC_SERVICES = ("Accessibility", "PostEvent", "ScreenCapture")
 
 @router.post("/permissions/reset")
@@ -264,7 +267,7 @@ def _start(req,owner,*,replace=False,expected_epoch=None):
             raise HTTPException(409,"Computer Use was stopped.")
         key = uuid.uuid4().hex
         s = {**data,"id":key,"state":"active","expires":time.monotonic()+_TTL,
-             "snapshot":view["snapshot"],"elements":view["elements"],"actions":0,"history":[],"pending":None,"epoch":epoch,"owner":owner,"label":view.get("title") or req.window,"visual":None}
+             "snapshot":view["snapshot"],"elements":view["elements"],"actions":0,"history":[],"pending":None,"epoch":epoch,"owner":owner,"label":view.get("title") or req.window,"visual":None,"background_only":background_requested(req.objective)}
         if replace:
             for old in [k for k,v in _SESSIONS.items() if v["owner"]==owner]:
                 _SESSIONS.pop(old,None)
@@ -318,7 +321,9 @@ def capture(key:str):
         s=_get(key)
         if s["state"]!="active":
             raise HTTPException(409,"Resume the authorized window first.")
-        shot=guarded({"op":"capture",**_target(s),"prepare_foreground":bool(s.get("foreground"))},epoch=s["epoch"])
+        # Capturing an authorized window is always non-activating. Even an
+        # approved foreground input must not turn later observations into raises.
+        shot=guarded({"op":"capture",**_target(s),"prepare_foreground":False},epoch=s["epoch"])
         frame={"geometry":shot["geometry"],"tiles":shot.get("tiles",[]),"ocr":shot.get("ocr","")}
         pending=s.pop("pending_observation",None)
         if pending:
@@ -427,7 +432,7 @@ def action(key:str, req:Action):
         _validate(s,req)
         s["actions"]+=1
         try:
-            result=guarded({"op":"action",**_target(s),**req.model_dump(),"foreground":bool(s.get("foreground"))},epoch=s["epoch"])
+            result=guarded({"op":"action",**_target(s),**req.model_dump(),"foreground":False},epoch=s["epoch"])
         except HTTPException:
             s["state"]="paused"
             s["delegated"]=False
@@ -482,13 +487,24 @@ def enable_delegation(owner, scope):
         s["expires"]=time.monotonic()+_TTL
         return True
 
-def enable_foreground(owner,scope):
+def request_background(owner):
     with _LOCK:
         s=active_session(owner)
-        if not s or s["id"]!=scope or s["mode"]!="graphical":
-            return False
-        s["foreground"]=True
-        return True
+        if s:
+            s["background_only"]=True
+            s["foreground"]=False
+
+@contextmanager
+def foreground_action(owner,scope):
+    with _LOCK:
+        s=active_session(owner)
+        if not s or s["id"]!=scope or s["mode"]!="graphical" or s.get("background_only"):
+            raise ValueError("Foreground input is not authorized for this background-only or expired window grant.")
+    token=FOREGROUND_SCOPE.set((owner,scope))
+    try:
+        yield
+    finally:
+        FOREGROUND_SCOPE.reset(token)
 
 def delegation_allowed(owner, step, objective):
     with _LOCK:
@@ -544,7 +560,7 @@ def discover_project_launchers(name):
             if project_folder_matches(name,folder.name):
                 # Only real launchers at project root or scripts/; no tests,
                 # generated examples, dependencies, or recursive source search.
-                for base in (folder,folder/"scripts"):
+                for base in (folder,folder/"scripts",*(child for child in folder.iterdir() if not child.is_symlink() and child.is_dir() and project_folder_matches(name,child.name))):
                     if base.is_symlink() or not base.is_dir(): continue
                     for p in base.glob("*.command"):
                         if p.is_symlink() or re.match(r"^(?:install|setup|uninstall|reset|test|update|build)(?:[-_. ]|$)",p.stem,re.I): continue
@@ -581,7 +597,7 @@ def chat_launch_script(path,sha256,ticket):
         if epoch!=current_epoch(): raise PermissionError("Computer Use was stopped.")
         if launcher_metadata(path)!={"path":path,"sha256":sha256}:
             raise PermissionError("Launcher changed after approval. Review a fresh proposal.")
-        result=subprocess.run(["/usr/bin/open","-a","Terminal",path],capture_output=True,text=True,timeout=15)
+        result=subprocess.run(["/usr/bin/open","-g","-a","Terminal",path],capture_output=True,text=True,timeout=15)
     if result.returncode:
         return {"ok":False,"error":result.stderr[:500],"verification":"macOS did not accept the launcher."}
     return {"ok":True,"result":{"path":path,"submitted":True,"verified":False},
@@ -746,8 +762,9 @@ def graphical_action(key:str,req:Point):
             not visual or req.visual_id!=visual["id"] or time.monotonic()-visual["at"]>GRAPHICAL_TTL or
             s["actions"]>=MAX_ACTIONS or not _valid_point(req)):
             raise HTTPException(409,"Graphical approval or window preview expired. Capture a new preview.")
+        foreground=FOREGROUND_SCOPE.get()==(s["owner"],key) and not s.get("background_only")
         payload={"op":"point",**_target(s),"geometry":visual["geometry"],"x":req.x,"y":req.y,"action":req.gesture,
-                 "patch":_tile(visual,req.x,req.y),"delta":req.delta,"delegated":bool(not s.get("foreground")),"foreground":bool(s.get("foreground"))}
+                 "patch":_tile(visual,req.x,req.y),"delta":req.delta,"delegated":not foreground,"foreground":foreground}
         anchor=visual.get("anchor")
         if anchor and req.gesture in {"click","double_click"}:
             payload["anchor"]=anchor
@@ -764,7 +781,7 @@ def graphical_action(key:str,req:Point):
             code=preflight_failure(exc.detail)
             if code and s["epoch"]==_STOP_EPOCH:
                 previous=s.get("preflight_failure") or {}
-                s["preflight_failure"]={"code":code,"attempts":previous.get("attempts",0)+1,
+                s["preflight_failure"]={"code":code,"attempts":previous.get("attempts",0)+1,"foreground":foreground,
                     "x":req.x,"y":req.y,"reason":req.reason,"gesture":req.gesture,"detail":str(exc.detail)[:300]}
                 s["history"].append({"action":req.gesture,"submitted":False,"verified":False,"detail":str(exc.detail)[:240]})
             else:

@@ -334,7 +334,11 @@
     const checkpointBox = el('div', { class: 'stack-sm', hidden: true }, el('h3', {}, 'Workflow checkpoints'));
     inspector.append(checkpointBox);
     const nativeLog=el('div',{class:'stack-sm'});
-    const nativePanel=el('section',{class:'stack-sm',hidden:true},el('h3',{},'Computer Use · Live activity'),el('p',{class:'small muted'},'PODA works on the authorized window. Input delivery is verified by subsequent observations.'),nativeLog,
+    const nativePermissions=el('p',{class:'small muted',role:'status'},'Native permissions have not been checked.');
+    const showNativePermissions=(driver)=>{nativePermissions.textContent=driver?.helper_path?'Accessibility: '+(driver.trusted?'allowed':'not allowed')+' · Screen Recording: '+(driver.screen_recording?'allowed':'not allowed')+' · Input events: '+(driver.post_events?'allowed':'not allowed'):'Native helper unavailable.';};
+    const nativePanel=el('section',{class:'stack-sm',hidden:true},el('h3',{},'Computer Use · Live activity'),el('p',{class:'small muted'},'Background control is the default. Input delivery is verified by subsequent observations.'),nativePermissions,
+      el('div',{class:'row'},el('button',{type:'button',class:'btn btn-sm',onclick:async()=>{try{showNativePermissions((await api('/computer-use')).driver);}catch(e){nativePermissions.textContent=errorDetail(e).message;}}},'Check permissions'),
+      el('button',{type:'button',class:'btn btn-sm',onclick:async()=>{try{showNativePermissions(await api('/computer-use/permissions/request',{method:'POST'}));}catch(e){nativePermissions.textContent=errorDetail(e).message;}}},'Request missing permissions')),nativeLog,
       el('button',{type:'button',class:'btn btn-danger btn-sm',onclick:async()=>{
         try{await api('/computer-use/stop-all',{method:'POST'});nativeActivity('Stopped · authorization revoked');}
         catch(e){toast(errorDetail(e).message,'danger');}
@@ -901,7 +905,7 @@
                 for(const w of data.windows||[])chooser.append(el('button',{type:'button',class:'btn btn-sm',onclick:async()=>{
                   if(askState.controller){toast('Wait for the current response to finish first.','warn');return;}
                   chooser.remove();await send(data.objective+' [window: '+w.id+']');
-                }},w.title));
+                }},w.title+(w.width&&w.height?` · ${w.width}×${w.height}`:'')+(w.onscreen===false?' · Offscreen':'')+` · ${w.id}`));
                 wrap.append(chooser);break;
               }
               case 'proposal':
@@ -1012,7 +1016,7 @@
       if (status === 'pending') {
         if(nativeStep){
           const args=nativeStep.args||{};
-          card.append(el('p',{class:'small muted'},nativeAccess?'Approval allows this exact application operation only. A window session lasts 15 minutes and is bound to this chat; authorizing another window replaces the previous scope. Other apps may independently sync data.':'Review the exact operation. A graphical action may bring the app to the foreground. No screenshot is sent outside PODA.'));
+          card.append(el('p',{class:'small muted'},nativeAccess?'Approval allows this exact application operation only. A window session lasts 15 minutes and is bound to this chat; authorizing another window replaces the previous scope. Other apps may independently sync data.':'Review the exact operation. Background capture and input do not request focus. Foreground input requires separate approval. No screenshot is sent outside PODA.'));
           if(nativeStep.tool==='desktop_native_action'&&args.action_name==='set_text')card.append(el('pre',{},args.text||''));
           if(nativeStep.tool==='desktop_native_point'){
             const preview=el('div',{class:'native-point-preview'},el('p',{class:'small muted'},'Loading the exact local preview…'));
@@ -1029,7 +1033,7 @@
         const approve = el('button', { class: 'btn btn-primary btn-sm',disabled:nativeStep?.tool==='desktop_native_point' }, nativeAccess?'Allow access and continue':nativeStep?'Approve local action':'Approve and run');
         const reject = el('button', { class: 'btn btn-ghost btn-sm' }, 'Reject');
         if(nativeStep && !['desktop_native_launch','desktop_native_launch_script'].includes(nativeStep.tool) && nativeStep.args?.mode!=='observe')card.append(el('label',{class:'check'},autoOk,'Auto-OK routine actions for this chat and authorized window (15 min idle expiry). Risky or ambiguous actions still require review. Delegated graphical control may not work in every app.'));
-        if(nativeStep&&(nativeStep.tool==='desktop_native_point'||nativeStep.tool==='desktop_native_connect'&&nativeStep.args?.mode==='graphical'))card.append(el('label',{class:'check'},foregroundOk,nativeStep.foreground_required?'Required for this recovery: allow PODA to bring the authorized app forward and use foreground input.':'Allow foreground input in this authorized window (recommended for custom-rendered apps; may interrupt your current app).'));
+        if(nativeStep?.tool==='desktop_native_point'&&nativeStep.foreground_required)card.append(el('label',{class:'check'},foregroundOk,'Allow foreground input for this one recovery action only (may interrupt your current app).'));
         if(!nativeStep&&(data.steps||[]).length===1&&['fs_move','fs_trash'].includes(data.steps[0].tool))card.append(el('label',{class:'field'},el('span',{class:'label'},'Approval duration (Broad local access only)'),localApproval));
         if(!nativeStep)card.append(el('label',{class:'check'},continueOk,'Continue the original task after this approved checkpoint. Further protected actions still require approval.'));
         async function decide(approved) {

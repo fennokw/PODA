@@ -567,8 +567,13 @@ def approve(proposal_id: str, *, auto_ok: bool = False, delegated: bool = False,
     native_steps=prop["plan"].get("steps",[])
     if any(step.get("foreground_required") for step in native_steps) and (delegated or not foreground):
         raise ValueError("This recovery requires explicit foreground control permission.")
-    if foreground and (delegated or not prop["plan"].get("native") or len(native_steps)!=1 or native_steps[0]["tool"] not in {"desktop_native_point","desktop_native_connect"}):
+    if foreground and (delegated or not prop["plan"].get("native") or len(native_steps)!=1 or native_steps[0]["tool"] != "desktop_native_point"):
         raise ValueError("Foreground control is restricted to explicitly approved native windows.")
+    if foreground:
+        from .. import computer_use as native
+        scope=native.active_session(prop["session_id"])
+        if not scope or scope.get("background_only") or scope["id"]!=native_steps[0]["args"].get("scope"):
+            raise ValueError("Foreground input is not authorized for this background-only or expired window grant.")
     if delegated:
         from .. import computer_use as native
         if len(native_steps)!=1 or not prop["plan"].get("native") or not native.delegation_allowed(prop["session_id"],native_steps[0],prop["plan"].get("message","")):
@@ -583,10 +588,6 @@ def approve(proposal_id: str, *, auto_ok: bool = False, delegated: bool = False,
     status = "interrupted"
     try:
         for step in prop["plan"].get("steps", []):
-            if foreground and step["tool"]=="desktop_native_point":
-                from .. import computer_use as native
-                if not native.enable_foreground(prop["session_id"],step["args"]["scope"]):
-                    raise ValueError("Foreground window authorization expired.")
             if delegated and not native.delegation_allowed(prop["session_id"],step,prop["plan"].get("message","")):
                 raise ValueError("Delegation was revoked before execution.")
             if step['tool'].startswith('notion_calendar_'):
@@ -602,6 +603,10 @@ def approve(proposal_id: str, *, auto_ok: bool = False, delegated: bool = False,
                     raise ValueError('The selected calendar changed. Prepare a new task update.')
                 with calendar_service.bound(destination):
                     run = tools.execute(step['tool'],step['args'],approved=True,session_id=prop.get('session_id'))
+            elif foreground and step["tool"]=="desktop_native_point":
+                from .. import computer_use as native
+                with native.foreground_action(prop["session_id"],step["args"]["scope"]):
+                    run = tools.execute(step["tool"],step["args"],approved=True,session_id=prop.get("session_id"))
             else:
                 run = tools.execute(step['tool'],step['args'],approved=True,session_id=prop.get('session_id'))
             receipt = run["receipt"]
@@ -616,9 +621,6 @@ def approve(proposal_id: str, *, auto_ok: bool = False, delegated: bool = False,
             status = "executed"
     finally:
         _transition(proposal_id, "running", status, receipt_ids)
-    if foreground and status=="executed" and native_steps[0]["tool"]=="desktop_native_connect" and results:
-        from .. import computer_use as native
-        native.enable_foreground(prop["session_id"],(results[0].get("result") or {}).get("session_id"))
     if local_approval in {"15m","chat"} and status=="executed" and len(native_steps)==1:
         from . import grants
         for step in native_steps:
