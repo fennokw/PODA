@@ -222,7 +222,7 @@ func stableTextAnchor(_ image:CGImage,_ req:[String:Any],_ x:Double,_ y:Double)-
     try await Task.sleep(nanoseconds:350_000_000)
 }
 @MainActor func pointer(_ req:[String:Any],_ w:GraphicalWindow,_ app:NSRunningApplication) async throws -> [String:Any] {
-    // Delegated input is process-targeted; supervised mode may activate the app.
+    // Background input is process-targeted regardless of per-action approval.
     // Both paths verify the exact window and current control pixels.
     let delegated=req["delegated"] as? Bool == true
     let foreground=req["foreground"] as? Bool == true && !delegated
@@ -509,7 +509,7 @@ func accessibilityDenied() throws -> Never {
         // Do not re-run discovery eligibility filters for an already approved ID.
         // The process was verified above. A change of focus/layer/alpha must not
         // silently replace the window or invalidate its identity.
-        let raw=CGWindowListCopyWindowInfo(.optionIncludingWindow,number) as? [[String:Any]] ?? []
+        let raw=CGWindowListCopyWindowInfo([.optionAll,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] ?? []
         let entry=raw.first { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value==number &&
                               ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value==pid_t(pid) }
         guard let entry=entry,let rect=entry[kCGWindowBounds as String] as? NSDictionary,
