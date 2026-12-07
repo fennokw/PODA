@@ -435,12 +435,18 @@ def action(key:str, req:Action):
         s["actions"]+=1
         try:
             result=guarded({"op":"action",**_target(s),**req.model_dump(),"foreground":False},epoch=s["epoch"])
-        except HTTPException:
-            s["state"]="paused"
-            s["delegated"]=False
-            s["foreground"]=False
+        except HTTPException as exc:
             s["snapshot"]=""
+            # The helper rejects these checks BEFORE performing AXPress/AXSet.
+            # Preserve the scope so the planner can refresh or switch transport.
+            if "Interface changed or element unavailable. Observe again." in str(exc.detail) or "NO_AX_INPUT_RETRY:" in str(exc.detail):
+                s["semantic_preflight"]={"element":req.element,"action":req.action,"detail":str(exc.detail)[:300]}
+            else:
+                s["state"]="paused"
+                s["delegated"]=False
+                s["foreground"]=False
             raise
+        s.pop("semantic_preflight",None)
         s["snapshot"]=""
         if s.get("delegated"): s["expires"]=time.monotonic()+_TTL
         s["history"].append({"action":req.action,"submitted":bool(result.get("submitted")),
@@ -479,6 +485,9 @@ def current_epoch():
 # Delegation is enabled only by the interactive approval endpoint, never by
 # a model or an application screenshot. It is scoped to one live window/chat.
 _DELEGATION_RISK = re.compile(r"\b(?:delet\w*|trash|erase|remove|discard|destroy|mov\w*|renam\w*|replac\w*|overwrit\w*|format|export|import|send|share|upload|publish|purchase|password|credentials|sign[ -]?in|checkout|cloud|account|install|terminal|script|execute|command|transfer|sync|permission|quit|close|reset)\b",re.I)
+# Master approval applies to the actual operation, not incidental words in the
+# objective (e.g. "command file", "rig setup", or "move the playhead").
+_MASTER_CONTROL_RISK = re.compile(r"\b(?:delet\w*|trash|erase|destroy|format disk|password|credentials|sign[ -]?in|checkout|purchase|upload|publish|send (?:email|message|file)|share (?:file|document)|install software|change permissions|reset all)\b",re.I)
 _DELEGATION_BLOCKED_APPS = {"com.apple.finder","com.apple.Terminal","com.apple.systempreferences","com.apple.systemsettings","com.apple.ScriptEditor2","com.apple.ActivityMonitor"}
 def enable_delegation(owner, scope):
     with _LOCK:
@@ -513,7 +522,7 @@ def delegation_allowed(owner, step, objective, *, master=False):
         s=active_session(owner)
         args=step.get("args",{})
         if (step.get("foreground_required") or not s or (not master and not s.get("delegated")) or s["id"]!=args.get("scope") or
-            s["bundle"] in _DELEGATION_BLOCKED_APPS or _DELEGATION_RISK.search(objective or "")):
+            s["bundle"] in _DELEGATION_BLOCKED_APPS or (not master and _DELEGATION_RISK.search(objective or ""))):
             return False
         # Drags may move files or objects. Keep them individually reviewed.
         if step["tool"]=="desktop_native_point":
@@ -522,14 +531,14 @@ def delegation_allowed(owner, step, objective, *, master=False):
             reason=args.get("reason","")
             if args.get("gesture")=="key" and args.get("key") not in {"tab","space","left","right","up","down","home","end","pageup","pagedown","escape"}: return False
             v=s.get("visual") or {}
-            return bool(reason and not _DELEGATION_RISK.search(reason) and
+            return bool(reason and not (_MASTER_CONTROL_RISK if master else _DELEGATION_RISK).search(reason) and
                         v.get("id")==args.get("visual_id") and v.get("proposal"))
         if step["tool"]=="desktop_native_action":
             node=next((n for n in s["elements"] if n["id"]==args.get("element")),None)
             if not node or args.get("action_name") not in ({"press","set_text"} if master else {"press"}):
                 return False
             label=" ".join(str(node.get(k) or "") for k in ("title","description"))
-            return bool(label.strip() and not _DELEGATION_RISK.search(label))
+            return bool(label.strip() and not (_MASTER_CONTROL_RISK if master else _DELEGATION_RISK).search(label))
         return False
 
 def revoke_delegations():
@@ -766,7 +775,7 @@ def chat_observe():
     s=_chat_session()
     view=observe(s["id"])
     return {"ok":True,"result":{"session_id":s["id"],"snapshot":view["snapshot"],
-        "window":view["window"],"elements":view["elements"][:35],"graphical":view.get("graphical",False)},
+        "window":view["window"],"elements":view["elements"][:100],"graphical":view.get("graphical",False)},
         "verification":"Read the currently authorized window locally."}
 
 def chat_action(scope, snapshot, element, action_name, text=""):
@@ -810,6 +819,11 @@ def _tile(visual,x,y):
     if len(tiles)!=256 or not tiles[index]:
         raise HTTPException(409,"The selected control has no current pixel fingerprint.")
     return tiles[index]
+
+def recoverable_semantic_failure(owner,scope):
+    with _LOCK:
+        s=active_session(owner)
+        return dict(s["semantic_preflight"]) if s and s["id"]==scope and s.get("semantic_preflight") else None
 
 def recoverable_point_failure(owner,scope):
     with _LOCK:
