@@ -645,6 +645,9 @@ def approve(proposal_id: str, *, auto_ok: bool = False, delegated: bool = False,
     if status=="failed" and len(native_steps)==1 and native_steps[0]["tool"]=="desktop_native_point":
         from .. import computer_use as native
         recoverable=bool(native.recoverable_point_failure(prop["session_id"],native_steps[0]["args"]["scope"]))
+    if status=="failed" and len(native_steps)==1 and native_steps[0]["tool"]=="desktop_native_action":
+        from .. import computer_use as native
+        recoverable=bool(native.recoverable_semantic_failure(prop["session_id"],native_steps[0]["args"]["scope"]))
     if status=="failed" and len(native_steps)==1 and native_steps[0]["tool"]=="desktop_native_connect":
         # Only metadata/observation failed. No mutation was sent. A fresh
         # proposal must still be approved and must not silently bind a new ID.

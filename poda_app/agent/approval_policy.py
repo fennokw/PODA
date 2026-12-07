@@ -26,6 +26,7 @@ def set_enabled(enabled):
 
 # Local operations only. Destructive actions, arbitrary script execution,
 # credential/security changes and external communications retain review.
+# Explicitly requested and granted .command launchers are not arbitrary scripts.
 LOCAL_TOOLS={"sandbox_write","fs_write","fs_edit","repository_worktree"}
 
 def permits(proposal):
@@ -53,8 +54,11 @@ def permits(proposal):
             s=native.active_session(owner)
             return bool(s and s["bundle"]==virtualdj_local.BUNDLE and s["id"]==args.get("scope") and args.get("ticket") and virtualdj_local.config()["enabled"])
         if name=="desktop_native_launch_script":
-            # Explicitly requested script execution still needs individual review.
-            return False
+            # The user explicitly requested this exact launcher or named project.
+            # Its one-use ticket, execution grant and hash are rechecked by the handler.
+            objective=plan.get("message","")
+            return bool(args.get("ticket") and args.get("sha256") and
+                        (native.launcher_request(objective) or native.project_launcher_name(objective)))
         return native.delegation_allowed(owner,step,plan.get("message",""),master=True)
     return all(step.get("tool") in LOCAL_TOOLS for step in steps)
 

@@ -38,7 +38,7 @@
   }
   masterApproval.addEventListener('click',async()=>{
     const enabled=masterApproval.getAttribute('aria-checked')!=='true';
-    if(enabled && !await confirmDialog({title:'Enable master auto-approval?',body:'Automatically approve new routine local operations across chats until you turn this off. Protected actions, foreground input, script execution and external transfers still require review.',confirmLabel:'Enable auto-approval'}))return;
+    if(enabled && !await confirmDialog({title:'Enable master auto-approval?',body:'Automatically approve authorized local application access, explicitly requested project launchers and routine local actions across chats until you turn this off. Computer Use will continue without approval cards; unsupported or protected operations stop with an explanation. macOS permissions remain separate.',confirmLabel:'Enable auto-approval'}))return;
     masterApproval.disabled=true;
     try{
       renderMasterApproval(await api('/agent/master-approval',{method:'PUT',body:{enabled}}));

@@ -767,3 +767,75 @@ def test_virtualdj_adapter_rejects_unknown_server(monkeypatch):
     monkeypatch.setattr(vdj,"_http",lambda *a,**k:"Unrelated localhost HTTP server")
     with pytest.raises(RuntimeError,match="did not identify"):
         vdj._identity(80,None)
+
+
+def test_master_explicit_launcher_runs_without_manual_checkpoint(client,driver,monkeypatch,tmp_path):
+    from poda_app.agent import grants
+    from types import SimpleNamespace
+    script=tmp_path/"Start-Mac.command"
+    script.write_text("#!/bin/bash\nexit 0\n")
+    script.chmod(0o700)
+    monkeypatch.setattr(grants,"resolve",lambda path,need:(script,{}))
+    launches=[]
+    monkeypatch.setattr(native.subprocess,"run",lambda args,**kw:(launches.append(args) or SimpleNamespace(returncode=0,stderr="")))
+    sid=work(client)
+    client.put("/agent/master-approval",json={"enabled":True}).raise_for_status()
+    response=events(client.post("/chat/stream",json={"session_id":sid,"message":"Open VirtualDJ using "+str(script)+" and play a song"}))
+    assert launches==[["/usr/bin/open","-g","-a","Terminal",str(script)]]
+    assert not any(e=="proposal" for e,_ in response)
+    assert any(x["op"]=="point" for x in driver)
+    assert "playing" in get_event(response,"done")["answer"]
+
+
+def test_master_ax_stale_preflight_recovers_and_reports_visible_count(client,driver,monkeypatch):
+    from fastapi import HTTPException
+    from poda_app.runtime import models
+    electron={"name":"VJ Studio","bundle":"com.github.Electron","pid":8765}
+    venue={**WINDOW,"title":"VJ Studio"}
+    button={"id":"0.1","title":"Lighting setup","description":"","role":"AXButton","enabled":True,"writable":False,"actions":["AXPress"],"value":""}
+    count={"id":"0.2","title":"Delts Lighting Venue: 7 fixtures","description":"","role":"AXStaticText","enabled":True,"writable":False,"actions":[],"value":""}
+    actions=[]
+    original=native.guarded
+    def call(payload,**kw):
+        op=payload["op"]
+        if op=="apps":return {"apps":[electron]}
+        if op=="windows":return {"windows":[venue],"screen_recording":True}
+        if op=="observe":
+            return {"snapshot":"updated" if "point" in actions else "old","elements":[count] if "point" in actions else [button],"window":venue["id"],"title":venue["title"],"graphical":True,"frontmost":False}
+        if op=="action":
+            actions.append("action")
+            raise HTTPException(409,"Interface changed or element unavailable. Observe again.")
+        if op=="point":
+            actions.append("point")
+            return {"submitted":True,"verified":False,"detail":"Submitted"}
+        return original(payload,**kw)
+    monkeypatch.setattr(native,"guarded",call)
+    monkeypatch.setattr(models,"resolve",lambda *a,**k:{"model":"fixture-local-vision"})
+    def infer(messages,model,**kw):
+        if "images" in messages[-1]:
+            result={"action":"click","x":.5,"y":.6,"reason":"Open visible Lighting setup"}
+        elif "point" in actions:
+            result={"action":"done","reason":"The Delts Lighting Venue has 7 fixtures.","evidence_id":"0.2","evidence_quote":"Delts Lighting Venue: 7 fixtures"}
+        else:
+            result={"action":"press","element":"0.1","text":"irrelevant","reason":"Open lighting setup"}
+        return {"message":{"content":json.dumps(result)}}
+    monkeypatch.setattr(inference,"chat",infer)
+    sid=work(client)
+    client.put("/agent/master-approval",json={"enabled":True}).raise_for_status()
+    response=events(client.post("/chat/stream",json={"session_id":sid,"message":"Open VJ Studio and tell me how many fixtures are in Delts Lighting Venue"}))
+    assert not any(e=="proposal" for e,_ in response)
+    assert actions==["action","point"]
+    assert "7 fixtures" in get_event(response,"done")["answer"]
+
+
+def test_zoom_control_coordinates_are_relative_to_original_window():
+    from PIL import Image
+    from io import BytesIO
+    import base64
+    buf=BytesIO()
+    Image.new("RGB",(1000,500)).save(buf,format="PNG")
+    image,transform=native._zoom_control(base64.b64encode(buf.getvalue()).decode(),.33,.45)
+    left,top,width,height=transform
+    assert left+width*.5==pytest.approx(.33,abs=.002)
+    assert top+height*.5==pytest.approx(.45,abs=.003)
+    assert max(Image.open(BytesIO(base64.b64decode(image))).size)>=1000

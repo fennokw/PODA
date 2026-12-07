@@ -432,15 +432,22 @@ def action(key:str, req:Action):
     with _LOCK:
         s=_get(key)
         _validate(s,req)
+        expected=next(n for n in s["elements"] if n["id"]==req.element)
         s["actions"]+=1
         try:
-            result=guarded({"op":"action",**_target(s),**req.model_dump(),"foreground":False},epoch=s["epoch"])
-        except HTTPException:
-            s["state"]="paused"
-            s["delegated"]=False
-            s["foreground"]=False
+            result=guarded({"op":"action",**_target(s),**req.model_dump(),"expected_node":expected,"foreground":False},epoch=s["epoch"])
+        except HTTPException as exc:
             s["snapshot"]=""
+            # The helper rejects these checks BEFORE performing AXPress/AXSet.
+            # Preserve the scope so the planner can refresh or switch transport.
+            if "Interface changed or element unavailable. Observe again." in str(exc.detail) or "NO_AX_INPUT_RETRY:" in str(exc.detail):
+                s["semantic_preflight"]={"element":req.element,"action":req.action,"detail":str(exc.detail)[:300]}
+            else:
+                s["state"]="paused"
+                s["delegated"]=False
+                s["foreground"]=False
             raise
+        s.pop("semantic_preflight",None)
         s["snapshot"]=""
         if s.get("delegated"): s["expires"]=time.monotonic()+_TTL
         s["history"].append({"action":req.action,"submitted":bool(result.get("submitted")),
@@ -479,6 +486,9 @@ def current_epoch():
 # Delegation is enabled only by the interactive approval endpoint, never by
 # a model or an application screenshot. It is scoped to one live window/chat.
 _DELEGATION_RISK = re.compile(r"\b(?:delet\w*|trash|erase|remove|discard|destroy|mov\w*|renam\w*|replac\w*|overwrit\w*|format|export|import|send|share|upload|publish|purchase|password|credentials|sign[ -]?in|checkout|cloud|account|install|terminal|script|execute|command|transfer|sync|permission|quit|close|reset)\b",re.I)
+# Master approval applies to the actual operation, not incidental words in the
+# objective (e.g. "command file", "rig setup", or "move the playhead").
+_MASTER_CONTROL_RISK = re.compile(r"\b(?:delet\w*|trash|erase|destroy|format disk|password|credentials|sign[ -]?in|checkout|purchase|upload|publish|send (?:email|message|file)|share (?:file|document)|install software|change permissions|reset all)\b",re.I)
 _DELEGATION_BLOCKED_APPS = {"com.apple.finder","com.apple.Terminal","com.apple.systempreferences","com.apple.systemsettings","com.apple.ScriptEditor2","com.apple.ActivityMonitor"}
 def enable_delegation(owner, scope):
     with _LOCK:
@@ -513,7 +523,7 @@ def delegation_allowed(owner, step, objective, *, master=False):
         s=active_session(owner)
         args=step.get("args",{})
         if (step.get("foreground_required") or not s or (not master and not s.get("delegated")) or s["id"]!=args.get("scope") or
-            s["bundle"] in _DELEGATION_BLOCKED_APPS or _DELEGATION_RISK.search(objective or "")):
+            s["bundle"] in _DELEGATION_BLOCKED_APPS or (not master and _DELEGATION_RISK.search(objective or ""))):
             return False
         # Drags may move files or objects. Keep them individually reviewed.
         if step["tool"]=="desktop_native_point":
@@ -522,14 +532,14 @@ def delegation_allowed(owner, step, objective, *, master=False):
             reason=args.get("reason","")
             if args.get("gesture")=="key" and args.get("key") not in {"tab","space","left","right","up","down","home","end","pageup","pagedown","escape"}: return False
             v=s.get("visual") or {}
-            return bool(reason and not _DELEGATION_RISK.search(reason) and
+            return bool(reason and not (_MASTER_CONTROL_RISK if master else _DELEGATION_RISK).search(reason) and
                         v.get("id")==args.get("visual_id") and v.get("proposal"))
         if step["tool"]=="desktop_native_action":
             node=next((n for n in s["elements"] if n["id"]==args.get("element")),None)
             if not node or args.get("action_name") not in ({"press","set_text"} if master else {"press"}):
                 return False
             label=" ".join(str(node.get(k) or "") for k in ("title","description"))
-            return bool(label.strip() and not _DELEGATION_RISK.search(label))
+            return bool(label.strip() and not (_MASTER_CONTROL_RISK if master else _DELEGATION_RISK).search(label))
         return False
 
 def revoke_delegations():
@@ -766,7 +776,7 @@ def chat_observe():
     s=_chat_session()
     view=observe(s["id"])
     return {"ok":True,"result":{"session_id":s["id"],"snapshot":view["snapshot"],
-        "window":view["window"],"elements":view["elements"][:35],"graphical":view.get("graphical",False)},
+        "window":view["window"],"elements":view["elements"][:100],"graphical":view.get("graphical",False)},
         "verification":"Read the currently authorized window locally."}
 
 def chat_action(scope, snapshot, element, action_name, text=""):
@@ -810,6 +820,11 @@ def _tile(visual,x,y):
     if len(tiles)!=256 or not tiles[index]:
         raise HTTPException(409,"The selected control has no current pixel fingerprint.")
     return tiles[index]
+
+def recoverable_semantic_failure(owner,scope):
+    with _LOCK:
+        s=active_session(owner)
+        return dict(s["semantic_preflight"]) if s and s["id"]==scope and s.get("semantic_preflight") else None
 
 def recoverable_point_failure(owner,scope):
     with _LOCK:
@@ -857,6 +872,7 @@ def graphical_action(key:str,req:Point):
                 s["foreground"]=False
             raise
         s.pop("preflight_failure",None)
+        s.pop("semantic_preflight",None)
         if s.get("delegated"): s["expires"]=time.monotonic()+_TTL
         if result.get("submitted"):
             s["pending_observation"]={"before":{k:visual.get(k) for k in ("geometry","tiles","ocr")},
@@ -867,6 +883,25 @@ def graphical_action(key:str,req:Point):
 def chat_visual(objective,read_only=False):
     s=_chat_session()
     return _visual(s["id"],objective,read_only=read_only)
+
+def _zoom_control(image,x,y):
+    """Crop a generous neighborhood around a small graphical control.
+    Coordinates remain relative to the original window, never the display.
+    """
+    from PIL import Image
+    from io import BytesIO
+    with Image.open(BytesIO(base64.b64decode(image))) as source:
+        w,h=source.size
+        left=max(0,int((x-.20)*w)); right=min(w,int((x+.20)*w))
+        top=max(0,int((y-.24)*h)); bottom=min(h,int((y+.24)*h))
+        if right-left<2 or bottom-top<2: raise ValueError("Invalid crop")
+        crop=source.crop((left,top,right,bottom)).convert("RGB")
+        if max(crop.size)<1000:
+            scale=1000/max(crop.size)
+            crop=crop.resize(tuple(round(v*scale) for v in crop.size),Image.Resampling.LANCZOS)
+        buf=BytesIO()
+        crop.save(buf,format="PNG")
+        return base64.b64encode(buf.getvalue()).decode(),(left/w,top/h,(right-left)/w,(bottom-top)/h)
 
 def _visual(key,objective,read_only=False):
     """One on-device vision inference, not an image in planner history/receipts."""
@@ -904,11 +939,34 @@ def _visual(key,objective,read_only=False):
         raise RuntimeError("Vision model did not return a valid point.")
     if not isinstance(proposal,dict) or proposal.get("action") not in {"click","double_click","drag","scroll","key","type","done","blocked"}:
         raise RuntimeError("Vision model returned unsupported action.")
+    refined_transport=False
+    # The last trace showed a loaded deck followed by two identical guessed
+    # Play coordinates. Give the local model a high-resolution second look
+    # at the transport region, not another blind click.
+    if (not read_only and s["mode"]=="graphical" and proposal["action"]=="click"
+            and re.search(r"\b(?:play|transport|pause)\b",str(proposal.get("reason","")),re.I)
+            and re.search(r"\b(?:play|pause)\b",objective,re.I)
+            and s["bundle"]=="com.atomixproductions.virtualdj"):
+        try:
+            x,y=float(proposal["x"]),float(proposal["y"])
+            if not (.01<x<.99 and .01<y<.99): raise ValueError("Invalid coarse point")
+            crop,transform=_zoom_control(shot["image"],x,y)
+            refined=inference.chat([{"role":"system","content":"The image is a zoomed crop of the authorized application window. Locate the actual requested deck transport Play/Pause button, not CUE, SYNC, jog wheel, waveform, or an empty area. Return JSON action click or blocked, x and y normalized within THIS CROP, reason describing the visible icon and its neighboring controls. If no exact transport button is visible return blocked. Never guess."},{"role":"user","content":"Original objective: "+objective[:1200]+"\nCoarse target: "+str(proposal.get("reason",""))[:400],"images":[crop]}],model,options={"temperature":0,"num_ctx":8192,"num_predict":250},think=False,timeout=60,format="json")
+            detail=json.loads((refined.get("message") or {}).get("content","").strip().removeprefix("```json").removesuffix("```").strip())
+            if isinstance(detail,dict) and detail.get("action")=="click" and all(isinstance(detail.get(k),(int,float)) and .01<detail[k]<.99 for k in ("x","y")):
+                left,top,width,height=transform
+                proposal.update(x=left+width*detail["x"],y=top+height*detail["y"],reason=str(detail.get("reason",""))[:400])
+                proposal.pop("target_id",None)
+                refined_transport=True
+            else:
+                proposal={"action":"blocked","reason":"Zoomed transport inspection could not identify the exact Play/Pause control."}
+        except (ValueError,TypeError,KeyError,OSError):
+            proposal={"action":"blocked","reason":"Could not reliably refine the small transport control in the captured window."}
     if proposal["action"] not in {"done","blocked"}:
         if read_only or s["mode"]=="observe":
             raise PermissionError("Read-only window inspection cannot propose changes.")
         target=proposal.get("target_id")
-        if type(target) is not int and proposal["action"] in {"click","double_click"}:
+        if not refined_transport and type(target) is not int and proposal["action"] in {"click","double_click"}:
             # A small vision model often omits the target ID but names a quoted
             # control. Ground only an exact unique recognized label.
             labels=re.findall(r"[\u0027\u2018\u201c\u0022]([^\u0027\u2019\u201d\u0022]{3,100})[\u0027\u2019\u201d\u0022]",str(proposal.get("reason","")))
