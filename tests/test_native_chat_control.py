@@ -28,6 +28,8 @@ def get_event(data,name):
 @pytest.fixture
 def driver(monkeypatch):
     native.stop_all()
+    from poda_app.connectors import research
+    monkeypatch.setattr(research,"permits_web",lambda message:False)
     calls=[]
     monkeypatch.setattr(native,"binary",lambda:True)
     def call(payload,**kw):
@@ -229,7 +231,7 @@ def test_stalled_background_click_recovers_without_blind_repetition(client,drive
     monkeypatch.setattr(inference,"chat",lambda *a,**k:{"message":{"content":json.dumps(
         {"action":"click","x":.5,"y":.6,"reason":"Press the visible local deck Play button"})}})
     sid=work(client)
-    first=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":PROMPT})),"proposal")
+    first=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":PROMPT+" Allow foreground control if needed."})),"proposal")
     assert client.post("/agent/proposals/"+first["proposal_id"]+"/approve?auto_ok=true").json()["delegation_granted"]
     second=events(client.post("/chat/stream",json={"session_id":sid,"message":"Continue",
                   "continuation_of":first["proposal_id"],"resume_workflow":True}))
@@ -282,20 +284,29 @@ def test_stalled_click_recovers_with_different_visible_action(client,driver,monk
 
 
 def test_native_public_recovery_search_never_sends_private_task(monkeypatch):
-    from poda_app.agent import native_workflow
+    from poda_app.agent import native_workflow,app_knowledge
     from poda_app.connectors import research
+    app_knowledge._CACHE.clear()
     queries=[]
+    reads=[]
     monkeypatch.setattr(research,"permits_web",lambda message:True)
     def search(query,limit):
         queries.append(query)
-        return {"result":{"results":[{"url":"https://example.org/manual"}]}}
+        return {"result":{"results":[{"url":"https://en.wikipedia.org/wiki/Logic_Pro"},{"url":"https://virtualdj.com/manuals/virtualdj/test.html"}]}}
+    def read(url,topic):
+        reads.append((url,topic))
+        if url.endswith("test.html"):
+            return {"result":{"url":url,"excerpt":"Public playback help"}}
+        raise RuntimeError("Fixture official manual unavailable")
     monkeypatch.setattr(research,"search",search)
-    monkeypatch.setattr(research,"read",lambda url,topic:{"result":{"url":url,"excerpt":"Public playback help"}})
+    monkeypatch.setattr(research,"read",read)
     private="Find a song in "+"/".join(["","Users","private-person","private-folder"])
     assert "Public playback help" in native_workflow._public_help("VirtualDJ",private)
-    assert queries==["VirtualDJ official documentation browser load deck play music"]
+    assert queries==["VirtualDJ official documentation load deck play file browser"]
+    assert all("virtualdj.com" in url and "private-person" not in topic for url,topic in reads)
     assert native_workflow._public_help("Confidential internal application",private)==""
     assert len(queries)==1
+    app_knowledge._CACHE.clear()
 
 
 def test_explicit_command_launcher_then_window_authorization(client,driver,monkeypatch,tmp_path):
@@ -425,7 +436,7 @@ def test_occlusion_preflight_preserves_scope_and_requests_foreground(client,driv
         return original(payload,**kw)
     monkeypatch.setattr(native,"guarded",call)
     sid=work(client)
-    first=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":PROMPT})),"proposal")
+    first=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":PROMPT+" Allow foreground control if needed."})),"proposal")
     assert client.post("/agent/proposals/"+first["proposal_id"]+"/approve?auto_ok=true").json()["delegation_granted"]
     second=events(client.post("/chat/stream",json={"session_id":sid,"message":"Continue","continuation_of":first["proposal_id"],"resume_workflow":True}))
     checkpoint=get_event(second,"proposal")
@@ -496,7 +507,7 @@ def test_repeated_stale_preflight_escalates_instead_of_third_background_retry(cl
         return original(payload,**kw)
     monkeypatch.setattr(native,"guarded",call)
     sid=work(client)
-    first=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":PROMPT})),"proposal")
+    first=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":PROMPT+" Allow foreground control if needed."})),"proposal")
     assert client.post("/agent/proposals/"+first["proposal_id"]+"/approve?auto_ok=true").json()["delegation_granted"]
     second=events(client.post("/chat/stream",json={"session_id":sid,"message":"Continue","continuation_of":first["proposal_id"],"resume_workflow":True}))
     checkpoint=get_event(second,"proposal")
@@ -527,7 +538,7 @@ def test_foreground_is_one_action_only_and_capture_never_activates(client,driver
         return original(payload,**kw)
     monkeypatch.setattr(native,"guarded",call)
     sid=work(client)
-    first=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":PROMPT,"record_diagnostics":True})),"proposal")
+    first=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":PROMPT+" Allow foreground control if needed.","record_diagnostics":True})),"proposal")
     # Connection cannot grant permanent foreground permission.
     assert client.post("/agent/proposals/"+first["proposal_id"]+"/approve?foreground=true").status_code==409
     assert client.post("/agent/proposals/"+first["proposal_id"]+"/approve?auto_ok=true").json()["delegation_granted"]
@@ -643,3 +654,49 @@ def test_failed_connect_recommends_fresh_authorization(client,driver,monkeypatch
     assert second["steps"][0]["tool"]=="desktop_native_connect"
     assert native.active_session(sid) is None
     assert not any(x["op"]=="point" for x in driver)
+
+def test_master_approval_drives_native_task_and_resets(client,driver):
+    from poda_app.agent import approval_policy
+    assert not client.get("/agent/master-approval").json()["enabled"]
+    assert client.put("/agent/master-approval",json={"enabled":True}).json()["enabled"]
+    sid=work(client)
+    response=events(client.post("/chat/stream",json={"session_id":sid,"message":PROMPT}))
+    assert not any(e=="proposal" for e,_ in response)
+    assert any(x["op"]=="point" and not x["foreground"] for x in driver)
+    assert "playing" in get_event(response,"done")["answer"]
+    assert client.put("/agent/master-approval",json={"enabled":False}).json()["enabled"] is False
+    assert not approval_policy.state()["enabled"]
+
+
+def test_background_default_does_not_offer_foreground_after_no_effect(client,driver,monkeypatch):
+    from poda_app.agent import native_workflow
+    original=native.guarded
+    def unchanged(payload,**kw):
+        if payload["op"]=="capture":
+            driver.append(dict(payload))
+            return SHOT.copy()
+        return original(payload,**kw)
+    monkeypatch.setattr(native,"guarded",unchanged)
+    monkeypatch.setattr(inference,"chat",lambda *a,**k:{"message":{"content":json.dumps(
+        {"action":"click","x":.5,"y":.6,"reason":"Press the visible local deck Play button"})}})
+    sid=work(client)
+    first=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":PROMPT})),"proposal")
+    client.post("/agent/proposals/"+first["proposal_id"]+"/approve?auto_ok=true").raise_for_status()
+    response=events(client.post("/chat/stream",json={"session_id":sid,"message":"Continue","continuation_of":first["proposal_id"],"resume_workflow":True}))
+    assert not any(e=="proposal" for e,_ in response)
+    assert len([p for p in driver if p["op"]=="point"])==1
+    assert "without taking foreground control" in get_event(response,"done")["answer"]
+
+
+def test_native_explanation_question_does_not_dispatch():
+    assert not native.intent('Why were you not able to finish the function and why did you need foreground access so often? Do you not have an independent ability to "click through" my device without taking control of my actual mouse and keyboard for a bit?', "chat")
+
+
+def test_drag_endpoints_and_scoped_keyboard_validation():
+    from poda_app.agent.native_workflow import _same_control
+    a={"gesture":"drag","x":.3,"y":.7,"x2":.4,"y2":.3}
+    assert _same_control(a,dict(a))
+    assert not _same_control(a,{**a,"x2":.7})
+    assert native._valid_point(native.Point(visual_id="v",x=.5,y=.5,gesture="key",key="space"))
+    assert not native._valid_point(native.Point(visual_id="v",x=.5,y=.5,gesture="key",key="cmd+q"))
+    assert native._valid_point(native.Point(visual_id="v",x=.5,y=.5,gesture="type",text="local text"))
