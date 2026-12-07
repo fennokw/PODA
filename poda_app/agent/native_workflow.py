@@ -131,6 +131,8 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
         script=native.launcher_request(message)
         project=native.project_launcher_name(message)
         launched_script=any(x["tool"]=="desktop_native_launch_script" for x in previous_steps or [])
+        if sum(x["tool"]=="desktop_native_connect" for x in previous_steps or [])>=3 and not native.active_session(session_id):
+            return blocked("Window authorization failed repeatedly. No application input was sent. Check whether the original application window still exists; then issue a fresh request.")
         if (script or project) and not launched_script:
             if script:
                 args=native.launcher_metadata(script)
@@ -240,7 +242,13 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
             target_id=app.get("matched_window",{}).get("id")
             named=[w for w in windows if (target_id and w["id"]==target_id) or (not target_id and (w["title"].casefold() in message.casefold() or w["id"] in message))]
             if target_id and len(named)!=1:
-                return blocked("The exact discovered application window changed before authorization. Request a fresh window discovery.")
+                refreshed=run("desktop_native_find_window",lookup).get("apps",[]) if (script or project) else []
+                if len(refreshed)==1 and refreshed[0]["pid"]==app["pid"]:
+                    target_id=refreshed[0].get("matched_window",{}).get("id")
+                    windows=run("desktop_native_windows",{"bundle":app["bundle"],"pid":app["pid"]}).get("windows",[])
+                    named=[w for w in windows if w["id"]==target_id]
+                if len(named)!=1:
+                    return blocked("The exact discovered application window changed before authorization. Request a fresh window discovery.")
             if len(named)==1:
                 win=named[0]
             elif len(windows)==1:
