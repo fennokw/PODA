@@ -559,12 +559,17 @@ def reject(proposal_id: str) -> dict[str, Any]:
     return get_proposal(proposal_id) or {}
 
 
-def approve(proposal_id: str, *, auto_ok: bool = False, delegated: bool = False, foreground: bool = False, local_approval: str = "once") -> dict[str, Any]:
+def approve(proposal_id: str, *, auto_ok: bool = False, delegated: bool = False, foreground: bool = False, local_approval: str = "once", master: bool = False) -> dict[str, Any]:
     """Atomically claim the exact reviewed plan and stop at its first failure."""
     prop = get_proposal(proposal_id)
     if not prop:
         raise KeyError("proposal not found")
     native_steps=prop["plan"].get("steps",[])
+    if master:
+        from . import approval_policy
+        generation=approval_policy.state()["generation"]
+        if delegated or foreground or not approval_policy.permits(prop):
+            raise ValueError("Master approval is off or this action requires individual review.")
     if any(step.get("foreground_required") for step in native_steps) and (delegated or not foreground):
         raise ValueError("This recovery requires explicit foreground control permission.")
     if foreground and (delegated or not prop["plan"].get("native") or len(native_steps)!=1 or native_steps[0]["tool"] != "desktop_native_point"):
@@ -588,6 +593,8 @@ def approve(proposal_id: str, *, auto_ok: bool = False, delegated: bool = False,
     status = "interrupted"
     try:
         for step in prop["plan"].get("steps", []):
+            if master and not approval_policy.permits_step(prop,step,generation):
+                raise ValueError("Master approval was revoked before the next action.")
             if delegated and not native.delegation_allowed(prop["session_id"],step,prop["plan"].get("message","")):
                 raise ValueError("Delegation was revoked before execution.")
             if step['tool'].startswith('notion_calendar_'):
