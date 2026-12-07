@@ -1,0 +1,62 @@
+"""Explicit UI-controlled master approval, process-local and OFF on restart.
+
+It applies only to new proposals in interactive chats. It cannot manufacture
+grants, approve foreground input, or override a tool's native validations.
+"""
+from threading import RLock
+
+_LOCK=RLock()
+_enabled=False
+_generation=0
+
+def state():
+    with _LOCK:
+        return {"enabled":_enabled,"generation":_generation}
+
+def set_enabled(enabled):
+    global _enabled,_generation
+    with _LOCK:
+        _enabled=bool(enabled)
+        _generation+=1
+        result={"enabled":_enabled,"generation":_generation}
+    if not enabled:
+        from .. import computer_use
+        computer_use.revoke_delegations()
+    return result
+
+# Local operations only. Destructive actions, arbitrary script execution,
+# credential/security changes and external communications retain review.
+LOCAL_TOOLS={"sandbox_write","fs_write","fs_edit","repository_worktree"}
+
+def permits(proposal):
+    if not state()["enabled"] or not proposal or proposal.get("status")!="pending":
+        return False
+    owner=proposal.get("session_id")
+    if not owner or owner.startswith("daily-"):
+        return False
+    plan=proposal.get("plan") or {}
+    steps=plan.get("steps") or []
+    if not steps or any(step.get("foreground_required") for step in steps):
+        return False
+    if plan.get("native"):
+        if len(steps)!=1:
+            return False
+        from .. import computer_use as native
+        step=steps[0]
+        args=step.get("args",{})
+        name=step.get("tool")
+        if name in {"desktop_native_launch","desktop_native_connect"}:
+            return bool(args.get("ticket") and args.get("bundle") not in native._DELEGATION_BLOCKED_APPS
+                        and args.get("bundle") not in native.TCC_BUNDLES)
+        if name=="desktop_native_launch_script":
+            # Explicitly requested script execution still needs individual review.
+            return False
+        return native.delegation_allowed(owner,step,plan.get("message",""),master=True)
+    return all(step.get("tool") in LOCAL_TOOLS for step in steps)
+
+def permits_step(proposal,step,generation):
+    now=state()
+    if not now["enabled"] or now["generation"]!=generation:
+        return False
+    copy={**proposal,"status":"pending","plan":{**proposal["plan"],"steps":[step]}}
+    return permits(copy)
