@@ -636,6 +636,11 @@ def approve(proposal_id: str, *, auto_ok: bool = False, delegated: bool = False,
     if status=="failed" and len(native_steps)==1 and native_steps[0]["tool"]=="desktop_native_point":
         from .. import computer_use as native
         recoverable=bool(native.recoverable_point_failure(prop["session_id"],native_steps[0]["args"]["scope"]))
+    if status=="failed" and len(native_steps)==1 and native_steps[0]["tool"]=="desktop_native_connect":
+        # Only metadata/observation failed. No mutation was sent. A fresh
+        # proposal must still be approved and must not silently bind a new ID.
+        recoverable=any("Selected graphical window identity no longer exists" in str(r.get("error","")) or
+                        "Selected graphical window closed or changed" in str(r.get("error","")) for r in receipts_out)
     return {"proposal": get_proposal(proposal_id), "receipts": receipts_out, "results": results, "status": status, "delegation_granted":delegation_granted, "recoverable_preflight":recoverable}
 
 
