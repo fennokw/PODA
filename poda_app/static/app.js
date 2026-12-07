@@ -334,7 +334,11 @@
     const checkpointBox = el('div', { class: 'stack-sm', hidden: true }, el('h3', {}, 'Workflow checkpoints'));
     inspector.append(checkpointBox);
     const nativeLog=el('div',{class:'stack-sm'});
-    const nativePanel=el('section',{class:'stack-sm',hidden:true},el('h3',{},'Computer Use · Live activity'),el('p',{class:'small muted'},'PODA works on the authorized window. Input delivery is verified by subsequent observations.'),nativeLog,
+    const nativePermissions=el('p',{class:'small muted',role:'status'},'Native permissions have not been checked.');
+    const showNativePermissions=(driver)=>{nativePermissions.textContent=driver?.helper_path?'Accessibility: '+(driver.trusted?'allowed':'not allowed')+' · Screen Recording: '+(driver.screen_recording?'allowed':'not allowed')+' · Input events: '+(driver.post_events?'allowed':'not allowed'):'Native helper unavailable.';};
+    const nativePanel=el('section',{class:'stack-sm',hidden:true},el('h3',{},'Computer Use · Live activity'),el('p',{class:'small muted'},'Background control is the default. Input delivery is verified by subsequent observations.'),nativePermissions,
+      el('div',{class:'row'},el('button',{type:'button',class:'btn btn-sm',onclick:async()=>{try{showNativePermissions((await api('/computer-use')).driver);}catch(e){nativePermissions.textContent=errorDetail(e).message;}}},'Check permissions'),
+      el('button',{type:'button',class:'btn btn-sm',onclick:async()=>{try{showNativePermissions(await api('/computer-use/permissions/request',{method:'POST'}));}catch(e){nativePermissions.textContent=errorDetail(e).message;}}},'Request missing permissions')),nativeLog,
       el('button',{type:'button',class:'btn btn-danger btn-sm',onclick:async()=>{
         try{await api('/computer-use/stop-all',{method:'POST'});nativeActivity('Stopped · authorization revoked');}
         catch(e){toast(errorDetail(e).message,'danger');}
@@ -901,7 +905,7 @@
                 for(const w of data.windows||[])chooser.append(el('button',{type:'button',class:'btn btn-sm',onclick:async()=>{
                   if(askState.controller){toast('Wait for the current response to finish first.','warn');return;}
                   chooser.remove();await send(data.objective+' [window: '+w.id+']');
-                }},w.title));
+                }},w.title+(w.width&&w.height?` · ${w.width}×${w.height}`:'')+(w.onscreen===false?' · Offscreen':'')+` · ${w.id}`));
                 wrap.append(chooser);break;
               }
               case 'proposal':
