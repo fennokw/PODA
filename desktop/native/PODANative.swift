@@ -666,10 +666,30 @@ func accessibilityDenied() throws -> Never {
     let snapshot: [String:Any] = ["bundle":bundle,"pid":pid,"window":selectedID,"title":title,"snapshot":stamp,"elements":data,"graphical":selectedCG != nil,
         "frontmost":NSWorkspace.shared.frontmostApplication?.processIdentifier == pid_t(pid),"permissions":permissionStatus()]
     if op == "observe" { return snapshot }
-    guard op == "action", req["snapshot"] as? String == stamp,
+    guard op == "action",
           let target = req["element"] as? String,
           let node = nodes.first(where:{$0.data["id"] as? String == target}),
           node.data["enabled"] as? Bool == true else { try fail("Interface changed or element unavailable. Observe again.") }
+    // Dynamic Electron trees often change unrelated timers/labels between
+    // observation and action. A press may proceed only if the exact node is
+    // unchanged and its semantic label is unique in the current window.
+    if req["snapshot"] as? String != stamp {
+        guard req["action"] as? String == "press",
+              let expected=req["expected_node"] as? [String:Any],
+              try digest(expected)==digest(node.data) else {
+            try fail("NO_AX_INPUT_RETRY: Interface changed or element unavailable. Observe again.")
+        }
+        let title=node.data["title"] as? String ?? ""
+        let desc=node.data["description"] as? String ?? ""
+        let role=node.data["role"] as? String ?? ""
+        guard !title.isEmpty || !desc.isEmpty else {
+            try fail("NO_AX_INPUT_RETRY: Unlabeled control changed. Observe again.")
+        }
+        let matches=nodes.filter { ($0.data["title"] as? String ?? "")==title &&
+            ($0.data["description"] as? String ?? "")==desc &&
+            ($0.data["role"] as? String ?? "")==role }
+        guard matches.count==1 else {try fail("NO_AX_INPUT_RETRY: Control label is ambiguous. Observe again.")}
+    }
     // Public AX actions are non-focus-stealing, but if the human owns this app
     // in the foreground, wait. No synthetic global input, clipboard, or scripts.
     let foregroundApproved=req["foreground"] as? Bool == true
