@@ -713,6 +713,55 @@ def _chat_session(scope=None):
         raise PermissionError("Authorize a window in this chat first, or renew the expired session.")
     return s
 
+class VirtualDJLocalRequest(BaseModel):
+    enabled: bool
+    port: int = Field(default=80,ge=1,le=65535)
+    token: str | None = Field(default=None,max_length=512)
+
+@router.get("/adapters/virtualdj")
+def virtualdj_adapter_status():
+    from .agent import virtualdj_local
+    return virtualdj_local.config()
+
+@router.put("/adapters/virtualdj")
+def virtualdj_adapter_configure(req:VirtualDJLocalRequest):
+    from .agent import virtualdj_local
+    try:
+        return virtualdj_local.configure(req.enabled,req.port,req.token)
+    except Exception as exc:
+        # Do not include credentials, response bodies or connection internals.
+        raise HTTPException(409,"VirtualDJ Network Control could not be verified at the configured local port. Check the extension, port and authentication.") from exc
+
+def _virtualdj_scope(scope):
+    from .agent import virtualdj_local
+    s=_chat_session(scope)
+    if s["bundle"]!=virtualdj_local.BUNDLE or s["mode"]!="graphical":
+        raise PermissionError("Authorize the exact VirtualDJ graphical window first.")
+    guarded({"op":"observe",**_target(s)},epoch=s["epoch"])
+    return s
+
+def chat_virtualdj_prepare(scope):
+    from .agent import virtualdj_local
+    s=_virtualdj_scope(scope)
+    result=virtualdj_local.prepare()
+    if current_epoch()!=s["epoch"]: raise PermissionError("Computer Use stopped.")
+    return {"ok":True,"result":result,"verification":"Read selected local track and deck state through the configured loopback adapter."}
+
+def chat_virtualdj_verify(scope,deck,track_hash):
+    from .agent import virtualdj_local
+    s=_virtualdj_scope(scope)
+    result=virtualdj_local.verify(deck,track_hash,lambda:current_epoch()!=s["epoch"])
+    return {"ok":True,"result":result,"verification":result["detail"]}
+
+def chat_virtualdj_play(scope,deck,track_hash,ticket):
+    from .agent import virtualdj_local
+    epoch=consume_ticket(ticket,"virtualdj_play",{"scope":scope,"deck":deck,"track_hash":track_hash})
+    s=_virtualdj_scope(scope)
+    if epoch!=s["epoch"] or epoch!=current_epoch():raise PermissionError("Computer Use stopped.")
+    result=virtualdj_local.play_selected(deck,track_hash,lambda:current_epoch()!=epoch)
+    return {"ok":bool(result.get("verified")),"result":result,"verification":result["detail"],
+            "error":None if result.get("verified") else result["detail"]}
+
 def chat_observe():
     s=_chat_session()
     view=observe(s["id"])
