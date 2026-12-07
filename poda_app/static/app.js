@@ -23,6 +23,32 @@
   $('#inspectorClose').addEventListener('click', () => { showDetails(false); $('#inspectorToggle').focus(); });
   document.addEventListener('poda:navigation', () => { setMenu(false); showDetails(false); });
   $('.skip-link').addEventListener('click', (event) => { event.preventDefault(); $('#view').focus(); });
+  const masterApproval = $('#masterApproval');
+  function renderMasterApproval(data) {
+    const enabled=Boolean(data?.enabled);
+    masterApproval.setAttribute('aria-checked',String(enabled));
+    masterApproval.classList.toggle('btn-primary',enabled);
+    masterApproval.classList.toggle('btn-ghost',!enabled);
+    masterApproval.textContent='AUTO-APPROVE · '+(enabled?'ON':'OFF');
+    masterApproval.disabled=false;
+  }
+  async function refreshMasterApproval() {
+    try { renderMasterApproval(await api('/agent/master-approval')); }
+    catch { masterApproval.disabled=true; masterApproval.textContent='AUTO-APPROVE · Unavailable'; }
+  }
+  masterApproval.addEventListener('click',async()=>{
+    const enabled=masterApproval.getAttribute('aria-checked')!=='true';
+    if(enabled && !window.confirm('Allow automatic approval of new routine local operations across chats until you turn this off? Protected actions, foreground input, script execution and external transfers still require review.'))return;
+    masterApproval.disabled=true;
+    try{
+      renderMasterApproval(await api('/agent/master-approval',{method:'PUT',body:{enabled}}));
+      toast(enabled?'Master auto-approval enabled.':'Master auto-approval disabled; new native actions require review.','ok');
+    }catch(e){toast(errorDetail(e).message,'danger');await refreshMasterApproval();}
+  });
+  window.addEventListener('focus',refreshMasterApproval);
+  // All desktop windows read the same server setting. It resets on restart.
+  setInterval(refreshMasterApproval,5000);
+  refreshMasterApproval();
   const developerToggle = $('#developerToggle');
   function applyDeveloperMode(enabled) {
     document.documentElement.classList.toggle('developer-mode', enabled);
@@ -340,7 +366,7 @@
       el('div',{class:'row'},el('button',{type:'button',class:'btn btn-sm',onclick:async()=>{try{showNativePermissions((await api('/computer-use')).driver);}catch(e){nativePermissions.textContent=errorDetail(e).message;}}},'Check permissions'),
       el('button',{type:'button',class:'btn btn-sm',onclick:async()=>{try{showNativePermissions(await api('/computer-use/permissions/request',{method:'POST'}));}catch(e){nativePermissions.textContent=errorDetail(e).message;}}},'Request missing permissions')),nativeLog,
       el('button',{type:'button',class:'btn btn-danger btn-sm',onclick:async()=>{
-        try{await api('/computer-use/stop-all',{method:'POST'});nativeActivity('Stopped · authorization revoked');}
+        try{await api('/computer-use/stop-all',{method:'POST'});nativeActivity('Stopped · authorization revoked');refreshMasterApproval();}
         catch(e){toast(errorDetail(e).message,'danger');}
       }},'Stop Computer Use'));
     inspector.prepend(nativePanel);
@@ -1018,6 +1044,8 @@
           const args=nativeStep.args||{};
           card.append(el('p',{class:'small muted'},nativeAccess?'Approval allows this exact application operation only. A window session lasts 15 minutes and is bound to this chat; authorizing another window replaces the previous scope. Other apps may independently sync data.':'Review the exact operation. Background capture and input do not request focus. Foreground input requires separate approval. No screenshot is sent outside PODA.'));
           if(nativeStep.tool==='desktop_native_action'&&args.action_name==='set_text')card.append(el('pre',{},args.text||''));
+          if(nativeStep.tool==='desktop_native_point'&&args.gesture==='type')card.append(el('pre',{},args.text||''));
+          if(nativeStep.tool==='desktop_native_point'&&args.gesture==='key')card.append(el('p',{class:'small'},'Key: '+(args.key||'')));
           if(nativeStep.tool==='desktop_native_point'){
             const preview=el('div',{class:'native-point-preview'},el('p',{class:'small muted'},'Loading the exact local preview…'));
             card.append(preview);
@@ -1071,7 +1099,7 @@
             await api('/computer-use/stop-all',{method:'POST'});
             approve.disabled=true;reject.disabled=true;
             try{await api(proposalUrl+'/reject',{method:'POST'});renderProposal(wrap,{...data,status:'rejected'},addActivity);}catch{}
-            toast('Computer Use stopped.','ok');
+            toast('Computer Use stopped.','ok');refreshMasterApproval();
           }catch(e){toast(errorDetail(e).message,'danger');}
         }},'Stop Computer Use'));
       } else if (['executed', 'failed'].includes(status) && !data.has_followup) {
