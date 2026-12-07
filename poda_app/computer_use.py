@@ -248,9 +248,9 @@ def _start(req,owner,*,replace=False,expected_epoch=None):
             raise HTTPException(409,"Stop the existing computer-use session for this chat first.")
         # Different chats may hold independent window grants. Never clear
         # another chat's approvals merely because this chat connects.
-        if any(s["owner"]!=owner and s["pid"]==req.pid and s["window"]==req.window
+        if any(s["owner"]!=owner and s["pid"]==req.pid
                for s in _SESSIONS.values()):
-            raise HTTPException(409,"This exact window is already authorized in another chat. Stop that grant before taking control.")
+            raise HTTPException(409,"This application process is already authorized in another chat. Stop that grant before taking control.")
         data = req.model_dump()
         view = guarded({"op":"observe",**{k:data[k] for k in ("bundle","pid","window")},"mode":req.mode,"request_permissions":True},epoch=epoch)
         permissions = view.get("permissions", {})
