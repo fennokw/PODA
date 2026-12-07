@@ -737,6 +737,26 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                 stop.set()
                 if not planning.done():
                     planning.cancel()
+            # Master approval is enforced on the backend, not by clicking
+            # rendered approval cards. Only new eligible interactive proposals
+            # are considered; existing grants and tool checks still apply.
+            if planned.get("proposal_id") and not ephemeral:
+                from ..agent import approval_policy
+                pending_proposal=await asyncio.to_thread(orchestrator.get_proposal,planned["proposal_id"])
+                if approval_policy.permits(pending_proposal):
+                    try:
+                        accepted=await asyncio.to_thread(orchestrator.approve,planned["proposal_id"],master=True)
+                    except ValueError:
+                        accepted=None
+                    if accepted:
+                        for receipt,result in zip(accepted.get("receipts",[]),accepted.get("results",[])):
+                            step=result["step"]
+                            planned.setdefault("executed",[]).append({"step":step,"receipt":receipt,"result":{k:v for k,v in result.items() if k!="step"}})
+                            yield frame("tool",{"name":step["tool"],"args_summary":step["summary"],"receipt_id":receipt["id"],"outcome":receipt["outcome"],"verification":receipt.get("verification"),"error":receipt.get("error")})
+                        if accepted["status"]!="executed":
+                            planned.setdefault("flagged",[]).append({"name":"Master approval","reason":"Automatic execution stopped: "+accepted["status"]+". Review receipts before retrying."})
+                        planned["proposal_id"]=None
+                        planned["steps"]=[]
             if ((planned.get("executed") or planned.get("proposal_id")) and profile.get("profile") == "fast"
                     and not (prepared and prepared.images)):
                 # Grounded answers over tool results need the stronger model; swap before composing the final reply.

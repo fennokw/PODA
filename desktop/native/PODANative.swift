@@ -1,4 +1,5 @@
-// PODA Native: original implementation using public Apple APIs.
+// PODA Native: scoped public Apple APIs, plus optional window-coordinate SPI.
+// Private coordinate SPI is dynamically resolved; no focus tricks or permission bypass.
 // Design references: Cua Driver's isolated worker and OpenComputer's semantic,
 // non-focus-stealing actions. No third-party runtime, HTTP, or telemetry.
 import Foundation
@@ -8,6 +9,7 @@ import CryptoKit
 import ScreenCaptureKit
 import Vision
 import CoreGraphics
+import Darwin
 
 struct DriverError: Error { let message: String; init(_ s: String) { message = s } }
 func fail(_ s: String) throws -> Never { throw DriverError(s) }
@@ -211,6 +213,25 @@ func stableTextAnchor(_ image:CGImage,_ req:[String:Any],_ x:Double,_ y:Double)-
             "width":image.width,"height":image.height,"window":"cg:"+String(w.id),"geometry":geometry(w),
             "tiles":(0..<(tileCount*tileCount)).map{tileSignature(image,$0%tileCount,$0/tileCount)?.base64EncodedString() ?? ""}]
 }
+// CGEventPostToPid alone may deliver an event with no window-local position.
+ // Stamp coordinates using an optional OS symbol; keep the public per-PID
+ // transport and never double-post an event or simulate a global hardware click.
+private typealias SetWindowLocation = @convention(c) (CGEvent, CGPoint) -> Void
+private let windowLocationSPI: SetWindowLocation? = {
+    guard let handle=dlopen(nil, RTLD_LAZY),
+          let symbol=dlsym(handle,"CGEventSetWindowLocation") else {return nil}
+    return unsafeBitCast(symbol,to:SetWindowLocation.self)
+}()
+private func stampWindow(_ event:CGEvent,_ w:GraphicalWindow,_ p:CGPoint) {
+    event.location=p
+    if let field=CGEventField(rawValue:51) {
+        event.setIntegerValueField(field,value:Int64(w.id))
+    }
+    event.setIntegerValueField(.mouseEventWindowUnderMousePointer,value:Int64(w.id))
+    event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent,value:Int64(w.id))
+    windowLocationSPI?(event,CGPoint(x:p.x-w.bounds.minX,y:p.y-w.bounds.minY))
+    event.timestamp=DispatchTime.now().uptimeNanoseconds
+}
 @MainActor func pointer(_ req:[String:Any],_ w:GraphicalWindow,_ app:NSRunningApplication) async throws -> [String:Any] {
     // Background input is process-targeted regardless of per-action approval.
     // Both paths verify the exact window and current control pixels.
@@ -220,7 +241,7 @@ func stableTextAnchor(_ image:CGImage,_ req:[String:Any],_ x:Double,_ y:Double)-
           let x=req["x"] as? Double,let y=req["y"] as? Double,
           x.isFinite,y.isFinite,x>0.01,x<0.99,y>0.01,y<0.99 else {try fail("NO_INPUT_RETRY:geometry: Window geometry changed or point is outside the safe interior.")}
     let gesture=req["action"] as? String ?? ""
-    guard ["click","double_click","drag","scroll"].contains(gesture),
+    guard ["click","double_click","drag","scroll","key","type"].contains(gesture),
           let patch=req["patch"] as? String else{try fail("Unsupported or unreviewed graphical action.")}
     let endX=req["x2"] as? Double ?? x, endY=req["y2"] as? Double ?? y
     guard endX.isFinite,endY.isFinite,endX>0.01,endX<0.99,endY>0.01,endY<0.99 else{try fail("Drag endpoint is outside the safe interior.")}
@@ -271,7 +292,54 @@ func stableTextAnchor(_ image:CGImage,_ req:[String:Any],_ x:Double,_ y:Double)-
     if gesture=="drag" {
         guard let endPatch=req["end_patch"] as? String,patchMatches(freshImage,endX,endY,endPatch) else{try fail("NO_INPUT_RETRY:stale: Drag destination changed. No input sent.")}
     }
-    let points=(0...12).map{i in screenPoint(x+(endX-x)*Double(i)/12,y+(endY-y)*Double(i)/12)}
+    // Keyboard events must be bound to the exact focused window within the
+    // target process. Never change system focus, even for a keyboard action.
+    if gesture=="key" || gesture=="type" {
+        guard !foreground, AXIsProcessTrusted() else {try fail("NO_INPUT_RETRY:geometry: Background keyboard requires Accessibility and an exact focused target window. No input sent.")}
+        let ax=AXUIElementCreateApplication(w.pid)
+        func focusMatches()->Bool {
+            guard inputSafe(),let current=exactWindow(w.pid,w.id),geometry(current)==geometry(w),
+                  let value=attr(ax,"AXFocusedWindow"),CFGetTypeID(value)==AXUIElementGetTypeID() else{return false}
+            let focused=value as! AXUIElement
+            let candidates=elements(ax,"AXWindows").filter{matchesAX($0,w)}
+            return candidates.count==1 && CFEqual(focused,candidates[0])
+        }
+        guard focusMatches() else {try fail("NO_INPUT_RETRY:geometry: The approved window is not the target process's exact focused window. No keyboard input sent.")}
+        guard let source=CGEventSource(stateID:.privateState) else{try fail("Cannot create private event source.")}
+        var pairs:[(CGEvent,CGEvent)]=[]
+        if gesture=="type" {
+            guard let text=req["text"] as? String, !text.isEmpty,text.utf16.count<=2000,
+                  let value=attr(ax,"AXFocusedUIElement"),CFGetTypeID(value)==AXUIElementGetTypeID() else{try fail("No verified focused text control. No input sent.")}
+            let focused=value as! AXUIElement
+            guard ["AXTextField","AXTextArea"].contains(string(focused,"AXRole")),
+                  let win=attr(focused,"AXWindow"),CFGetTypeID(win)==AXUIElementGetTypeID(),
+                  matchesAX(win as! AXUIElement,w) else{try fail("The exact window has no verified nonsecure text field. No input sent.")}
+            for char in text {
+                let units=Array(String(char).utf16)
+                guard let down=CGEvent(keyboardEventSource:source,virtualKey:0,keyDown:true),
+                      let up=CGEvent(keyboardEventSource:source,virtualKey:0,keyDown:false) else{try fail("Cannot construct keyboard event.")}
+                units.withUnsafeBufferPointer { buf in
+                    down.keyboardSetUnicodeString(stringLength:buf.count,unicodeString:buf.baseAddress)
+                    up.keyboardSetUnicodeString(stringLength:buf.count,unicodeString:buf.baseAddress)
+                }
+                pairs.append((down,up))
+            }
+        } else {
+            let keys:[String:CGKeyCode]=["a":0,"s":1,"d":2,"f":3,"h":4,"g":5,"z":6,"x":7,"c":8,"v":9,"b":11,"q":12,"w":13,"e":14,"r":15,"y":16,"t":17,"1":18,"2":19,"3":20,"4":21,"6":22,"5":23,"9":25,"7":26,"8":28,"0":29,"o":31,"u":32,"i":34,"p":35,"return":36,"l":37,"j":38,"k":40,"n":45,"m":46,"tab":48,"space":49,"backspace":51,"escape":53,"left":123,"right":124,"down":125,"up":126,"home":115,"end":119,"pageup":116,"pagedown":121]
+            guard let key=req["key"] as? String,let code=keys[key],
+                  let down=CGEvent(keyboardEventSource:source,virtualKey:code,keyDown:true),
+                  let up=CGEvent(keyboardEventSource:source,virtualKey:code,keyDown:false) else{try fail("Unsupported scoped key. No input sent.")}
+            pairs.append((down,up))
+        }
+        guard focusMatches() else {try fail("NO_INPUT_RETRY:geometry: Keyboard focus changed. No input sent.")}
+        for (down,up) in pairs {
+            guard focusMatches() else{try fail("Keyboard sequence interrupted; inspect the target before retrying.")}
+            stampWindow(down,w,point);down.postToPid(w.pid)
+            stampWindow(up,w,point);up.postToPid(w.pid)
+        }
+        return ["submitted":true,"verified":false,"transport":"pid-keyboard","detail":"Scoped keyboard input submitted; verify the observed result."]
+    }
+    let points=(0...24).map{i in screenPoint(x+(endX-x)*Double(i)/24,y+(endY-y)*Double(i)/24)}
     // Verify occlusion, including nonzero-layer overlays and menus.
     let zOrder=graphicalWindows(foreground ? nil : w.pid,hitTest:true)
     let targets=gesture=="drag" ? points : [point]
@@ -296,20 +364,46 @@ func stableTextAnchor(_ image:CGImage,_ req:[String:Any],_ x:Double,_ y:Double)-
         }
     }
     guard let source=CGEventSource(stateID:.privateState) else{try fail("Cannot create private event source.")}
+    let backgroundTransport = !foreground || usePIDFallback
+    var eventNumber=Int(ProcessInfo.processInfo.systemUptime*1000) & 0x3fffffff
     func dispatch(_ event:CGEvent) {
-        if foreground && !usePIDFallback { event.post(tap:.cghidEventTap) }
+        if !backgroundTransport { event.post(tap:.cghidEventTap) }
         else {
-            // Bind the event to both the intended window and process. This is
-            // not a global HID event and does not move the physical cursor.
-            event.setIntegerValueField(.mouseEventWindowUnderMousePointer,value:Int64(w.id))
-            event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent,value:Int64(w.id))
+            stampWindow(event,w,event.location)
             event.postToPid(w.pid)
         }
     }
     func send(_ type:CGEventType,_ p:CGPoint,_ count:Int64=1) throws {
-        guard let event=CGEvent(mouseEventSource:source,mouseType:type,mouseCursorPosition:p,mouseButton:.left) else{try fail("Cannot create mouse event.")}
+        var event:CGEvent?
+        if backgroundTransport {
+            let nsType:NSEvent.EventType
+            switch type {
+                case .leftMouseDown: nsType = .leftMouseDown
+                case .leftMouseUp: nsType = .leftMouseUp
+                case .leftMouseDragged: nsType = .leftMouseDragged
+                case .mouseMoved: nsType = .mouseMoved
+                default: try fail("Unsupported pointer event.")
+            }
+            eventNumber += 1
+            // AppKit embeds the exact window number in the event record. The
+            // Quartz and window-local coordinates are stamped before posting.
+            event=NSEvent.mouseEvent(with:nsType,location:CGPoint(x:p.x-w.bounds.minX,y:w.bounds.maxY-p.y),
+                modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,
+                windowNumber:Int(w.id),context:nil,eventNumber:eventNumber,clickCount:Int(count),
+                pressure:type == .leftMouseDown || type == .leftMouseDragged ? 1 : 0)?.cgEvent
+            event?.location=p
+        } else {
+            event=CGEvent(mouseEventSource:source,mouseType:type,mouseCursorPosition:p,mouseButton:.left)
+        }
+        guard let event=event else{try fail("Cannot construct window-scoped mouse event; no global fallback.")}
         event.setIntegerValueField(.mouseEventClickState,value:count)
         dispatch(event)
+    }
+    if backgroundTransport {
+        // A motion event in the same approved window, not a decoy click.
+        try send(.mouseMoved,point,0)
+        try await Task.sleep(nanoseconds:35_000_000)
+        guard inputSafe() else {try fail("Pointer preparation interrupted; inspect the target.")}
     }
     if gesture=="scroll" {
         let delta=req["delta"] as? Int ?? 0
@@ -320,10 +414,11 @@ func stableTextAnchor(_ image:CGImage,_ req:[String:Any],_ x:Double,_ y:Double)-
         try send(.leftMouseDown,point)
         var last=point
         defer {try? send(.leftMouseUp,last)}
+        try await Task.sleep(nanoseconds:100_000_000)
         for p in points.dropFirst() {
             guard inputSafe() else{try fail("Drag interrupted; review application state.")}
             try send(.leftMouseDragged,p);last=p
-            try await Task.sleep(nanoseconds:18_000_000)
+            try await Task.sleep(nanoseconds:28_000_000)
         }
     } else {
         try send(.leftMouseDown,point)
@@ -338,7 +433,7 @@ func stableTextAnchor(_ image:CGImage,_ req:[String:Any],_ x:Double,_ y:Double)-
             try send(.leftMouseUp,point,2)
         }
     }
-    return ["submitted":true,"verified":false,"detail":"Graphical \(gesture) submitted to the authorized process; observe the resulting window to verify the task."]
+    return ["submitted":true,"verified":false,"transport":backgroundTransport ? "window-routed-pid" : "foreground-hid","window_local_stamp":windowLocationSPI != nil,"detail":"Graphical \(gesture) submitted; delivery is not verified until the authorized window changes as expected."]
 }
 func installedApps()->[[String:Any]] {
     let dirs=["/Applications","/System/Applications","/System/Applications/Utilities",NSHomeDirectory()+"/Applications"]
