@@ -242,9 +242,12 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                 out["rationale"]=app["name"]+" is running and its open window was detected."
                 return out
             target_id=app.get("matched_window",{}).get("id")
+            explicit_id=re.search(r"\[window:\s*([^\]]+)\]",message)
+            if explicit_id:
+                target_id=explicit_id.group(1)
             named=[w for w in windows if (target_id and w["id"]==target_id) or (not target_id and (w["title"].casefold() in message.casefold() or w["id"] in message))]
             if target_id and len(named)!=1:
-                refreshed=run("desktop_native_find_window",lookup).get("apps",[]) if (script or project) else []
+                refreshed=run("desktop_native_find_window",lookup).get("apps",[]) if (script or project) and not explicit_id else []
                 if len(refreshed)==1 and refreshed[0]["pid"]==app["pid"]:
                     target_id=refreshed[0].get("matched_window",{}).get("id")
                     windows=run("desktop_native_windows",{"bundle":app["bundle"],"pid":app["pid"]}).get("windows",[])
@@ -257,7 +260,7 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                 win=windows[0]
             else:
                 if emit:
-                    emit("native_choices",{"app":app["name"],"objective":message,"windows":[{"id":w["id"],"title":w["title"]} for w in windows[:12]]})
+                    emit("native_choices",{"app":app["name"],"objective":message,"windows":[{k:w[k] for k in ("id","title","width","height","onscreen","layer","source") if k in w} for w in windows[:12]]})
                 return blocked("Choose the exact window in this chat: "+", ".join(w["title"]+" ["+w["id"]+"]" for w in windows[:12]))
             mode="observe" if read_only else ("edit" if app["bundle"] in native.LOCAL_APPS else "graphical")
             if mode=="graphical" and win.get("source")!="window-server":
