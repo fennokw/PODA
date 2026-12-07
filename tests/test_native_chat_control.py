@@ -314,7 +314,7 @@ def test_explicit_command_launcher_then_window_authorization(client,driver,monke
     assert calls==[]
     approval=client.post("/agent/proposals/"+first["proposal_id"]+"/approve").json()
     assert approval["status"]=="executed"
-    assert calls==[["/usr/bin/open","-a","Terminal",str(script)]]
+    assert calls==[["/usr/bin/open","-g","-a","Terminal",str(script)]]
     second=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":"Continue","continuation_of":first["proposal_id"],"resume_workflow":True})),"proposal")
     assert second["steps"][0]["tool"]=="desktop_native_connect"
     assert not any(x["op"]=="observe" for x in driver)
@@ -405,7 +405,7 @@ def test_custom_electron_launcher_resolves_window_by_title(client,driver,monkeyp
     assert first["steps"][0]["tool"]=="desktop_native_launch_script"
     assert not calls
     assert client.post("/agent/proposals/"+first["proposal_id"]+"/approve").json()["status"]=="executed"
-    assert calls==[["/usr/bin/open","-a","Terminal",str(launcher)]]
+    assert calls==[["/usr/bin/open","-g","-a","Terminal",str(launcher)]]
     second=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":"Continue","continuation_of":first["proposal_id"],"resume_workflow":True})),"proposal")
     assert second["steps"][0]["tool"]=="desktop_native_connect"
     assert second["steps"][0]["args"]["bundle"]==electron["bundle"]
@@ -478,7 +478,7 @@ def test_named_project_launcher_discovers_real_file_not_source_fixture(client,dr
     monkeypatch.setattr(grants,"resolve",lambda path,need:(__import__("pathlib").Path(path).resolve(),{}))
     assert [x["path"] for x in native.discover_project_launchers("VJ Studio")]==[str(launcher)]
     sid=work(client)
-    prompt="Ok. Open up VJ Studio using the .command file in my file and go to the rehearsal venue"
+    prompt="Open up VJ Studio using the command file in the folder for VJ Studio and then navigate to the Delts Lighting Venue and click into it and describe to me what you see."
     first=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":prompt})),"proposal")
     assert first["steps"][0]["tool"]=="desktop_native_launch_script"
     assert first["steps"][0]["args"]["path"]==str(launcher)
@@ -513,30 +513,74 @@ def test_graphical_http_route_uses_action_handler():
     assert len(matching)==1 and matching[0].endpoint is computer_use.graphical_action
 
 
-def test_foreground_occlusion_stops_after_two_and_exports_driver_reason(client,driver,monkeypatch):
+def test_foreground_is_one_action_only_and_capture_never_activates(client,driver,monkeypatch):
     from fastapi import HTTPException
     original=native.guarded
     attempted=[]
-    detail="NO_INPUT_RETRY:occluded: target=99, covering=Example pid=555 window=12 layer=0, point=40,70, mode=foreground. No input sent."
+    detail="NO_INPUT_RETRY:occluded: target=99, covering=Example pid=555 window=12 layer=0, point=40,70. No input sent."
     def call(payload,**kw):
         if payload["op"]=="point":
-            attempted.append(payload)
-            assert payload["foreground"] and not payload["delegated"]
+            attempted.append(dict(payload))
             raise HTTPException(409,detail)
+        if payload["op"]=="capture":
+            assert not payload.get("prepare_foreground")
         return original(payload,**kw)
     monkeypatch.setattr(native,"guarded",call)
     sid=work(client)
     first=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":PROMPT,"record_diagnostics":True})),"proposal")
-    approved=client.post("/agent/proposals/"+first["proposal_id"]+"/approve?auto_ok=true&foreground=true").json()
-    assert approved["delegation_granted"]
+    # Connection cannot grant permanent foreground permission.
+    assert client.post("/agent/proposals/"+first["proposal_id"]+"/approve?foreground=true").status_code==409
+    assert client.post("/agent/proposals/"+first["proposal_id"]+"/approve?auto_ok=true").json()["delegation_granted"]
     second=events(client.post("/chat/stream",json={"session_id":sid,"message":"Continue","continuation_of":first["proposal_id"],"resume_workflow":True,"record_diagnostics":True}))
+    checkpoint=get_event(second,"proposal")
+    assert checkpoint["steps"][0]["foreground_required"]
+    assert len(attempted)==1 and not attempted[0]["foreground"]
+    assert client.post("/agent/proposals/"+checkpoint["proposal_id"]+"/approve?foreground=true").json()["status"]=="failed"
+    assert len(attempted)==2 and attempted[1]["foreground"]
+    assert native.FOREGROUND_SCOPE.get() is None
+    third=events(client.post("/chat/stream",json={"session_id":sid,"message":"Continue","continuation_of":checkpoint["proposal_id"],"resume_workflow":True,"record_diagnostics":True}))
     assert len(attempted)==2
-    assert "covering=Example" in get_event(second,"done")["answer"]
+    assert "covering=Example" in get_event(third,"done")["answer"]
     report=client.get("/chat/session/"+sid+"/diagnostics").json()
     assert report["schema"]=="poda.chat.diagnostic.v1"
-    assert len(report["recorded_runs"])==2
+    assert len(report["recorded_runs"])==3
     assert any(r["tool"]=="desktop_native_point" and "covering=Example" in r["error"] for r in report["receipts"])
     assert all("session_id" not in r or r["session_id"]==sid for r in report["receipts"])
+
+
+def test_explicit_background_followup_cannot_inherit_foreground(client,driver,monkeypatch):
+    sid=work(client)
+    first=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":PROMPT})),"proposal")
+    assert client.post("/agent/proposals/"+first["proposal_id"]+"/approve").json()["status"]=="executed"
+    # Simulate a legacy session that previously enabled foreground capture.
+    native.active_session(sid)["foreground"]=True
+    response=events(client.post("/chat/stream",json={"session_id":sid,"message":"Do this in the background. Just play a song on it in the background"}))
+    checkpoint=get_event(response,"proposal")
+    assert native.active_session(sid)["background_only"]
+    assert all(not x.get("prepare_foreground") for x in driver if x["op"]=="capture")
+    assert client.post("/agent/proposals/"+checkpoint["proposal_id"]+"/approve?foreground=true").status_code==409
+    assert client.post("/agent/proposals/"+checkpoint["proposal_id"]+"/approve").json()["status"]=="executed"
+    point=next(x for x in driver if x["op"]=="point")
+    assert point["delegated"] and not point["foreground"]
+
+
+def test_background_only_blocks_foreground_fallback_after_occlusion(client,driver,monkeypatch):
+    from fastapi import HTTPException
+    original=native.guarded
+    attempted=[]
+    def call(payload,**kw):
+        if payload["op"]=="point":
+            attempted.append(dict(payload))
+            assert not payload["foreground"]
+            raise HTTPException(409,"NO_INPUT_RETRY:occluded: Target has no onscreen surface. No input sent.")
+        return original(payload,**kw)
+    monkeypatch.setattr(native,"guarded",call)
+    sid=work(client)
+    first=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":PROMPT+" Do this in the background."})),"proposal")
+    assert client.post("/agent/proposals/"+first["proposal_id"]+"/approve?auto_ok=true").json()["delegation_granted"]
+    response=events(client.post("/chat/stream",json={"session_id":sid,"message":"Continue","continuation_of":first["proposal_id"],"resume_workflow":True}))
+    assert len(attempted)==1 and not any(e=="proposal" for e,_ in response)
+    assert "Background-only" in get_event(response,"done")["answer"]
 
 
 def test_chat_diagnostics_ordinary_chat_redaction_and_clear(client):
