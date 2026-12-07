@@ -48,6 +48,10 @@ def permits(proposal):
         if name in {"desktop_native_launch","desktop_native_connect"}:
             return bool(args.get("ticket") and args.get("bundle") not in native._DELEGATION_BLOCKED_APPS
                         and args.get("bundle") not in native.TCC_BUNDLES)
+        if name=="desktop_native_virtualdj_play":
+            from . import virtualdj_local
+            s=native.active_session(owner)
+            return bool(s and s["bundle"]==virtualdj_local.BUNDLE and s["id"]==args.get("scope") and args.get("ticket") and virtualdj_local.config()["enabled"])
         if name=="desktop_native_launch_script":
             # Explicitly requested script execution still needs individual review.
             return False
