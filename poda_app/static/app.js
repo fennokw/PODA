@@ -38,7 +38,7 @@
   }
   masterApproval.addEventListener('click',async()=>{
     const enabled=masterApproval.getAttribute('aria-checked')!=='true';
-    if(enabled && !window.confirm('Allow automatic approval of new routine local operations across chats until you turn this off? Protected actions, foreground input, script execution and external transfers still require review.'))return;
+    if(enabled && !await confirmDialog({title:'Enable master auto-approval?',body:'Automatically approve new routine local operations across chats until you turn this off. Protected actions, foreground input, script execution and external transfers still require review.',confirmLabel:'Enable auto-approval'}))return;
     masterApproval.disabled=true;
     try{
       renderMasterApproval(await api('/agent/master-approval',{method:'PUT',body:{enabled}}));
@@ -369,6 +369,28 @@
         try{await api('/computer-use/stop-all',{method:'POST'});nativeActivity('Stopped · authorization revoked');refreshMasterApproval();}
         catch(e){toast(errorDetail(e).message,'danger');}
       }},'Stop Computer Use'));
+    const vdjPort=el('input',{class:'input',type:'number',min:'1',max:'65535',value:'80','aria-label':'VirtualDJ local port'});
+    const vdjToken=el('input',{class:'input',type:'password',placeholder:'Optional authentication string','aria-label':'VirtualDJ authentication'});
+    const vdjStatus=el('p',{class:'small muted'},'Optional local adapter is off.');
+    const vdjConnect=el('button',{class:'btn btn-sm',type:'button'},'Verify & enable');
+    const vdjDisable=el('button',{class:'btn btn-sm btn-ghost',type:'button'},'Disable');
+    async function vdjUpdate(enabled){
+      vdjConnect.disabled=vdjDisable.disabled=true;
+      try{
+        const body={enabled,port:Number(vdjPort.value)};
+        if(vdjToken.value)body.token=vdjToken.value;
+        const result=await api('/computer-use/adapters/virtualdj',{method:'PUT',body});
+        vdjStatus.textContent=result.enabled?'Verified local adapter enabled'+(result.version?' · '+result.version:''):'Local adapter disabled';
+      }catch(e){vdjStatus.textContent=errorDetail(e).message;}
+      finally{vdjToken.value='';vdjConnect.disabled=vdjDisable.disabled=false;}
+    }
+    vdjConnect.onclick=()=>vdjUpdate(true);vdjDisable.onclick=()=>vdjUpdate(false);
+    const vdjDetails=el('details',{class:'stack-sm'},el('summary',{},'VirtualDJ · direct local control'),
+      el('p',{class:'small muted'},'Optional: enable VirtualDJ’s Network Control extension (Pro license required), enter its port and authentication string. PODA connects only to 127.0.0.1. The adapter can load a selected local track to an empty deck and verify playback without graphical input.'),
+      el('label',{class:'field'},el('span',{class:'label'},'Loopback port'),vdjPort),vdjToken,
+      el('div',{class:'row'},vdjConnect,vdjDisable),vdjStatus);
+    vdjDetails.addEventListener('toggle',async()=>{if(vdjDetails.open){try{const result=await api('/computer-use/adapters/virtualdj');vdjPort.value=String(result.port);vdjStatus.textContent=result.enabled?'Local adapter enabled':'Local adapter disabled';}catch(e){vdjStatus.textContent=errorDetail(e).message;}}});
+    nativePanel.append(vdjDetails);
     inspector.prepend(nativePanel);
     function nativeActivity(message){
       if(nativePanel.hidden){nativePanel.hidden=false;showDetails(true);}
