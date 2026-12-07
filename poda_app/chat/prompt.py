@@ -98,7 +98,10 @@ def imported_profile_block() -> str:
 
 def build_system_prompt(use_memory: bool, query: str, capabilities: dict[str, Any], recalled: dict[str, Any] | None,
                         notion_context: str, receipts_block: str = "", tools_block: str = "", session_id: str | None = None, exclude_message_id: str | None = None,
-                        work_discussion: bool = False) -> str:
+                        work_discussion: bool = False, compact: bool = False) -> str:
+    def optional(text,limit):
+        if not compact or len(text)<=limit: return text
+        return text[:limit]+"\n[Additional optional context omitted to fit the local model; do not assume its contents.]"
     manifest = {k: v for k, v in capabilities.items() if k not in {"receipts"}}
     now_local = datetime.now().astimezone()
     return f"""You are PODA, the current user's Personal Organization Digital Assistant. You run locally on one Mac and are private-by-default. Do not assume the user's name, workplace, calendar schema, location or account connections before the user supplies them or an authorized tool verifies them.
@@ -127,17 +130,17 @@ Workload policy: For task duration, project workload, homework, and scheduling q
 
 Memory policy:
 {get_setting('memory_policy')}
-{imported_profile_block()}
-{tools_block}
+{optional(imported_profile_block(),1000)}
+{optional(tools_block,2400)}
 {receipts_block}
 Recalled memories — two tiers. SURFACE memories are distilled core meanings (each a mini-cloud of related exchanges) scored with unified context
 (their own cosine plus propagation across the surface web); IN-DEPTH memories are the full question→response pairs inside them.
 {"In-depth pairs WERE loaded for the strongest surfaces (deep thinking)." if (recalled or {}).get("in_depth_loaded") else "In-depth pairs were NOT loaded; answer from surface memory, and call memory_dive(surface_id) only when a surface is relevant but too compressed."}
 Each line carries its provenance, unified score and a short id:
-{retrieval.context_block(recalled) if (use_memory and recalled) else '[disabled]'}
+{optional(retrieval.context_block(recalled),1800) if (use_memory and recalled) else '[disabled]'}
 
 ACTIVE CONVERSATION CONTEXT (independent of Second Brain recall):
-{working_context.for_request(session_id, exclude_message_id, query, work_discussion)}
+{working_context.recent(session_id,exclude_message_id,max_messages=6,per_message=650) if compact else working_context.for_request(session_id, exclude_message_id, query, work_discussion)}
 
 Resolve follow-ups using the prior turns and verified receipts. Prioritize the active scope over broader recalled memories. For ordinary Chat, older turns are available through Second Brain recall.
 
