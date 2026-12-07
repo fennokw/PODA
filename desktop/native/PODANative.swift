@@ -479,9 +479,11 @@ func accessibilityDenied() throws -> Never {
     } else { windows=[] }
     let titles = windows.map { string($0,"AXTitle") }
     let graphics = graphicalWindows(pid_t(pid),includeOffscreen:true)
+    let onscreenIDs=Set(graphicalWindows(pid_t(pid),hitTest:true).map{$0.id})
     var choices: [[String:Any]] = graphics.map { w in
         ["id":"cg:"+String(w.id), "title":w.title.isEmpty ? "\(app.localizedName ?? bundle) — Window \(w.id)" : w.title,
-         "source":"window-server", "width":Int(w.bounds.width),"height":Int(w.bounds.height)]
+         "source":"window-server", "width":Int(w.bounds.width),"height":Int(w.bounds.height),
+         "onscreen":onscreenIDs.contains(w.id),"layer":w.layer]
     }
     for (i,w) in windows.enumerated() {
         let title=titles[i]
