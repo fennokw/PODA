@@ -468,6 +468,21 @@ def chat(messages: list[dict], model: str, options: dict | None = None, tools=No
         return {**final, "message": {"role": "assistant", "content": "".join(text), "tool_calls": list(calls.values())}}
 
 
+async def _fit_async(fn, *args, stop):
+    # A cancelled request must not release the model slot while a resize
+    # thread is still mutating the worker.
+    job=asyncio.create_task(asyncio.to_thread(fn,*args,stop))
+    try:
+        return await asyncio.shield(job)
+    except asyncio.CancelledError:
+        stop.set()
+        try:
+            await asyncio.shield(job)
+        except Exception:
+            pass
+        raise
+
+
 async def chat_stream(messages: list[dict], model: str, options: dict | None = None, tools=None,
                       think=None, timeout: float = 900, format=None) -> AsyncIterator[dict]:
     options = options or {}
@@ -486,7 +501,7 @@ async def chat_stream(messages: list[dict], model: str, options: dict | None = N
         raise
     try:
         payload = _payload(messages, model, options, tools, think, format, True)
-        worker=await asyncio.to_thread(_fit_worker,worker,payload,model,stop)
+        worker=await _fit_async(_fit_worker,worker,payload,model,stop=stop)
         terminal = {}
         async with httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(timeout, connect=5)) as client:
             for attempt in range(2):
@@ -509,7 +524,7 @@ async def chat_stream(messages: list[dict], model: str, options: dict | None = N
                     raise InferenceError("llama.cpp ended the response before completing it.")
                 except ContextOverflow as exc:
                     if attempt: raise
-                    worker=await asyncio.to_thread(_retry_worker,worker,payload,model,exc,stop)
+                    worker=await _fit_async(_retry_worker,worker,payload,model,exc,stop=stop)
     except httpx.ReadTimeout as exc:
         raise InferenceError("llama.cpp stopped sending progress. Try a smaller model or context.") from exc
     except (httpx.HTTPError, ValueError) as exc:
