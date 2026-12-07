@@ -79,7 +79,7 @@ jobs:
         run: |
           runtime="$(find "$RUNNER_TEMP/poda-mac-smoke/desktop-runtime" -name .ready -print -quit)"
           export PODA_NATIVE_TEST_HELPER="$PWD/dist/desktop/PODA-darwin-arm64/PODA.app/Contents/Resources/backend/PODA Native.app/Contents/MacOS/poda-native"
-          "${runtime%/.ready}/bin/python" -m pytest -q tests/test_daily_learning_refinement.py tests/test_openjarvis_integration.py tests/test_messaging.py tests/test_daily_automation_v091.py tests/test_daily_scheduling.py tests/test_software_skills.py tests/test_stream_export_research.py tests/test_poda_native.py tests/test_native_sandbox.py tests/test_native_chat_control.py tests/test_native_window_discovery.py tests/test_chat_tools.py
+          "${runtime%/.ready}/bin/python" -m pytest -q tests/test_daily_learning_refinement.py tests/test_openjarvis_integration.py tests/test_messaging.py tests/test_daily_automation_v091.py tests/test_daily_scheduling.py tests/test_software_skills.py tests/test_stream_export_research.py tests/test_poda_native.py tests/test_native_sandbox.py tests/test_native_chat_control.py tests/test_native_window_discovery.py tests/test_chat_tools.py tests/test_context_recovery.py
       - name: Verify managed Hindsight memory on macOS
         env:
           PODA_TEST_NATIVE_HINDSIGHT: '1'
