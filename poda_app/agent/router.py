@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from ..runtime import capability
-from . import grants, receipts, tools, orchestrator
+from . import grants, receipts, tools, orchestrator, approval_policy
 
 router = APIRouter()
 
@@ -78,6 +78,18 @@ def run_tool(req: ToolRunRequest) -> dict[str, Any]:
     return out
 
 
+class MasterApprovalRequest(BaseModel):
+    enabled: bool
+
+@router.get("/agent/master-approval")
+def master_approval_status():
+    return approval_policy.state()
+
+@router.put("/agent/master-approval")
+def set_master_approval(req: MasterApprovalRequest):
+    # Explicit interactive UI setting; not registered as a model tool.
+    return approval_policy.set_enabled(req.enabled)
+
 @router.get("/agent/proposals")
 def list_proposals(status: str | None = None, limit: int = 50) -> dict[str, Any]:
     return {"proposals": orchestrator.list_proposals(status, limit)}
@@ -92,9 +104,9 @@ def get_proposal(proposal_id: str) -> dict[str, Any]:
 
 
 @router.post("/agent/proposals/{proposal_id}/approve")
-def approve_proposal(proposal_id: str, auto_ok: bool = False, foreground: bool = False, local_approval: str = "once") -> dict[str, Any]:
+def approve_proposal(proposal_id: str, auto_ok: bool = False, foreground: bool = False, local_approval: str = "once", master: bool = False) -> dict[str, Any]:
     try:
-        return orchestrator.approve(proposal_id, auto_ok=auto_ok, foreground=foreground, local_approval=local_approval)
+        return orchestrator.approve(proposal_id, auto_ok=auto_ok, foreground=foreground, local_approval=local_approval, master=master)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except KeyError:
