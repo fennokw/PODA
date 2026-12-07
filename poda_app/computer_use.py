@@ -244,14 +244,13 @@ def _start(req,owner,*,replace=False,expected_epoch=None):
         epoch=_STOP_EPOCH
         if expected_epoch is not None and epoch!=expected_epoch:
             raise HTTPException(409,"Computer Use was stopped before approval completed.")
-        if _SESSIONS:
-            if not replace:
-                raise HTTPException(409,"Stop the existing computer-use session first.")
-            # The lock serializes native operations. Replacing this grant
-            # invalidates prior pending approvals without advancing the stop
-            # generation or swallowing a concurrent emergency stop.
-            _SESSIONS.clear()
-            _TICKETS.clear()
+        if any(s["owner"]==owner for s in _SESSIONS.values()) and not replace:
+            raise HTTPException(409,"Stop the existing computer-use session for this chat first.")
+        # Different chats may hold independent window grants. Never clear
+        # another chat's approvals merely because this chat connects.
+        if any(s["owner"]!=owner and s["pid"]==req.pid and s["window"]==req.window
+               for s in _SESSIONS.values()):
+            raise HTTPException(409,"This exact window is already authorized in another chat. Stop that grant before taking control.")
         data = req.model_dump()
         view = guarded({"op":"observe",**{k:data[k] for k in ("bundle","pid","window")},"mode":req.mode,"request_permissions":True},epoch=epoch)
         permissions = view.get("permissions", {})
@@ -266,6 +265,11 @@ def _start(req,owner,*,replace=False,expected_epoch=None):
         key = uuid.uuid4().hex
         s = {**data,"id":key,"state":"active","expires":time.monotonic()+_TTL,
              "snapshot":view["snapshot"],"elements":view["elements"],"actions":0,"history":[],"pending":None,"epoch":epoch,"owner":owner,"label":view.get("title") or req.window,"visual":None}
+        if replace:
+            for old in [k for k,v in _SESSIONS.items() if v["owner"]==owner]:
+                _SESSIONS.pop(old,None)
+            for old in [k for k,v in _TICKETS.items() if v["owner"]==owner]:
+                _TICKETS.pop(old,None)
         _SESSIONS[key] = s
         return {"session":_public(s),"observation":view}
 
@@ -743,7 +747,7 @@ def graphical_action(key:str,req:Point):
             s["actions"]>=MAX_ACTIONS or not _valid_point(req)):
             raise HTTPException(409,"Graphical approval or window preview expired. Capture a new preview.")
         payload={"op":"point",**_target(s),"geometry":visual["geometry"],"x":req.x,"y":req.y,"action":req.gesture,
-                 "patch":_tile(visual,req.x,req.y),"delta":req.delta,"delegated":bool(s.get("delegated") and not s.get("foreground")),"foreground":bool(s.get("foreground"))}
+                 "patch":_tile(visual,req.x,req.y),"delta":req.delta,"delegated":bool(not s.get("foreground")),"foreground":bool(s.get("foreground"))}
         anchor=visual.get("anchor")
         if anchor and req.gesture in {"click","double_click"}:
             payload["anchor"]=anchor
