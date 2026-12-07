@@ -562,3 +562,40 @@ def test_chat_diagnostics_ordinary_chat_redaction_and_clear(client):
     assert "Other chat" not in json.dumps(report)
     assert client.delete("/chat/session/"+sid+"/diagnostics").json()["cleared"]
     assert client.get("/chat/session/"+sid+"/diagnostics").json()["recorded_runs"]==[]
+
+
+def test_independent_background_chat_grants_do_not_revoke_each_other(driver):
+    a,b=str(uuid4()),str(uuid4())
+    one=native.SessionRequest(bundle=APP["bundle"],pid=APP["pid"],window="cg:99",mode="graphical",objective="Play a song")
+    two=native.SessionRequest(bundle="com.example.editor",pid=5432,window="cg:100",mode="graphical",objective="Inspect the document")
+    first=native._start(one,a,replace=True)["session"]
+    assert native.enable_delegation(a,first["id"])
+    second=native._start(two,b,replace=True)["session"]
+    assert native.active_session(a)["id"]==first["id"]
+    assert native.active_session(a)["delegated"]
+    assert native.active_session(b)["id"]==second["id"]
+    # Same process cannot be independently mutated by different chats.
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException):
+        native._start(one,b,replace=True)
+    assert native.active_session(b)["id"]==second["id"]
+    native.stop_all()
+    assert native.active_session(a) is None and native.active_session(b) is None
+
+
+def test_failed_connect_recommends_fresh_authorization(client,driver,monkeypatch):
+    from fastapi import HTTPException
+    original=native.guarded
+    def call(payload,**kw):
+        if payload["op"]=="observe" and payload.get("request_permissions"):
+            raise HTTPException(409,"Selected graphical window identity no longer exists for the approved process. No input sent; rediscover the window.")
+        return original(payload,**kw)
+    monkeypatch.setattr(native,"guarded",call)
+    sid=work(client)
+    first=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":PROMPT})),"proposal")
+    accepted=client.post("/agent/proposals/"+first["proposal_id"]+"/approve").json()
+    assert accepted["status"]=="failed" and accepted["recoverable_preflight"]
+    second=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":"Continue","continuation_of":first["proposal_id"],"resume_workflow":True})),"proposal")
+    assert second["steps"][0]["tool"]=="desktop_native_connect"
+    assert native.active_session(sid) is None
+    assert not any(x["op"]=="point" for x in driver)

@@ -52,6 +52,13 @@ app.run()
                 break
             time.sleep(.4)
         assert any(w["id"].startswith("cg:") and w["title"] for w in found),found
+        window=next(w for w in found if w["id"].startswith("cg:"))
+        # Observe the already selected identity without requesting permissions,
+        # changing focus, capturing pixels, or posting any input.
+        observed=request({"op":"observe","bundle":bundle,"pid":proc.pid,"window":window["id"],"mode":"observe"})
+        assert observed.get("ok"),observed
+        assert observed["result"]["window"]==window["id"]
+        assert observed["result"]["graphical"] is True
     finally:
         proc.terminate()
         try: proc.wait(timeout=5)

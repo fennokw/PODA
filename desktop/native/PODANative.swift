@@ -71,8 +71,10 @@ struct GraphicalWindow {
     let layer: Int
     let ownerName: String
 }
-func graphicalWindows(_ pid: pid_t? = nil, hitTest: Bool = false) -> [GraphicalWindow] {
-    guard let entries=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] else { return [] }
+func graphicalWindows(_ pid: pid_t? = nil, hitTest: Bool = false, includeOffscreen: Bool = false) -> [GraphicalWindow] {
+    // Identity and visibility are different. Only hit testing needs the onscreen list.
+    let options: CGWindowListOption = includeOffscreen ? [.optionAll,.excludeDesktopElements] : [.optionOnScreenOnly,.excludeDesktopElements]
+    guard let entries=CGWindowListCopyWindowInfo(options,kCGNullWindowID) as? [[String:Any]] else { return [] }
     let all: [GraphicalWindow] = entries.compactMap { entry in
         guard let owner=(entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
               pid == nil || owner == pid,
@@ -87,7 +89,7 @@ func graphicalWindows(_ pid: pid_t? = nil, hitTest: Bool = false) -> [GraphicalW
     if !all.isEmpty || pid==nil || hitTest {return all}
     // Some custom-rendered apps publish their main surface at a nonzero
     // layer. Admit only a substantial visible window belonging to that PID.
-    return graphicalWindows(pid,hitTest:true).filter{$0.bounds.width>=240 && $0.bounds.height>=160}
+    return graphicalWindows(pid,hitTest:true,includeOffscreen:includeOffscreen).filter{$0.bounds.width>=240 && $0.bounds.height>=160}
 }
 func axBounds(_ e: AXUIElement) -> CGRect? {
     guard let p=attr(e,"AXPosition"),let s=attr(e,"AXSize"),
@@ -220,7 +222,7 @@ func stableTextAnchor(_ image:CGImage,_ req:[String:Any],_ x:Double,_ y:Double)-
     try await Task.sleep(nanoseconds:350_000_000)
 }
 @MainActor func pointer(_ req:[String:Any],_ w:GraphicalWindow,_ app:NSRunningApplication) async throws -> [String:Any] {
-    // Delegated input is process-targeted; supervised mode may activate the app.
+    // Background input is process-targeted regardless of per-action approval.
     // Both paths verify the exact window and current control pixels.
     let delegated=req["delegated"] as? Bool == true
     let foreground=req["foreground"] as? Bool == true && !delegated
@@ -251,7 +253,7 @@ func stableTextAnchor(_ image:CGImage,_ req:[String:Any],_ x:Double,_ y:Double)-
         CGPoint(x:w.bounds.minX+nx*w.bounds.width,y:w.bounds.minY+ny*w.bounds.height)
     }
     let point = screenPoint(x, y)
-    if foreground || (!delegated && NSWorkspace.shared.frontmostApplication?.processIdentifier != w.pid) {
+    if foreground {
         if NSWorkspace.shared.frontmostApplication?.processIdentifier != w.pid { _=app.activate(options: []) }
         // Raise only the approved window when AX can map it unambiguously.
         if AXIsProcessTrusted() {
@@ -264,10 +266,10 @@ func stableTextAnchor(_ image:CGImage,_ req:[String:Any],_ x:Double,_ y:Double)-
     }
     func inputSafe()->Bool {
         let focused=NSWorkspace.shared.frontmostApplication?.processIdentifier==w.pid
-        return (delegated || focused) && (!focused || !mouseHeld())
+        return (!foreground || focused) && (!focused || !mouseHeld())
     }
     guard inputSafe(),
-          let fresh=graphicalWindows(w.pid).first(where:{$0.id==w.id}),geometry(fresh)==geometry(w) else{try fail("NO_INPUT_RETRY:geometry: Target window changed or is in use. No input sent.")}
+          let fresh=graphicalWindows(w.pid,hitTest:true,includeOffscreen:true).first(where:{$0.id==w.id}),geometry(fresh)==geometry(w) else{try fail("NO_INPUT_RETRY:geometry: Target window changed or is in use. No input sent.")}
     let freshImage=try await windowImage(fresh)
     // Animated neighboring pixels can change without moving a text control.
     // Accept a uniquely reidentified OCR anchor at the exact approved point,
@@ -281,15 +283,15 @@ func stableTextAnchor(_ image:CGImage,_ req:[String:Any],_ x:Double,_ y:Double)-
     }
     let points=(0...12).map{i in screenPoint(x+(endX-x)*Double(i)/12,y+(endY-y)*Double(i)/12)}
     // Verify occlusion, including nonzero-layer overlays and menus.
-    let zOrder=graphicalWindows(delegated ? w.pid : nil,hitTest:true)
+    let zOrder=graphicalWindows(foreground ? nil : w.pid,hitTest:true)
     let targets=gesture=="drag" ? points : [point]
-    guard inputSafe(),let current=graphicalWindows(w.pid).first(where:{$0.id==w.id}),geometry(current)==geometry(w) else{
+    guard inputSafe(),let current=graphicalWindows(w.pid,hitTest:true,includeOffscreen:true).first(where:{$0.id==w.id}),geometry(current)==geometry(w) else{
         try fail("NO_INPUT_RETRY:geometry: Target changed before input. No input sent.")
     }
     var usePIDFallback=false
     for p in targets {
         guard let top=zOrder.first(where:{$0.bounds.contains(p)}) else {
-            try fail("NO_INPUT_RETRY:occluded: Target is not hittable at the approved point. No input sent.")
+            try fail("NO_INPUT_RETRY:occluded: Target has no onscreen surface at the approved point; semantic access may still work. No input sent.")
         }
         if top.id != w.id || top.pid != w.pid {
             // A real normal-level covering window must never be clicked through.
@@ -401,7 +403,7 @@ func accessibilityDenied() throws -> Never {
         var matches:[[String:Any]]=[]
         // Metadata only: only return titles matching the user's requested app.
         // Dev Electron applications may advertise "Electron" as process name.
-        let all=graphicalWindows(nil,hitTest:true).filter{$0.bounds.width>=100 && $0.bounds.height>=70}
+        let all=graphicalWindows(nil,hitTest:true,includeOffscreen:true).filter{$0.bounds.width>=100 && $0.bounds.height>=70}
         let projectRoot=(req["project_root"] as? String).map{URL(fileURLWithPath:$0).resolvingSymlinksInPath().path}
         var titles:[CGWindowID:String]=[:]
         if CGPreflightScreenCaptureAccess(), #available(macOS 14.0, *) {
@@ -431,7 +433,7 @@ func accessibilityDenied() throws -> Never {
             guard matchedTitle != nil || insideProject else{continue}
             let title=matchedTitle ?? label+" — project-local window "+String(w.id)
             // Same eligibility as the actual connect path.
-            guard graphicalWindows(w.pid).contains(where:{$0.id==w.id}) else{continue}
+            guard graphicalWindows(w.pid,includeOffscreen:true).contains(where:{$0.id==w.id}) else{continue}
             matches.append(["bundle":id,"name":app.localizedName ?? id,"pid":Int(w.pid),
                             "matched_window":["id":"cg:"+String(w.id),"title":title,"source":"window-server",
                                               "width":Int(w.bounds.width),"height":Int(w.bounds.height)]])
@@ -454,7 +456,7 @@ func accessibilityDenied() throws -> Never {
         return ["bundle":bundle,"pid":Int(app.processIdentifier),"submitted":true,"verified":true,"detail":"Application process is running; discover its windows next."]
     }
     if op == "apps" {
-        let windowOwners=Set(graphicalWindows().map{$0.pid})
+        let windowOwners=Set(graphicalWindows(nil,includeOffscreen:true).map{$0.pid})
         return ["apps":NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular || windowOwners.contains($0.processIdentifier) }.compactMap { a -> [String:Any]? in
             guard let id = a.bundleIdentifier, let name = a.localizedName else { return nil }
             let aliases=[name,a.bundleURL?.deletingPathExtension().lastPathComponent].compactMap{$0}
@@ -480,7 +482,7 @@ func accessibilityDenied() throws -> Never {
         windows=elements(ax,"AXWindows")
     } else { windows=[] }
     let titles = windows.map { string($0,"AXTitle") }
-    let graphics = graphicalWindows(pid_t(pid))
+    let graphics = graphicalWindows(pid_t(pid),includeOffscreen:true)
     var choices: [[String:Any]] = graphics.map { w in
         ["id":"cg:"+String(w.id), "title":w.title.isEmpty ? "\(app.localizedName ?? bundle) — Window \(w.id)" : w.title,
          "source":"window-server", "width":Int(w.bounds.width),"height":Int(w.bounds.height)]
@@ -503,7 +505,20 @@ func accessibilityDenied() throws -> Never {
     var selectedAX: AXUIElement?
     var selectedCG: GraphicalWindow?
     if selectedID.hasPrefix("cg:") {
-        guard let number=UInt32(selectedID.dropFirst(3)), let w=graphics.first(where:{$0.id==number}) else { try fail("Selected graphical window closed or changed.") }
+        guard let number=UInt32(selectedID.dropFirst(3)) else { try fail("Invalid graphical window identity.") }
+        // Do not re-run discovery eligibility filters for an already approved ID.
+        // The process was verified above. A change of focus/layer/alpha must not
+        // silently replace the window or invalidate its identity.
+        let raw=CGWindowListCopyWindowInfo([.optionAll,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] ?? []
+        let entry=raw.first { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value==number &&
+                              ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value==pid_t(pid) }
+        guard let entry=entry,let rect=entry[kCGWindowBounds as String] as? NSDictionary,
+              let bounds=CGRect(dictionaryRepresentation:rect as CFDictionary) else {
+            try fail("Selected graphical window identity no longer exists for the approved process. No input sent; rediscover the window.")
+        }
+        let w=GraphicalWindow(id:number,pid:pid_t(pid),title:entry[kCGWindowName as String] as? String ?? "",
+            bounds:bounds,layer:(entry[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0,
+            ownerName:entry[kCGWindowOwnerName as String] as? String ?? "unknown")
         selectedCG=w
         let matches=windows.filter{matchesAX($0,w)}
         if matches.count==1 { selectedAX=matches.first }

@@ -28,7 +28,7 @@ from ..memory import store
 from ..runtime.db import connect, one, now_iso
 
 router = APIRouter(prefix="/chat/runs", tags=["chat"])
-MAX_ACTIVE = 2
+MAX_ACTIVE = 4
 RUN_RETENTION_SECONDS = 3600
 MAX_EVENT_COUNT = 20000
 
@@ -202,7 +202,7 @@ async def create_run_with_files(request: Request) -> dict[str, Any]:
 async def _start_run(req: ChatRequest, files: tuple[InputFile, ...] = ()) -> dict[str, Any]:
     _clean()
     if sum(run.state == "running" for run in _runs.values()) >= MAX_ACTIVE:
-        raise HTTPException(status_code=429, detail="Two PODA responses are already running. Stop or wait for one.")
+        raise HTTPException(status_code=429, detail=f"{MAX_ACTIVE} PODA responses are already running. Stop or wait for one.")
     if not req.message.strip() or len(req.message) > 30000:
         raise HTTPException(status_code=422, detail="message must contain 1–30,000 characters")
     # Assign session ID at run creation so cancellation and reconnect share the same session.
@@ -223,6 +223,14 @@ async def _start_run(req: ChatRequest, files: tuple[InputFile, ...] = ()) -> dic
         await asyncio.to_thread(checkpoint, run)
     run.task = asyncio.create_task(_generate(run, req, files), name="poda-chat-" + run.run_id[:8])
     return {"run_id": run.run_id, "session_id": req.session_id, "state": run.state}
+
+
+@router.get("")
+async def active_runs():
+    _clean()
+    return {"runs":[{"run_id":run.run_id,"session_id":run.session_id,"state":run.state,
+                     "phase":run.phase,"persistent":run.persistent}
+                    for run in _runs.values() if run.state=="running"]}
 
 
 @router.get("/{run_id}")

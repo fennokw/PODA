@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import socket
@@ -29,6 +30,12 @@ _DEFAULTS = {"backend": "auto", "cache_k": "f16", "cache_v": "f16", "flash_atten
 
 class InferenceError(RuntimeError):
     pass
+
+
+class ContextOverflow(InferenceError):
+    def __init__(self, required, available):
+        self.required, self.available = int(required), int(available)
+        super().__init__(f"Context capacity exceeded: {self.required} input tokens, {self.available} available. Reduce attached material or increase the System context limit; the model is running.")
 
 
 def settings() -> dict:
@@ -286,7 +293,68 @@ def _raise(response: httpx.Response) -> None:
                 detail = detail.get("message", "")
         except (ValueError, AttributeError):
             detail = ""
+        if response.status_code == 400:
+            match = re.search(r"request\s*\((\d+)\s*tokens?\)\s*exceeds the available context size\s*\((\d+)\s*tokens?\)", str(detail), re.I)
+            if match:
+                raise ContextOverflow(*match.groups())
         raise InferenceError(f"llama.cpp HTTP {response.status_code}. {str(detail)[:240]}".strip())
+
+
+def _count_prompt(worker, payload):
+    """Use the actual GGUF template and tokenizer for text, including tool schemas.
+    Images consume projector-specific tokens; the server's overflow response
+    remains authoritative for multimodal or unsupported templates.
+    """
+    if any(isinstance(m.get("content"), list) for m in payload["messages"]):
+        return None
+    try:
+        with httpx.Client(trust_env=False, timeout=10) as client:
+            formatted = client.post(worker.url+"/apply-template",headers=worker.headers,
+                json={k:v for k,v in payload.items() if k in {"messages","tools","chat_template_kwargs"}})
+            if not formatted.is_success: return None
+            prompt = formatted.json().get("prompt")
+            if not isinstance(prompt,str): return None
+            counted=client.post(worker.url+"/tokenize",headers=worker.headers,
+                json={"content":prompt,"add_special":True,"parse_special":True})
+            if not counted.is_success: return None
+            tokens=counted.json().get("tokens")
+            return len(tokens) if isinstance(tokens,list) else None
+    except (httpx.HTTPError, ValueError, AttributeError):
+        return None
+
+
+def _next_context(required, output, current, limit):
+    # Round up and leave a small template/BOS margin. Do not ignore the
+    # user's memory ceiling or silently discard a task/policy/tool arguments.
+    target=max(current,int(required)+max(256,int(output))+256)
+    return min(int(limit), ((target+4095)//4096)*4096)
+
+
+def _fit_worker(worker, payload, model, stop=None, required=None):
+    """Called only with the chat slot locked; never reruns an external tool."""
+    limit=int(settings()["context_limit"])
+    count=_count_prompt(worker,payload) if required is None else int(required)
+    if count is None: return worker
+    if count+256>limit:
+        raise ContextOverflow(count,limit)
+    target=_next_context(count,payload["max_tokens"],worker.context,limit)
+    if count+payload["max_tokens"]+256>worker.context and target>worker.context:
+        worker=_chat._ready(model,target,stop)
+    remaining=worker.context-count-128
+    if remaining<128:
+        raise ContextOverflow(count,worker.context)
+    payload["max_tokens"]=min(payload["max_tokens"],remaining)
+    return worker
+
+
+def _retry_worker(worker,payload,model,error,stop=None):
+    # A rejected initial HTTP 400 has generated no output and performed no action.
+    if error.required+256>int(settings()["context_limit"]):
+        raise error
+    fresh=_fit_worker(worker,payload,model,stop,required=error.required)
+    if fresh.context<=worker.context:
+        raise error
+    return fresh
 
 
 def _translate(chunk: dict, *, stream: bool) -> dict:
@@ -361,7 +429,19 @@ def chat(messages: list[dict], model: str, options: dict | None = None, tools=No
     options = options or {}
     payload = _payload(messages, model, options, tools, think, format, streaming)
     with _chat.lease(model, options.get("num_ctx", 8192), stop) as worker:
-        pieces = _complete_sync(payload, worker, timeout, max_elapsed, stop)
+        worker=_fit_worker(worker,payload,model,stop)
+        def pieces_with_retry():
+            nonlocal worker
+            emitted=False
+            try:
+                for piece in _complete_sync(payload,worker,timeout,max_elapsed,stop):
+                    emitted=True
+                    yield piece
+            except ContextOverflow as exc:
+                if emitted: raise
+                worker=_retry_worker(worker,payload,model,exc,stop)
+                yield from _complete_sync(payload,worker,timeout,max_elapsed,stop)
+        pieces=pieces_with_retry()
         if not streaming:
             return next(pieces)
         text = []
@@ -388,6 +468,21 @@ def chat(messages: list[dict], model: str, options: dict | None = None, tools=No
         return {**final, "message": {"role": "assistant", "content": "".join(text), "tool_calls": list(calls.values())}}
 
 
+async def _fit_async(fn, *args, stop):
+    # A cancelled request must not release the model slot while a resize
+    # thread is still mutating the worker.
+    job=asyncio.create_task(asyncio.to_thread(fn,*args,stop))
+    try:
+        return await asyncio.shield(job)
+    except asyncio.CancelledError:
+        stop.set()
+        try:
+            await asyncio.shield(job)
+        except Exception:
+            pass
+        raise
+
+
 async def chat_stream(messages: list[dict], model: str, options: dict | None = None, tools=None,
                       think=None, timeout: float = 900, format=None) -> AsyncIterator[dict]:
     options = options or {}
@@ -406,24 +501,30 @@ async def chat_stream(messages: list[dict], model: str, options: dict | None = N
         raise
     try:
         payload = _payload(messages, model, options, tools, think, format, True)
+        worker=await _fit_async(_fit_worker,worker,payload,model,stop=stop)
         terminal = {}
         async with httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(timeout, connect=5)) as client:
-            async with client.stream("POST", worker.url + "/v1/chat/completions", json=payload, headers=worker.headers) as response:
-                if not response.is_success:
-                    await response.aread()
-                    _raise(response)
-                async for line in response.aiter_lines():
-                    if not (part := _chunk(line)):
-                        continue
-                    if part.get("done"):
-                        yield {**terminal, "message": {}, "done": True, "speculation": worker.speculation}
-                        return
-                    if part.get("done_reason"):
-                        terminal["done_reason"] = part["done_reason"]
-                    terminal.update({key: value for key, value in part.items() if key != "message" and value})
-                    if part["message"]:
-                        yield part
-        raise InferenceError("llama.cpp ended the response before completing it.")
+            for attempt in range(2):
+                try:
+                    async with client.stream("POST", worker.url + "/v1/chat/completions", json=payload, headers=worker.headers) as response:
+                        if not response.is_success:
+                            await response.aread()
+                            _raise(response)
+                        async for line in response.aiter_lines():
+                            if not (part := _chunk(line)):
+                                continue
+                            if part.get("done"):
+                                yield {**terminal, "message": {}, "done": True, "speculation": worker.speculation, "actual_context":worker.context}
+                                return
+                            if part.get("done_reason"):
+                                terminal["done_reason"] = part["done_reason"]
+                            terminal.update({key: value for key, value in part.items() if key != "message" and value})
+                            if part["message"]:
+                                yield part
+                    raise InferenceError("llama.cpp ended the response before completing it.")
+                except ContextOverflow as exc:
+                    if attempt: raise
+                    worker=await _fit_async(_retry_worker,worker,payload,model,exc,stop=stop)
     except httpx.ReadTimeout as exc:
         raise InferenceError("llama.cpp stopped sending progress. Try a smaller model or context.") from exc
     except (httpx.HTTPError, ValueError) as exc:

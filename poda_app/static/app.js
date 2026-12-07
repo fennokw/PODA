@@ -197,13 +197,14 @@
   async function refreshWorkDiscussions() {
     const links = $('#workDiscussionLinks');
     if (!links) return;
-    const data = await api('/chat/sessions').catch(() => null);
+    const [data, active] = await Promise.all([api('/chat/sessions').catch(() => null),api('/chat/runs').catch(() => null)]);
     if (!data) return;
+    const running = new Set((active?.runs || []).map(run=>run.session_id));
     links.replaceChildren(...(data.sessions || []).map(item => el('a', {
       href: '#/ask?session=' + encodeURIComponent(item.session_id),
       title: item.label,
       'aria-current': item.session_id === askState.sessionId && askState.workDiscussion ? 'page' : 'false'
-    }, item.label)));
+    }, item.label + (running.has(item.session_id) ? ' · Running' : ''))));
   }
   refreshWorkDiscussions();
 
@@ -691,6 +692,11 @@
             finally { earlier.disabled = false; }
           }}, 'Load earlier messages');
         }
+        if (!askState.runId) {
+          const active = await api('/chat/runs').catch(() => null);
+          askState.runId = (active?.runs || []).find(run=>run.session_id===askState.sessionId)?.run_id || null;
+          persistSession();
+        }
         if (askState.runId) {
           const run = await api('/chat/runs/' + encodeURIComponent(askState.runId)).catch(() => null);
           if (!run || (run.state !== 'running' && askState.transcript.at(-1)?.role === 'assistant')) {
@@ -711,8 +717,9 @@
     function historyReplaceChat() { window.history.replaceState(null, '', '#/ask'); }
     async function newChat({keepDraft = false} = {}) {
       slashMenu?.reset();
-      if (askState.runId) await api('/chat/runs/' + encodeURIComponent(askState.runId) + '/cancel', { method: 'POST' }).catch(() => {});
-      askState.controller?.abort();
+      // Work Discussions run independently of this view. Explicit Stop cancels.
+      if (askState.runId && !askState.workDiscussion) await api('/chat/runs/' + encodeURIComponent(askState.runId) + '/cancel', { method: 'POST' }).catch(() => {});
+      const oldSubscriber=askState.controller; askState.controller=null; oldSubscriber?.abort();
       // Finalize rolling short-term turns into visible second-brain memories.
       if (askState.sessionId && !askState.workDiscussion) await api('/chat/session/' + encodeURIComponent(askState.sessionId) + '/flush', { method: 'POST' }).catch(() => {});
       historyReplaceChat();
@@ -804,7 +811,7 @@
       const badges = el('div', { class: 'msg-badges' });
       wrap.insertBefore(thoughts, bubble); wrap.append(badges);
       const addActivity = workflowActivity(wrap);
-      let full = '', thoughtText = '', raf = 0, finished = false, responseError;
+      let full = '', thoughtText = '', raf = 0, finished = false, responseError, ownedRunId = resumeId;
       let phase = '';
       const paint = () => { raf = 0; rich.renderInto(bubble, full.split(/^```poda-(?:quiz|question|graph|plot|checklist)/m)[0].replace(/\[(?:source:\s*)?D\d{1,3}\]/ig, ''), { streaming: true }); scrollToLatest(); };
       const schedule = () => { if (!raf) raf = requestAnimationFrame(paint); };
@@ -831,6 +838,8 @@
           const started = await api(form ? '/chat/runs/with-files' : '/chat/runs',
             { method: 'POST', body: form || body, signal: subscription.signal });
           if (files.length) { draftFiles.length = 0; drawDraftFiles(); }
+          ownedRunId = started.run_id;
+          if(askState.controller!==subscription) return;
           askState.runId = started.run_id;
           askState.sessionId = started.session_id || askState.sessionId;
           persistSession();
@@ -838,7 +847,8 @@
           askState.runId = resumeId;
         }
         // This subscriber can reconnect while generation remains owned by the server.
-        for await (const [event, data] of chatEvents(askState.runId, subscription.signal)) {
+        for await (const [event, data] of chatEvents(ownedRunId, subscription.signal)) {
+          if(askState.controller!==subscription) break;
             switch (event) {
               case 'session':
                 if (data.session_id) {
@@ -968,7 +978,7 @@
       } finally {
         if (raf) cancelAnimationFrame(raf);
         bubble.classList.remove('streaming'); if (askState.controller === subscription) askState.controller = null; sendBtn.disabled = attachBtn.disabled = false; stopBtn.hidden = true; scrollToLatest();
-        if (finished) {
+        if (finished && askState.controller === null && view.contains(messages) && askState.runId === ownedRunId) {
           askState.runId = null; persistSession(); refreshWorkDiscussions();
           if (workHeader?.title === 'New work discussion') refreshHeader();
         }
