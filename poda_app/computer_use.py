@@ -102,6 +102,8 @@ def stop_all():
     with _LOCK:
         _SESSIONS.clear()
         _TICKETS.clear()
+    from .agent import approval_policy
+    approval_policy.set_enabled(False)
     return {"stopped":True}
 
 
@@ -611,7 +613,7 @@ def chat_launch_script(path,sha256,ticket):
 def intent(message,owner=None):
     if not _ACTION.search(message or ""):
         return False
-    if re.match(r"^\s*(?:why\b|what\b|how (?:do|can|should|did|does|were|was|is)\b|explain\b|(?:do|can|could|did|were|are) you (?:not |able to |have |need )?\b)",message,re.I) and not re.search(r"\b(?:then|and then)\s+(?:please\s+)?(?:open|click|launch|play|type|drag|edit|start)\b",message,re.I):
+    if re.match(r"^\s*(?:why\b|what\b|how (?:do|can|should|did|does|were|was|is)\b|explain\b|(?:do you have|can you explain|could you explain|did you|were you|are you able to explain)\b)",message,re.I) and not re.search(r"\b(?:then|and then)\s+(?:please\s+)?(?:open|click|launch|play|type|drag|edit|start)\b",message,re.I):
         return False
     if launcher_request(message) or project_launcher_name(message):
         return True
