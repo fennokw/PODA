@@ -35,6 +35,10 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
+      - name: Compile and smoke-test native Swift driver
+        run: |
+          /usr/bin/xcrun swiftc -O -parse-as-library desktop/native/PODANative.swift -o "$RUNNER_TEMP/poda-native-preflight"
+          printf '{"op":"status"}' | /usr/bin/sandbox-exec -p '(version 1) (allow default) (deny network*)' "$RUNNER_TEMP/poda-native-preflight" | python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["ok"] and r["result"]["transport"]=="stdio" and not r["result"]["network"]'
       - name: Build, sign and launch the macOS app
         working-directory: desktop
         run: |
