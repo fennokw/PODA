@@ -1,6 +1,6 @@
 """Dependency-free regressions for local request routing and retry classification."""
 import unittest
-from poda_app.agent.native_routing import launcher_request,launcher_app_name,app_name_matches,preflight_failure,project_launcher_name,project_folder_matches
+from poda_app.agent.native_routing import launcher_request,launcher_app_name,app_name_matches,preflight_failure,project_launcher_name,project_folder_matches,background_requested
 
 class NativeRoutingTests(unittest.TestCase):
     def test_user_launch_wording(self):
@@ -20,6 +20,19 @@ class NativeRoutingTests(unittest.TestCase):
         self.assertFalse(project_folder_matches("VJ Studio","PODA-main"))
         self.assertFalse(project_launcher_name("Explain how to open VJ Studio using the .command file"))
         self.assertEqual(launcher_request("Ok. Open VJ Studio in ~/Projects/VJ Studio/Start-Mac.command"),"~/Projects/VJ Studio/Start-Mac.command")
+
+    def test_command_file_without_dot_routes_to_native(self):
+        text="Open up VJ Studio using the command file in the folder for VJ Studio and then navigate to the Delts Lighting Venue and click into it and describe to me what you see."
+        self.assertEqual(project_launcher_name(text),"VJ Studio")
+        self.assertEqual(launcher_app_name(text),"VJ Studio")
+        self.assertFalse(project_launcher_name("Explain how to open VJ Studio using the command file"))
+
+    def test_explicit_background_policy(self):
+        for text in ("Do this in the background. Just play a song on it in the background",
+                     "Open VirtualDJ and play a song without stealing my focus",
+                     "Background-only control"):
+            self.assertTrue(background_requested(text))
+        self.assertFalse(background_requested("Change the background color"))
 
     def test_literal_only(self):
         path="~/Desktop/VJ Studio/Start-Mac.command"
