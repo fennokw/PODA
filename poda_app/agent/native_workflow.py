@@ -345,7 +345,7 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                     (n.get("writable") or "AXPress" in n.get("actions",[]))]
         ax_failure=native.recoverable_semantic_failure(session_id,s["id"])
         if ax_failure: status("Accessibility preflight changed; refreshed the exact window before selecting another action.")
-        if s["mode"]=="edit" or (actionable and not ax_failure):
+        if s["mode"]=="edit" or (not ax_failure and (actionable or (view.get("elements") and re.search(r"\b(?:tell me|how many|count|report)\b",message,re.I)))):
             candidate=semantic_plan(view)
             if candidate is not None:
                 return candidate
@@ -429,7 +429,12 @@ def plan_until_checkpoint(message,session_id,model,emit=None,stop=None,continuat
         result=plan(message,session_id,model,emit,stop,continuation_of,history)
         pid=result.get("proposal_id")
         steps=result.get("steps") or []
-        if not pid or len(steps)!=1 or steps[0].get("foreground_required"):
+        if not pid or len(steps)!=1:
+            return result
+        if steps[0].get("foreground_required"):
+            if approval_policy.state()["enabled"]:
+                orchestrator.reject(pid)
+                return {"rationale":"This application requires foreground input. Automatic background control cannot deliver the action; no foreground takeover was attempted.","steps":[]}
             return result
         master=approval_policy.permits(orchestrator.get_proposal(pid))
         if not master and not native.delegation_allowed(session_id,steps[0],message):
