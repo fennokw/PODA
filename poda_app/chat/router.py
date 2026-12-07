@@ -960,7 +960,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
             await save_partial()
             if schedule_report:
                 yield frame("token", {"token": schedule_report})
-            yield frame("error", {"message": f"PODA ERROR: {exc}. Confirm llama.cpp is running and the model is installed."})
+            yield frame("error", {"message": f"PODA ERROR: {exc}" if isinstance(exc,inference.ContextOverflow) else f"PODA ERROR: {exc}. Confirm llama.cpp is running and the model is installed."})
         except Exception as exc:  # network hiccups, JSON errors
             if schedule_report:
                 yield frame("token", {"token": schedule_report})
