@@ -113,9 +113,11 @@ func accessibilityHitsWindow(_ p:CGPoint,_ w:GraphicalWindow)->Bool {
     var hit:AXUIElement?
     let system=AXUIElementCreateSystemWide()
     AXUIElementSetMessagingTimeout(system,0.7)
-    guard AXUIElementCopyElementAtPosition(system,Float(p.x),Float(p.y),&hit)==.success,let e=hit else{return false}
+    guard AXUIElementCopyElementAtPosition(system, Float(p.x), Float(p.y), &hit) == AXError.success,
+          let e = hit else { return false }
     var owner:pid_t=0
-    guard AXUIElementGetPid(e,&owner)==.success,owner==w.pid else{return false}
+    guard AXUIElementGetPid(e, &owner) == AXError.success,
+          owner == w.pid else { return false }
     let ax=AXUIElementCreateApplication(w.pid)
     AXUIElementSetMessagingTimeout(ax,0.7)
     let candidates=elements(ax,"AXWindows").filter{matchesAX($0,w)}
@@ -208,7 +210,7 @@ func stableTextAnchor(_ image:CGImage,_ req:[String:Any],_ x:Double,_ y:Double)-
         try fail("NO_INPUT_RETRY:busy: Mouse held while preparing foreground window. No input sent.")
     }
     if NSWorkspace.shared.frontmostApplication?.processIdentifier != w.pid {
-        _=app.activate(options:[.activateIgnoringOtherApps])
+        _=app.activate(options: [])
     }
     if AXIsProcessTrusted() {
         let ax=AXUIElementCreateApplication(w.pid)
@@ -248,9 +250,9 @@ func stableTextAnchor(_ image:CGImage,_ req:[String:Any],_ x:Double,_ y:Double)-
     func screenPoint(_ nx:Double,_ ny:Double)->CGPoint {
         CGPoint(x:w.bounds.minX+nx*w.bounds.width,y:w.bounds.minY+ny*w.bounds.height)
     }
-    let point=screenPoint(x,y),end=screenPoint(endX,endY)
+    let point = screenPoint(x, y)
     if foreground || (!delegated && NSWorkspace.shared.frontmostApplication?.processIdentifier != w.pid) {
-        if NSWorkspace.shared.frontmostApplication?.processIdentifier != w.pid { _=app.activate(options:[.activateIgnoringOtherApps]) }
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier != w.pid { _=app.activate(options: []) }
         // Raise only the approved window when AX can map it unambiguously.
         if AXIsProcessTrusted() {
             let ax=AXUIElementCreateApplication(w.pid)
