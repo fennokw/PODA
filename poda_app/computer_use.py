@@ -432,9 +432,10 @@ def action(key:str, req:Action):
     with _LOCK:
         s=_get(key)
         _validate(s,req)
+        expected=next(n for n in s["elements"] if n["id"]==req.element)
         s["actions"]+=1
         try:
-            result=guarded({"op":"action",**_target(s),**req.model_dump(),"foreground":False},epoch=s["epoch"])
+            result=guarded({"op":"action",**_target(s),**req.model_dump(),"expected_node":expected,"foreground":False},epoch=s["epoch"])
         except HTTPException as exc:
             s["snapshot"]=""
             # The helper rejects these checks BEFORE performing AXPress/AXSet.
@@ -938,6 +939,7 @@ def _visual(key,objective,read_only=False):
         raise RuntimeError("Vision model did not return a valid point.")
     if not isinstance(proposal,dict) or proposal.get("action") not in {"click","double_click","drag","scroll","key","type","done","blocked"}:
         raise RuntimeError("Vision model returned unsupported action.")
+    refined_transport=False
     # The last trace showed a loaded deck followed by two identical guessed
     # Play coordinates. Give the local model a high-resolution second look
     # at the transport region, not another blind click.
@@ -951,10 +953,11 @@ def _visual(key,objective,read_only=False):
             crop,transform=_zoom_control(shot["image"],x,y)
             refined=inference.chat([{"role":"system","content":"The image is a zoomed crop of the authorized application window. Locate the actual requested deck transport Play/Pause button, not CUE, SYNC, jog wheel, waveform, or an empty area. Return JSON action click or blocked, x and y normalized within THIS CROP, reason describing the visible icon and its neighboring controls. If no exact transport button is visible return blocked. Never guess."},{"role":"user","content":"Original objective: "+objective[:1200]+"\nCoarse target: "+str(proposal.get("reason",""))[:400],"images":[crop]}],model,options={"temperature":0,"num_ctx":8192,"num_predict":250},think=False,timeout=60,format="json")
             detail=json.loads((refined.get("message") or {}).get("content","").strip().removeprefix("```json").removesuffix("```").strip())
-            if detail.get("action")=="click" and all(isinstance(detail.get(k),(int,float)) and .01<detail[k]<.99 for k in ("x","y")):
+            if isinstance(detail,dict) and detail.get("action")=="click" and all(isinstance(detail.get(k),(int,float)) and .01<detail[k]<.99 for k in ("x","y")):
                 left,top,width,height=transform
                 proposal.update(x=left+width*detail["x"],y=top+height*detail["y"],reason=str(detail.get("reason",""))[:400])
                 proposal.pop("target_id",None)
+                refined_transport=True
             else:
                 proposal={"action":"blocked","reason":"Zoomed transport inspection could not identify the exact Play/Pause control."}
         except (ValueError,TypeError,KeyError,OSError):
@@ -963,7 +966,7 @@ def _visual(key,objective,read_only=False):
         if read_only or s["mode"]=="observe":
             raise PermissionError("Read-only window inspection cannot propose changes.")
         target=proposal.get("target_id")
-        if type(target) is not int and proposal["action"] in {"click","double_click"}:
+        if not refined_transport and type(target) is not int and proposal["action"] in {"click","double_click"}:
             # A small vision model often omits the target ID but names a quoted
             # control. Ground only an exact unique recognized label.
             labels=re.findall(r"[\u0027\u2018\u201c\u0022]([^\u0027\u2019\u201d\u0022]{3,100})[\u0027\u2019\u201d\u0022]",str(proposal.get("reason","")))
