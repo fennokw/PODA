@@ -189,16 +189,18 @@ def selected(db,model_id,procedures,role='communication'):
     marks=",".join("?" for _ in ids)
     from .adapter_quality import ROLES
     if role not in ROLES:return None
+    has_training=bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_training_lineage'").fetchone())
+    replay=f""" OR EXISTS(
+         SELECT 1 FROM brain_training_jobs j JOIN brain_training_lineage l ON l.job_id=j.id
+         JOIN brain_training_examples e ON e.id=l.example_id
+         JOIN brain_procedures source ON source.id=e.procedure_id
+         WHERE j.adapter_id=a.id AND j.state='succeeded' AND source.state='approved' AND e.procedure_id IN ({marks}))""" if has_training else ""
     result=db.execute(f"""SELECT a.id FROM brain_adapters a JOIN brain_procedures p ON p.id=a.procedure_id
        JOIN brain_adapter_quality q ON q.adapter_id=a.id AND q.role=? AND q.passed=1
          AND q.base_sha256=a.base_sha256 AND q.adapter_sha256=a.adapter_sha256
        WHERE a.model_id=? AND a.state='deployed' AND p.state='approved'
-       AND (a.procedure_id IN ({marks}) OR EXISTS(
-         SELECT 1 FROM brain_training_jobs j JOIN brain_training_lineage l ON l.job_id=j.id
-         JOIN brain_training_examples e ON e.id=l.example_id
-         JOIN brain_procedures source ON source.id=e.procedure_id
-         WHERE j.adapter_id=a.id AND j.state='succeeded' AND source.state='approved' AND e.procedure_id IN ({marks})))
-       ORDER BY a.created_at DESC LIMIT 2""",(role,model_id,*ids,*ids)).fetchall()
+       AND (a.procedure_id IN ({marks}){replay})
+       ORDER BY a.created_at DESC LIMIT 2""",(role,model_id,*ids,*(ids if has_training else []))).fetchall()
     return result[0][0] if len(result)==1 else None
 
 def load(identifier,model_id,evaluation=False):
@@ -251,7 +253,7 @@ def deploy(db,identifier,version,state):
     result=db.execute("""UPDATE brain_adapters SET state=?,version=version+1 WHERE id=? AND version=? AND state!='retired'""",
                       (state,identifier,version))
     if result.rowcount!=1:raise ValueError("Adapter revision changed")
-    if state=="deployed":
+    if state=="deployed" and db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_training_jobs'").fetchone():
         job=db.execute("SELECT config_json FROM brain_training_jobs WHERE adapter_id=? AND state='succeeded'",(identifier,)).fetchone()
         prior=json.loads(job[0]).get("prior_adapter_id") if job else None
         if prior:
