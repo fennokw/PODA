@@ -1,6 +1,6 @@
 import unittest
 from test_brain_context_unit import ContextTests
-from poda_app.brain import objectives,progress,learning,consolidation
+from poda_app.brain import objectives,progress,learning,consolidation,execution
 
 class ConsolidationTests(unittest.TestCase):
     def test_verified_workflow_requires_review_and_source_retirement(self):
@@ -9,12 +9,21 @@ class ConsolidationTests(unittest.TestCase):
         db=fixture.db
         db.commit()
         db.execute("PRAGMA foreign_keys=ON")
-        objectives.install(db);progress.install(db);learning.install(db);consolidation.install(db)
+        objectives.install(db);progress.install(db);execution.install(db);learning.install(db);consolidation.install(db)
         fixture.msg("g","Play a selected song")
         objectives.begin(db,"g","s")
         db.execute("INSERT INTO action_receipts VALUES(?,?,?,?,?,?)",("r","s","desktop_native_virtualdj_verify","succeeded","playhead advanced","2026-12-06"))
         objectives.link(db,"g","receipt","r")
         self.assertEqual(consolidation.collect(db),0)
+        # A bare receipt must not become reusable workflow evidence.
+        self.assertFalse(progress.verified_goal(db,"g","virtualdj_playhead","r"))
+        self.assertEqual(consolidation.collect(db),0)
+        from poda_app.brain.context import resolve_db
+        res=resolve_db(db,"Check playhead","Check playhead","s")
+        res.objective_id="g";res.operation_mode="read"
+        with execution.scope(res):
+            self.assertIsNone(execution.open_dispatch(db,"r","desktop_native_virtualdj_verify","s",False,{}))
+            self.assertIsNone(execution.before_dispatch(db,"r","desktop_native_virtualdj_verify",False,{}))
         self.assertTrue(progress.verified_goal(db,"g","virtualdj_playhead","r"))
         self.assertEqual(consolidation.collect(db),1)
         self.assertEqual(consolidation.collect(db),0)

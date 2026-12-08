@@ -31,7 +31,13 @@ def _chat(client, prompt, session=None):
     return sid, messages[-1]["content"]
 
 
-def test_chat_commands_scope_to_project_task_and_complete_goal(client):
+def test_chat_commands_scope_to_project_task_and_complete_goal(client, monkeypatch):
+    from poda_app.runtime import capability
+
+    def unexpected_probe(*args, **kwargs):
+        raise AssertionError("Handled task commands must not probe unrelated capabilities")
+
+    monkeypatch.setattr(capability, "sync_ledger", unexpected_probe)
     project = _post(client, "/project-manager/projects", {"name": "Flight Dynamics"})
     wrong = _post(client, "/project-manager/projects", {"name": "Other Project"})
     task = _post(client, "/workload", {"title": "Solve exercises", "project": project["name"]})

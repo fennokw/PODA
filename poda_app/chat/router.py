@@ -372,8 +372,11 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
             await asyncio.to_thread(brain_objectives.call,update_state,objective_id,"cancelled")
             folder_reply,task_message,native_requested="Objective cancelled. No action was dispatched.","",False
         await asyncio.to_thread(brain_objectives.call, brain_objectives.attach, objective_id, user_message_id)
-    snapshot = {} if native_requested else await asyncio.to_thread(capability.sync_ledger)
-    sandbox_target, recent_file = (False, None) if ephemeral or native_requested else await asyncio.to_thread(_sandbox_files_for_chat, task_message, session_id)
+    # A handled command has already obtained its exact tool receipt (or a
+    # deterministic reply). Unrelated connector/model probes must not delay it.
+    handled_reply = bool(folder_reply and not task_message)
+    snapshot = {} if native_requested or handled_reply else await asyncio.to_thread(capability.sync_ledger)
+    sandbox_target, recent_file = (False, None) if ephemeral or native_requested or handled_reply else await asyncio.to_thread(_sandbox_files_for_chat, task_message, session_id)
     blocked = None if schedule_review or native_requested else gate.unsupported_action_response(
         task_message, snapshot, sandbox_target=sandbox_target or bool(input_files))
     resume_archive = bool(req.resume_workflow and sandbox_checkpoint and previous_proposal["status"] == "executed"
@@ -400,7 +403,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
         task_message, gate.requested_action_intents(task_message), uploaded=bool(input_files))
     direct = (not ephemeral and not previous_proposal and not separate_tools
               and (bool(input_files) or bool(archive_export and not sandbox_target)))
-    capability_reply = gate.capability_answer(snapshot) if (not native_requested and gate.is_capability_query(req.message) and not blocked and not input_files) else None
+    capability_reply = gate.capability_answer(snapshot) if (not native_requested and not handled_reply and gate.is_capability_query(req.message) and not blocked and not input_files) else None
     mode = "advanced" if req.mode == "auto" and (archive_export or input_files) else req.mode
 
     activity: list[dict] = []
