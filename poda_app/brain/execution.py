@@ -62,6 +62,16 @@ def install(db):
     db.execute("""CREATE TABLE IF NOT EXISTS brain_proposal_revisions(
         proposal_id TEXT PRIMARY KEY REFERENCES brain_proposal_contracts(proposal_id) ON DELETE CASCADE,
         objective_version INTEGER NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS brain_dispatch_revisions(
+        receipt_id TEXT PRIMARY KEY REFERENCES brain_dispatch_contracts(receipt_id) ON DELETE CASCADE,
+        objective_version INTEGER NOT NULL)""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS brain_objective_version_invalidates_verification
+        AFTER UPDATE OF version ON brain_objectives
+        WHEN NEW.version!=OLD.version AND NEW.state!='completed' BEGIN
+        UPDATE brain_objective_criteria SET receipt_id=NULL WHERE objective_id=NEW.id;
+        DELETE FROM brain_goal_verifications WHERE objective_id=NEW.id;
+        END""")
+    db.execute("INSERT OR IGNORE INTO schema_migrations VALUES('single-brain-dispatch-revision-v1',?)",(objectives.now(),))
     db.execute("INSERT OR IGNORE INTO schema_migrations VALUES('single-brain-proposal-revision-v1',?)",(objectives.now(),))
     from .provider_dispatch import install as install_provider_dispatch
     install_provider_dispatch(db)
@@ -198,6 +208,12 @@ def check_value(tool,field,expected,args,payload):
         if identity.get("bundle")!=expected["bundle"] or identity.get("window_title")!=expected["window"]:return False
         elements=[e for e in payload.get("elements",[]) if e.get("role")==expected["role"] and e.get("title")==expected["title"] and e.get("value")==expected["value"]]
         return len(elements)==1
+    if tool in {"fs_read","sandbox_read"}:
+        from pathlib import Path
+        actual=payload.get("path" if tool=="fs_read" else "filename")
+        if not isinstance(actual,str) or not isinstance(args.get("path"),str):return False
+        if tool=="fs_read" and Path(actual).resolve()!=Path(args["path"]).expanduser().resolve():return False
+        if tool=="sandbox_read" and actual!=args["path"]:return False
     return field in payload and canonical(payload[field])==canonical(expected)
 
 def seal(db,goal,version,confirm):
@@ -494,7 +510,23 @@ def open_dispatch(db,rid,tool,session,mutating,args=None):
         db.execute("INSERT INTO brain_dispatch VALUES(?,?,?,?)",(rid,current.objective,domain(tool),int(mutating)))
     db.execute("INSERT INTO brain_dispatch_contracts VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                (rid,current.id,current.session,current.objective,current.origin,current.mode,current.request,tool,args_hash(args),int(mutating),"prepared",objectives.now()))
+    if current.objective:bind_dispatch_revision(db,rid,current.objective)
     return None
+
+def bind_dispatch_revision(db,rid,goal):
+    db.execute("""INSERT INTO brain_dispatch_revisions SELECT ?,version FROM brain_objectives WHERE id=?""",(rid,goal))
+
+def fresh_observation(db,goal,rid):
+    """Evidence must be a claimed read of the current active revision, after writes."""
+    return bool(db.execute("""SELECT 1 FROM brain_dispatch_contracts c
+        JOIN brain_dispatch_revisions v ON v.receipt_id=c.receipt_id
+        JOIN brain_objectives o ON o.id=c.objective_id
+        JOIN action_receipts r ON r.id=c.receipt_id
+        WHERE c.receipt_id=? AND o.id=? AND o.version=v.objective_version
+        AND o.state IN ('active','blocked') AND c.state='dispatched' AND c.mutating=0
+        AND r.outcome='succeeded' AND r.verification IS NOT NULL AND r.verification!=''
+        AND NOT EXISTS(SELECT 1 FROM brain_dispatch_contracts later
+          WHERE later.objective_id=o.id AND later.mutating=1 AND later.state='dispatched' AND later.rowid>c.rowid)""",(rid,goal)).fetchone())
 
 def check_dispatch(db,rid,tool,mutating,args=None):
     if not installed(db):return "Brain execution contract schema unavailable."
@@ -519,6 +551,8 @@ def check_dispatch(db,rid,tool,mutating,args=None):
         goal=current.objective
         state=db.execute("SELECT state FROM brain_objectives WHERE id=?",(goal,)).fetchone()
         if not state or state[0] in progress.TERMINAL:return "Objective is terminal."
+        version=db.execute("SELECT objective_version FROM brain_dispatch_revisions WHERE receipt_id=?",(rid,)).fetchone()
+        if not version or not db.execute("SELECT 1 FROM brain_objectives WHERE id=? AND version=?",(goal,version[0])).fetchone():return "Objective revision changed before dispatch."
         if mutating and state[0]=="paused":return "Objective is paused. Resume it explicitly before making changes."
         if mutating and blockers(db,goal):return "Objective has unfinished dependencies."
     return None
@@ -546,7 +580,7 @@ def observe(db,rid,tool,args,result,mutating):
     if not receipt or receipt[0]!="succeeded":
         if mutating:progress.update_state(db,goal,"blocked")
         return
-    if mutating or not result.get("ok") or not receipt[1]:return
+    if mutating or not result.get("ok") or not receipt[1] or not fresh_observation(db,goal,rid):return
     payload=result.get("result")
     if not isinstance(payload,dict):return
     try:arg_text=canonical(args)
@@ -566,7 +600,10 @@ def finish_verified(db,goal):
     reviewed=db.execute("SELECT sealed FROM brain_objective_review WHERE objective_id=?",(goal,)).fetchone()
     pending=db.execute("""SELECT 1 FROM brain_objective_checkpoints c JOIN agent_proposals p ON p.id=c.proposal_id
          WHERE c.objective_id=? AND p.status IN ('pending','running') LIMIT 1""",(goal,)).fetchone()
+    current=db.execute("SELECT state FROM brain_objectives WHERE id=?",(goal,)).fetchone()
+    if not current or current[0] not in {"active","blocked"}:return False
     if n and n==verified and reviewed and reviewed[0] and not blockers(db,goal) and not pending:
+        if not all(fresh_observation(db,goal,r[0]) for r in db.execute("SELECT receipt_id FROM brain_objective_criteria WHERE objective_id=?",(goal,))):return False
         db.execute("""INSERT OR IGNORE INTO brain_goal_verifications
            SELECT objective_id,receipt_id,'readback:'||id,? FROM brain_objective_criteria WHERE objective_id=?""",(objectives.now(),goal))
         progress.update_state(db,goal,"completed")
@@ -586,7 +623,7 @@ def verify_objective(goal,version,confirm,*,lease_token=None):
     if not confirm:raise ValueError("Explicit verification request required")
     with closing(connect()) as db:
         row=db.execute("SELECT session_id,state,version FROM brain_objectives WHERE id=?",(goal,)).fetchone()
-        if not row or row[1] in progress.TERMINAL or row[2]!=version:raise ValueError("Objective changed or is terminal")
+        if not row or row[1] not in {"active","blocked"} or row[2]!=version:raise ValueError("Objective changed, is paused or is terminal")
         if lease_token is not None:assert_lease(db,goal,version,lease_token)
         p=policy(db,goal)
         if not p["criteria_sealed"] or p["blocked_by"]:raise ValueError("Review criteria and resolve dependencies first")

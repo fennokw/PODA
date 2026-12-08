@@ -34,11 +34,11 @@ class ExecutionTests(unittest.TestCase):
             self.assertEqual(self.db.execute("SELECT state FROM brain_objectives WHERE id='a'").fetchone()[0],"active")
             execution.open_dispatch(self.db,"r","fs_read","s",False,{"path":"/wrong"})
             self.assertIsNone(execution.before_dispatch(self.db,"r","fs_read",False,{"path":"/wrong"}))
-            execution.observe(self.db,"r","fs_read",{"path":"/wrong"},{"ok":True,"result":{"sha256":"expected"}},False)
+            execution.observe(self.db,"r","fs_read",{"path":"/wrong"},{"ok":True,"result":{"path":"/test","sha256":"expected"}},False)
             self.assertEqual(self.db.execute("SELECT state FROM brain_objectives WHERE id='a'").fetchone()[0],"active")
             execution.open_dispatch(self.db,"other","fs_read","s",False,{"path":"/test"})
             self.assertIsNone(execution.before_dispatch(self.db,"other","fs_read",False,{"path":"/test"}))
-            execution.observe(self.db,"other","fs_read",{"path":"/test"},{"ok":True,"result":{"sha256":"expected"}},False)
+            execution.observe(self.db,"other","fs_read",{"path":"/test"},{"ok":True,"result":{"path":"/test","sha256":"expected"}},False)
             self.assertEqual(self.db.execute("SELECT state FROM brain_objectives WHERE id='a'").fetchone()[0],"completed")
         self.db.execute("DELETE FROM action_receipts WHERE id='other'")
         self.assertEqual(self.db.execute("SELECT state FROM brain_objectives WHERE id='a'").fetchone()[0],"blocked")
@@ -240,3 +240,27 @@ class ExecutionTests(unittest.TestCase):
             objectives.transition(self.db,"a",version+1,"active")
             self.assertIn("revision changed",execution.validate_scope(self.db,"sandbox_write","s",True,args))
         with self.assertRaises(ValueError):execution.proposal_revision(self.db,"p","a")
+
+    def test_stale_observation_cannot_complete_after_pause_or_new_write(self):
+        from poda_app.brain.context import resolve_db
+        self.db.execute("INSERT INTO brain_objective_criteria VALUES(?,?,?,?,?,?,NULL)",("k","a","fs_read",'{"path":"/test"}',"sha256",'"expected"'))
+        execution.seal(self.db,"a",1,True)
+        for rid,tool in (("read","fs_read"),("write","fs_write"),("fresh","fs_read")):
+            self.db.execute("INSERT INTO action_receipts VALUES(?,?,?,?,?,?)",(rid,"s",tool,"succeeded","observed","2026-12-06"))
+        res=resolve_db(self.db,"Verify the file","Verify the file","s")
+        res.objective_id="a";res.operation_mode="mutate";res.unresolved_references=[]
+        args={"path":"/test"};result={"ok":True,"result":{"path":"/test","sha256":"expected"}}
+        with execution.scope(res):
+            self.assertIsNone(execution.open_dispatch(self.db,"read","fs_read","s",False,args))
+            self.assertIsNone(execution.before_dispatch(self.db,"read","fs_read",False,args))
+            self.assertIsNone(execution.open_dispatch(self.db,"write","fs_write","s",True,args))
+            self.assertIsNone(execution.before_dispatch(self.db,"write","fs_write",True,args))
+            execution.observe(self.db,"read","fs_read",args,result,False)
+            self.assertFalse(execution.finish_verified(self.db,"a"))
+            self.assertIsNone(execution.open_dispatch(self.db,"fresh","fs_read","s",False,args))
+            self.assertIsNone(execution.before_dispatch(self.db,"fresh","fs_read",False,args))
+            objectives.transition(self.db,"a",2,"paused")
+            execution.observe(self.db,"fresh","fs_read",args,result,False)
+            self.assertFalse(execution.finish_verified(self.db,"a"))
+            self.assertEqual(self.db.execute("SELECT state FROM brain_objectives WHERE id='a'").fetchone()[0],"paused")
+        self.assertFalse(execution.check_value("fs_read","sha256","expected",args,{"path":"/other","sha256":"expected"}))

@@ -65,8 +65,11 @@ def verified_goal(db,goal,criterion,receipt_id):
     from ..agent.verification_capabilities import terminal_tool
     expected=terminal_tool(criterion)
     if not supported(db) or not expected:return False
-    from .execution import blockers
-    if blockers(db,goal):return False
+    from .execution import blockers,installed,fresh_observation
+    if not installed(db) or blockers(db,goal) or not fresh_observation(db,goal,receipt_id):return False
+    if db.execute("SELECT 1 FROM brain_objective_criteria WHERE objective_id=?",(goal,)).fetchone():return False
+    if db.execute("""SELECT 1 FROM brain_objective_checkpoints c JOIN agent_proposals p ON p.id=c.proposal_id
+        WHERE c.objective_id=? AND p.status IN ('pending','running')""",(goal,)).fetchone():return False
     rc=db.execute("""SELECT r.tool,r.outcome,r.verification FROM action_receipts r
        JOIN brain_objective_receipts l ON l.receipt_id=r.id WHERE l.objective_id=? AND r.id=?""",(goal,receipt_id)).fetchone()
     if not rc or rc[0]!=expected or rc[1]!="succeeded" or not rc[2]:return False

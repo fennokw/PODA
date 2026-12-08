@@ -1,12 +1,12 @@
 import unittest
 from test_brain_context_unit import ContextTests
-from poda_app.brain import objectives,progress
+from poda_app.brain import objectives,progress,execution
 
 class ProgressTests(unittest.TestCase):
     def test_dispatch_not_goal_completion(self):
         f=ContextTests();f.setUp();db=f.db
         try:
-            objectives.install(db);progress.install(db)
+            objectives.install(db);progress.install(db);execution.install(db)
             f.msg("g","Play a song")
             objectives.begin(db,"g","s")
             db.execute("INSERT INTO agent_proposals VALUES(?,?,?,?,?,?)",("p","s","executed","2026-12-06",'{"steps":[{"tool":"desktop_native_point"}]}','["r"]'))
@@ -17,6 +17,13 @@ class ProgressTests(unittest.TestCase):
             self.assertFalse(progress.verified_goal(db,"g","virtualdj_playhead","r"))
             db.execute("INSERT INTO action_receipts VALUES(?,?,?,?,?,?)",("v","s","desktop_native_virtualdj_verify","succeeded","playhead advanced","2026-12-06"))
             objectives.link(db,"g","receipt","v")
+            self.assertFalse(progress.verified_goal(db,"g","virtualdj_playhead","v"))
+            from poda_app.brain.context import resolve_db
+            res=resolve_db(db,"Check playhead","Check playhead","s")
+            res.objective_id="g";res.operation_mode="read"
+            with execution.scope(res):
+                self.assertIsNone(execution.open_dispatch(db,"v","desktop_native_virtualdj_verify","s",False,{}))
+                self.assertIsNone(execution.before_dispatch(db,"v","desktop_native_virtualdj_verify",False,{}))
             self.assertTrue(progress.verified_goal(db,"g","virtualdj_playhead","v"))
             self.assertFalse(objectives.list_goals(db,active_only=True))
         finally:f.tearDown()

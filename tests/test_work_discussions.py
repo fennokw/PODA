@@ -233,7 +233,8 @@ def test_linked_canvas_sync_writes_completion_only(client, monkeypatch):
     url = f"/project-manager/projects/{project['id']}/tasks/{task['id']}/canvas"
     assert client.put(url, json={"assignment_id": "91234"}).json()["page_id"] == page["id"]
     assert not updates
-    folders.update_task(project["id"], task["id"], {"progress": 100})
+    response=client.patch(url.removesuffix("/canvas"),json={"progress":100})
+    assert response.status_code==200, response.text
     assert updates == [(page["id"], {"properties": {"Done": {"checkbox": True}}})]
     assert values["Assignment"] == "91234"
 

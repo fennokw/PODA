@@ -132,6 +132,7 @@ def bind(db,rid,tool,session,mutating,args,binding):
         db.execute("INSERT INTO brain_dispatch_contracts VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                    (rid,current.id,current.session,current.objective,current.origin,current.mode,current.request,tool,
                     execution.args_hash(args),int(mutating),"dispatched",execution.objectives.now()))
+        if current.objective:execution.bind_dispatch_revision(db,rid,current.objective)
     if parent_id and db.execute("SELECT 1 FROM brain_provider_dispatches WHERE parent_receipt_id=? AND operation=? AND request_hash=?",
                                 (parent_id,operation,args["request_hash"])).fetchone():
         raise PermissionError("Provider effect already claimed; inspect before retrying")
