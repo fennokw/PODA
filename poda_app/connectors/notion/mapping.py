@@ -421,15 +421,8 @@ def _commit_event(proposal_id: str, session_id: str | None = None) -> dict[str, 
     if (plan.get("mapping_version") != active["version"]
             or plan.get("mapping_fingerprint", active["schema_fingerprint"]) != active["schema_fingerprint"]):
         raise NotionError("validation", "The mapping changed after this proposal was prepared. Prepare a new proposal.", code="proposal_mapping_changed")
-    conn = connect()
-    try:
-        conn.execute("BEGIN IMMEDIATE")
-        execution.claim_connector_proposal(conn, proposal_id, plan, session_id)
-        conn.commit()
-    finally:
-        conn.close()
     target = f"notion data source {cfg['data_source_id']}"
-    with execution.connector_ui_dispatch("notion.create_event", target, {"event": plan.get("event"), "proposal_id": proposal_id}, session_id) as rid:
+    with execution.connector_ui_dispatch("notion.create_event", target, {"event": plan.get("event"), "proposal_id": proposal_id}, session_id, proposal=(proposal_id, plan)) as rid:
         try:
             created = client.create_page(plan["payload"])
             page_id = created.get("id")
