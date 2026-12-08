@@ -58,6 +58,16 @@ def install(db):
     db.execute("""CREATE TRIGGER IF NOT EXISTS brain_training_procedure_retire AFTER UPDATE OF state ON brain_procedures WHEN NEW.state='retired' BEGIN
       UPDATE brain_training_jobs SET state='retired',config_json='{}',metrics_json=NULL,progress_json=NULL WHERE procedure_id=NEW.id;
       END""")
+    # Retiring a replay source invalidates every composite adapter which used it.
+    db.execute("""CREATE TRIGGER IF NOT EXISTS brain_training_replay_source_retire
+      AFTER UPDATE OF state ON brain_procedures WHEN NEW.state='retired' BEGIN
+      UPDATE brain_adapters SET state='retired',version=version+1 WHERE id IN (
+        SELECT j.adapter_id FROM brain_training_jobs j JOIN brain_training_lineage l ON l.job_id=j.id
+        JOIN brain_training_examples e ON e.id=l.example_id WHERE e.procedure_id=NEW.id) AND state!='retired';
+      UPDATE brain_training_jobs SET state='retired',config_json='{}',metrics_json=NULL,progress_json=NULL,error='Replay source retired'
+        WHERE id IN (SELECT l.job_id FROM brain_training_lineage l JOIN brain_training_examples e ON e.id=l.example_id WHERE e.procedure_id=NEW.id);
+      END""")
+    db.execute("INSERT OR IGNORE INTO schema_migrations VALUES ('single-brain-training-replay-v1',?)",(now(),))
     return bool(db.execute("INSERT OR IGNORE INTO schema_migrations VALUES (?,?)",(VERSION,now())).rowcount)
 
 def available():
@@ -103,17 +113,42 @@ def add_example(db,procedure_id,input_text,target,split,group,consent):
     db.execute("INSERT INTO brain_training_examples VALUES(?,?,?,?,?,?,?,?)",(identifier,procedure_id,input_text,target,split,group,hashlib.sha256(row[0].encode()).hexdigest(),now()))
     return identifier
 
-def dataset(db,procedure_id):
+def dataset(db,procedure_id,replay_procedures=()):
+    """Canonical reviewed examples from the current and previously learned sources."""
     from .graph import query_rows
-    rows=query_rows(db,"SELECT * FROM brain_training_examples WHERE procedure_id=? ORDER BY created_at,id",(procedure_id,))
-    if len(rows)>100:raise ValueError("Dataset exceeds 100 reviewed examples")
-    counts={k:sum(r["split"]==k for r in rows) for k in ("train","eval","control")}
-    if counts["train"]<2 or counts["eval"]<1 or counts["control"]<1:raise ValueError("At least 2 training, 1 held-out evaluation and 1 regression control examples required")
-    source=db.execute("SELECT content FROM brain_experience_view WHERE id=? AND state!='deleted'",(procedure_id,)).fetchone()
-    if not source or any(r["source_hash"]!=hashlib.sha256(source[0].encode()).hexdigest() for r in rows):raise ValueError("Training source changed; review examples again")
+    from .adapter_quality import normalized
+    sources=list(dict.fromkeys([procedure_id,*replay_procedures]))
+    if len(sources)>12:raise ValueError("Replay is limited to 12 reviewed procedures")
+    rows=[];seen=set()
+    for pid in sources:
+        source=db.execute("""SELECT e.content FROM brain_procedures p JOIN brain_experience_view e ON e.id=p.id
+            WHERE p.id=? AND p.state='approved' AND e.role='user' AND e.state!='deleted'""",(pid,)).fetchone()
+        if not source:raise ValueError("Training or replay source is no longer approved")
+        records=query_rows(db,"SELECT * FROM brain_training_examples WHERE procedure_id=? ORDER BY created_at,id",(pid,))
+        counts={k:sum(r["split"]==k for r in records) for k in ("train","eval","control")}
+        if counts["train"]<2 or counts["eval"]<1 or counts["control"]<1:
+            raise ValueError("Each source needs reviewed training, held-out and regression examples")
+        for r in records:
+            if r["source_hash"]!=hashlib.sha256(source[0].encode()).hexdigest():raise ValueError("Training source changed; review examples again")
+            key=normalized(r["input"])
+            if key in seen:raise ValueError("Duplicate or conflicting input across replay sources")
+            seen.add(key);rows.append(r)
+    if len(rows)>100:raise ValueError("Composite dataset exceeds 100 reviewed examples")
     return rows
 
-def stage(db,procedure_id,model_id,base_sha,source,source_sha,steps,consent):
+def replay_sources(db,identifier,model_id,base_sha):
+    if not identifier:return []
+    from .adapter_quality import passed
+    row=db.execute("""SELECT j.id FROM brain_training_jobs j JOIN brain_adapters a ON a.id=j.adapter_id
+        WHERE a.id=? AND a.model_id=? AND a.base_sha256=? AND a.state IN ('evaluated','deployed') AND j.state='succeeded'""",
+        (identifier,model_id,base_sha)).fetchone()
+    if not row or not passed(db,identifier):raise ValueError("Replay requires a compatible previously validated local adapter")
+    if not db.execute("SELECT 1 FROM brain_adapter_quality_cases WHERE adapter_id=? LIMIT 1",(identifier,)).fetchone():
+        raise ValueError("Prior adapter needs a reviewed retained evaluation suite before replay")
+    return [r[0] for r in db.execute("""SELECT DISTINCT e.procedure_id FROM brain_training_lineage l
+          JOIN brain_training_examples e ON e.id=l.example_id WHERE l.job_id=? ORDER BY e.procedure_id""",(row[0],))]
+
+def stage(db,procedure_id,model_id,base_sha,source,source_sha,steps,consent,prior_adapter_id=None):
     if not consent or not available()["supported"]:raise ValueError("Optional encrypted local training runtime and explicit temporary-file consent required")
     if not 1<=steps<=200:raise ValueError("Steps must be between 1 and 200")
     item=neural.model_item(model_id)
@@ -140,11 +175,18 @@ def stage(db,procedure_id,model_id,base_sha,source,source_sha,steps,consent):
     rank=8
     bytes_estimate=sum(4*rank*sum(t["dimensions"]) for t in targets)
     if bytes_estimate>neural.MAX_ADAPTER//2:raise ValueError("Adaptation exceeds safe artifact budget")
-    examples=dataset(db,procedure_id)
+    replay=replay_sources(db,prior_adapter_id,model_id,base_sha)
+    examples=dataset(db,procedure_id,replay)
+    if prior_adapter_id:
+        from .adapter_quality import normalized
+        prior_prompts={normalized(r[0]) for r in db.execute("SELECT prompt FROM brain_adapter_quality_cases WHERE adapter_id=?",(prior_adapter_id,))}
+        if prior_prompts & {normalized(e["input"]) for e in examples}:
+            raise ValueError("A retained independent evaluation prompt cannot enter training or validation")
     identifier=uuid.uuid4().hex
     job={"source":str(src),"steps":steps,"seed":42,"rank":rank,"learning_rate":.0003,"max_tokens":384,"targets":targets,
          "layers":cfg["num_hidden_layers"],"dimensions":tensor["shape"],"temporary_consent":True,
-         "source_provenance":"Exact local GGUF reconstruction required before gradient training","format":format,"architecture":architecture}
+         "source_provenance":"Exact local GGUF reconstruction required before gradient training","format":format,"architecture":architecture,
+         "prior_adapter_id":prior_adapter_id,"replay_procedures":replay}
     db.execute("INSERT INTO brain_training_jobs(id,procedure_id,model_id,base_sha256,source_sha256,config_json,state,created_at,updated_at) VALUES(?,?,?,?,?,?,'queued',?,?)",
                (identifier,procedure_id,model_id,base_sha,source_sha,json.dumps(job),now(),now()))
     db.executemany("INSERT INTO brain_training_lineage VALUES(?,?)",[(identifier,e["id"]) for e in examples])
@@ -174,7 +216,10 @@ def next_job():
             if not row:return
             job=dict(row)
             if db.execute("UPDATE brain_training_jobs SET state='running',updated_at=? WHERE id=? AND state='queued'",(now(),job["id"])).rowcount!=1:return
-            examples=dataset(db,job["procedure_id"])
+            cfg=json.loads(job["config_json"])
+            if cfg.get("prior_adapter_id") and replay_sources(db,cfg["prior_adapter_id"],job["model_id"],job["base_sha256"])!=cfg.get("replay_procedures",[]):
+                raise ValueError("Prior adapter lineage changed")
+            examples=dataset(db,job["procedure_id"],cfg.get("replay_procedures",[]))
             ids={r[0] for r in db.execute("SELECT example_id FROM brain_training_lineage WHERE job_id=?",(job["id"],))}
             if ids!={e["id"] for e in examples}:raise ValueError("Dataset changed after staging")
         inference._chat.stop()
@@ -216,7 +261,7 @@ def next_job():
                     db.execute("BEGIN IMMEDIATE")
                     state=db.execute("SELECT state FROM brain_training_jobs WHERE id=?",(job["id"],)).fetchone()
                     if not state or state[0]!="running":return
-                    if ids!={e["id"] for e in dataset(db,job["procedure_id"])}:raise ValueError("Dataset changed")
+                    if ids!={e["id"] for e in dataset(db,job["procedure_id"],cfg.get("replay_procedures",[]))}:raise ValueError("Dataset changed")
                     if source_hash(cfg["source"])!=job["source_sha256"]:raise ValueError("Source checkpoint changed")
                     adapter=neural.register(db,job["model_id"],job["base_sha256"],job["procedure_id"],cfg["output"])
                     db.execute("UPDATE brain_training_jobs SET state='succeeded',metrics_json=?,adapter_id=?,updated_at=? WHERE id=?",(json.dumps(metrics),adapter,now(),job["id"]))
