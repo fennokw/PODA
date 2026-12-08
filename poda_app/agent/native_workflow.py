@@ -49,7 +49,7 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
     refresh_only=bool(brain_resolution and brain_resolution.refresh_only)
     if brain_resolution and brain_resolution.unresolved_references:
         out["rationale"]="Application reference is unresolved; no native action was dispatched."
-        out["flagged"].append("unresolved_reference")
+        out["flagged"].append({"name":"Computer Use","reason":out["rationale"]})
         return out
     epoch=native.current_epoch()
     def cancelled():
