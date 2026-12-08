@@ -9,7 +9,7 @@ def rank(db,seeds,eligible,experience_scores=None):
     if not roots:return {}
     adj={};known=set(roots);frontier=list(roots)
     def allow(n):
-        return n in known or n.startswith("memory:") and n[7:] in eligible
+        return n in known or (n.startswith("memory:") and n[7:] in eligible) or n.startswith(("region:","fact:","entity:"))
     for _ in range(3):
         if not frontier:break
         marks=",".join("?" for _ in frontier)

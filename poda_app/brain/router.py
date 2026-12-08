@@ -298,3 +298,32 @@ def brain_event_forget(identifier:str,body:ForgetExperience):
         with closing(connect()) as db,db:return privacy.forget_event(db,identifier)
     except KeyError as exc:raise HTTPException(404,str(exc)) from exc
     except ValueError as exc:raise HTTPException(409,str(exc)) from exc
+
+from . import features,topology
+class FeatureExperiment(BaseModel):
+    procedure_id:str
+    source:str=Field(max_length=4096)
+    source_sha256:str=Field(pattern="^[a-f0-9]{64}$")
+    layer:int=Field(ge=0,le=200)
+    strength:float=Field(ge=-2,le=2)
+    positive:list[str]=Field(min_length=2,max_length=12)
+    negative:list[str]=Field(min_length=2,max_length=12)
+    heldout:list[str]=Field(min_length=2,max_length=12)
+    consent:bool=False
+
+@router.get("/features")
+def brain_features(response:Response):
+    response.headers["Cache-Control"]="no-store"
+    with closing(connect()) as db:return {"capability":training.available(),"experiments":features.list_experiments(db)}
+
+@router.post("/features")
+def brain_feature_run(body:FeatureExperiment):
+    try:return features.run(**body.model_dump())
+    except ValueError as exc:raise HTTPException(409,str(exc)) from exc
+
+@router.get("/neighborhood")
+def brain_neighborhood(response:Response,node_id:str=Query(...,max_length=512),limit:int=Query(64,ge=1,le=100)):
+    response.headers["Cache-Control"]="no-store"
+    try:
+        with closing(connect()) as db:return topology.neighborhood(db,node_id,limit)
+    except KeyError as exc:raise HTTPException(404,str(exc)) from exc
