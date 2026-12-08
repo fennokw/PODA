@@ -1,0 +1,56 @@
+name: PODA actual local model acceptance
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/single-brain-core]
+    paths:
+      - tools/brain_real_model_acceptance.py
+      - .github/workflows/brain-model-acceptance.yml
+permissions:
+  contents: read
+jobs:
+  real-local-model:
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      PODA_DATA_DIR: ${{ runner.temp }}/poda-brain-model-test
+      PODA_DB_KEY_HEX: '0000000000000000000000000000000000000000000000000000000000000001'
+      HF_HUB_DISABLE_TELEMETRY: '1'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install optional local training test dependencies
+        run: |
+          git clone --depth 1 --branch b12247 https://github.com/ggml-org/llama.cpp.git "$RUNNER_TEMP/llama.cpp"
+          python -m pip install --upgrade pip
+          python -m pip install -r "$RUNNER_TEMP/llama.cpp/requirements/requirements-convert_hf_to_gguf.txt"
+          python -m pip install -e "$RUNNER_TEMP/llama.cpp/gguf-py"
+          python -m pip install "sqlcipher3>=0.5" cryptography httpx fastapi python-multipart pydantic python-dateutil numpy pytest
+      - name: Prepare pinned public checkpoint and local runtime
+        run: |
+          python - <<'PY'
+          import os
+          from huggingface_hub import snapshot_download
+          snapshot_download(repo_id="HuggingFaceTB/SmolLM2-135M-Instruct",
+              revision="12fd25f77366fa6b3b4b768ec3050bf629380bac",
+              local_dir=os.environ["RUNNER_TEMP"]+"/public-model",
+              allow_patterns=["config.json","generation_config.json","model.safetensors","tokenizer.json","tokenizer_config.json","special_tokens_map.json","merges.txt","vocab.json"])
+          from poda_app.runtime import llama_install
+          llama_install.install()
+          PY
+          export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+          /usr/bin/sandbox-exec -p '(version 1) (allow default) (deny network*)' python "$RUNNER_TEMP/llama.cpp/convert_hf_to_gguf.py" "$RUNNER_TEMP/public-model" --outfile "$RUNNER_TEMP/public-model-f16.gguf" --outtype f16
+      - name: Train, verify exact checkpoint, and score actual llama.cpp output
+        run: |
+          export PODA_TRAINING_CONVERTER="$RUNNER_TEMP/llama.cpp/convert_hf_to_gguf.py"
+          export PODA_TRAINING_CONVERTER_SHA256="$(shasum -a 256 "$PODA_TRAINING_CONVERTER" | cut -d ' ' -f 1)"
+          export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+          python tools/brain_real_model_acceptance.py --source "$RUNNER_TEMP/public-model" --gguf "$RUNNER_TEMP/public-model-f16.gguf" --report "$RUNNER_TEMP/brain-model-report.json"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: actual-model-acceptance-report
+          path: ${{ runner.temp }}/brain-model-report.json
+          if-no-files-found: warn

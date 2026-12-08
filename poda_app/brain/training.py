@@ -73,7 +73,7 @@ def available():
 def source_hash(path):
     path=Path(path).expanduser()
     if not path.is_absolute() or path.is_symlink() or not path.is_dir():raise ValueError("Choose a local regular source checkpoint directory")
-    relevant=sorted(p for p in path.iterdir() if p.suffix in {".json",".safetensors",".model",".jinja"} or p.name=="tokenizer.model")
+    relevant=sorted(p for p in path.iterdir() if p.suffix in {".json",".safetensors",".model",".jinja"} or p.name in {"tokenizer.model","merges.txt","vocab.txt"})
     if not any(p.name=="config.json" for p in relevant) or not any(p.suffix==".safetensors" for p in relevant):raise ValueError("Local config and safetensors are required")
     if any(p.is_symlink() or not p.is_file() for p in relevant):raise ValueError("Checkpoint contains nonregular files")
     if sum(p.stat().st_size for p in relevant)>MAX_SOURCE:raise ValueError("Source checkpoint exceeds 4 GiB training limit")
