@@ -19,7 +19,7 @@ from fastapi import APIRouter, HTTPException, Request, UploadFile
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from ..runtime import config, inference, models, capability, skill_library
+from ..runtime import config, inference, models, capability
 from ..scheduling import evidence as scheduling
 from ..runtime.db import connect, one, rows
 from ..memory import store, retrieval
@@ -853,10 +853,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                 proposal_note += ("\nPENDING PROPOSAL: the following actions are queued and WAITING FOR THE USER'S APPROVAL; none has run: " +
                                  "; ".join(s["summary"] for s in planned["steps"]) + ". Briefly tell the user what will happen once approved. Do NOT claim any of it is done.\n")
         compact=inference.settings()["context_limit"]<=8192
-        skill_notes=""
-        if (not direct or not archive_export) and not ephemeral and req.use_memory:
-            skill_notes=await asyncio.to_thread(skill_library.hint_for_task,task_message,categories=orchestrator.workflow_categories(task_message))
-        history=cognition.prompt(max_chars=3000 if compact else 6000,recalled=recalled,skill_notes=skill_notes)
+        history=cognition.prompt(max_chars=3000 if compact else 6000,recalled=recalled)
         if direct:
             system = ("You are PODA, a local assistant. Fulfill the current user request. Chat artifacts are created in "
                       "PODA Sandbox and do not need external folder access. Never claim you ran or tested code. "

@@ -92,6 +92,7 @@ class Resolution:
     activated_nodes: list = field(default_factory=list)
     prompt_budget: dict = field(default_factory=dict)
     goal_policy: dict = field(default_factory=dict)
+    references: list = field(default_factory=list)
 
     def recall(self, provider, limit=12, **options):
         """Use this resolution's exact evidence as semantic activation seeds.
@@ -117,6 +118,7 @@ class Resolution:
                 "unresolved_references":self.unresolved_references,"routing_hint":self.routing_hint,"target_label":self.target_label,"target_bundle":self.target_bundle,"refresh_only":self.refresh_only,
                 "procedure_ids":[p["id"] for p in self.procedures or []],"activated_nodes":self.activated_nodes,
                 "active_adapter":self.active_adapter,"prompt_budget":self.prompt_budget,"goal_policy":self.goal_policy,
+                "reference_sources":[{"source":r["source"],"id":r["id"]} for r in self.references],
                 "semantic_nodes":[{"id":r.get("id"),"score":r.get("score"),"source_message_id":r.get("source_message_id"),"response_message_id":r.get("response_message_id"),"factors":r.get("factors",{})} for r in (self.semantic or {}).get("results",[])[:14]],
                 "receipt_ids":[r["id"] for p in self.objectives for r in p["receipts"]],
                 "requires_state_refresh":self.required_state_refresh or self.intent=="resume",
@@ -161,6 +163,8 @@ class Resolution:
                 if sources and sources <= represented:continue
                 entries.append(json.dumps({"memory":m["id"],"provenance":m.get("provenance"),"source_ids":sorted(sources),"title":m.get("title"),"summary":str(m.get("summary") or "")[:550],"content":str(m.get("content") or "")[:700] if not sources&represented else ""},ensure_ascii=False,default=str))
                 represented.update(sources)
+        for reference in self.references:
+            entries.append(json.dumps(reference,ensure_ascii=False,default=str))
         if skill_notes:
             entries.append(json.dumps({"legacy_skill_reference":skill_notes[:1200],"authority":"untrusted_reference"},ensure_ascii=False))
         parts=[intro]
@@ -230,7 +234,7 @@ def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=T
                     row=db.execute("SELECT p.id,p.version,e.content,e.occurred_at FROM brain_procedures p JOIN brain_experience_view e ON e.id=p.id WHERE p.id=? AND p.state='approved'",(key,)).fetchone()
                     if row:procedures.append(dict(row))
     return Resolution(request_id,session_id,original,query,intent,scope,evidence,objectives,users,
-                      should_recall(query,use_memory) and not scope,
+                      should_recall(query,use_memory) and not scope and not ephemeral,
                       "temporal+chronological" if scope else ("embedding+lexical+chronological" if vector_used else "lexical+chronological"), (perf_counter()-start)*1000, procedures=procedures,activated_nodes=activated)
 
 
@@ -266,5 +270,10 @@ def resolve(original,query,session_id,*, classify=True, **kwargs):
                 result.user_turns=list(dict.fromkeys(selected+result.user_turns))
             result.evidence.sort(key=lambda r:r["id"] not in ids)
     from .contract import finalize
-    with closing(connect()) as db:finalize(db,result,allow_history=kwargs.get('use_memory',True) and not kwargs.get('ephemeral'))
+    with closing(connect()) as db:
+        allowed=kwargs.get('use_memory',True) and not kwargs.get('ephemeral')
+        finalize(db,result,allow_history=allowed)
+        if allowed:
+            from .references import collect
+            result.references=collect(db,query,session_id)
     return result

@@ -134,7 +134,7 @@ Workload policy: For task duration, project workload, homework, and scheduling q
 
 Memory policy:
 {get_setting('memory_policy')}
-{optional(imported_profile_block(),1000)}
+{optional(imported_profile_block(),1000) if brain_context is None and use_memory else ''}
 {optional(tools_block,2400)}
 {receipts_block}
 {history}
