@@ -150,3 +150,9 @@ python tools/brain_real_model_acceptance.py --source /absolute/pinned/source --g
 Quantized inference training is not supported by the current exact-reconversion gate. A technically valid future approach would prove the corresponding canonical source and deterministic conversion/quantization pipeline, architecture/tokenizer/tensor layout and exact GGUF fingerprint; train compatible low-rank parameters on the verified source; evaluate the adapter on the *actual intended quantized runtime*, not directly modify quantized tensor bytes. This is a design direction, not implemented or validated.
 
 **Remaining release gates:** exhaustive entry-point migration and runtime contract tests; general hierarchical objective execution and verification; actual sequential learning with independent retention and interference evaluations; all privacy, migration, backup/restore and deletion tests on real profile; same-model paired workload; full current-revision CI; live authorized Mac application acceptance. No production readiness claim.
+
+
+### Subsequent CI corrections
+
+- Full integration run [48133285030](https://github.com/fennokw/PODA/actions/runs/48133285030) on `a1392429`: 527 passed, 16 skipped, 1 failed (calendar proposal cross-provider test; initial contract migration did not bind this proposal). The later calendar proposal change requires revalidation.
+- Source preflight [48136586328](https://github.com/fennokw/PODA/actions/runs/48136586328) on `26711952`: 87 of 89 Brain unit tests passed; two optional playback verification regressions. The trusted terminal observation mapping is now supplied through an agent capability registry, with an optional adapter descriptor separate from Brain progress. Existing assertions are unchanged. This preserves compatibility, not proof of live playback, general computer use, or universal reviewed verification. New CI is required.

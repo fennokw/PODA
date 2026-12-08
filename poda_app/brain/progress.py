@@ -62,8 +62,9 @@ def reconcile(db,proposal):
 def verified_goal(db,goal,criterion,receipt_id):
     """Only supported deterministic end-state verifiers may call this.
     The user-facing confirmation API remains a separate explicit authority."""
-    if not supported(db) or criterion!="app_window_detected":return False
-    expected="desktop_native_windows"
+    from ..agent.verification_capabilities import terminal_tool
+    expected=terminal_tool(criterion)
+    if not supported(db) or not expected:return False
     rc=db.execute("""SELECT r.tool,r.outcome,r.verification FROM action_receipts r
        JOIN brain_objective_receipts l ON l.receipt_id=r.id WHERE l.objective_id=? AND r.id=?""",(goal,receipt_id)).fetchone()
     if not rc or rc[0]!=expected or rc[1]!="succeeded" or not rc[2]:return False

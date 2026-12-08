@@ -24,3 +24,9 @@ class VerificationProviderTests(unittest.TestCase):
         expected=dict(id="m",sha256=hashlib.sha256(b"hello").hexdigest())
         self.assertTrue(compare_typed("messages_read","message",expected,args,{**args,"untrusted_messages":[msg]}))
         self.assertFalse(compare_typed("messages_read","message",expected,args,{**args,"untrusted_messages":[msg,msg]}))
+
+    def test_terminal_descriptors_reject_unknown_criteria(self):
+        from poda_app.agent.verification_capabilities import terminal_tool
+        self.assertEqual(terminal_tool("app_window_detected"),"desktop_native_windows")
+        self.assertIsNone(terminal_tool("model_says_done"))
+        self.assertIsNone(terminal_tool({"tool":"desktop_native_windows"}))
