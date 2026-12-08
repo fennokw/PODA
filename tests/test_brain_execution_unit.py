@@ -223,3 +223,20 @@ class ExecutionTests(unittest.TestCase):
         self.db.execute("UPDATE agent_proposals SET status='running' WHERE id='p'")
         progress.reconcile(self.db,"p")
         self.assertEqual(self.db.execute("SELECT state FROM brain_objectives WHERE id='a'").fetchone()[0],"paused")
+
+    def test_reviewed_proposal_revision_is_invalidated_by_goal_changes(self):
+        import json
+        from poda_app.brain.context import resolve_db
+        args={"path":"example.txt","content":"example"}
+        self.db.execute("INSERT INTO agent_proposals VALUES(?,?,?,?,?,?)",("p","s","pending","2026",json.dumps({"steps":[{"tool":"sandbox_write","args":args}]}),"[]"))
+        res=resolve_db(self.db,"Write file","Write file","s")
+        res.objective_id="a";res.operation_mode="mutate";res.unresolved_references=[]
+        with execution.scope(res):execution.bind_proposal(self.db,"p")
+        version=execution.proposal_revision(self.db,"p","a")
+        contract=execution.ExecutionContract("id","s","a","mutate","approved",exact=(execution.call_key("sandbox_write",args),),objective_version=version)
+        with execution._activate(contract):
+            self.assertIsNone(execution.validate_scope(self.db,"sandbox_write","s",True,args))
+            objectives.transition(self.db,"a",version,"paused")
+            objectives.transition(self.db,"a",version+1,"active")
+            self.assertIn("revision changed",execution.validate_scope(self.db,"sandbox_write","s",True,args))
+        with self.assertRaises(ValueError):execution.proposal_revision(self.db,"p","a")

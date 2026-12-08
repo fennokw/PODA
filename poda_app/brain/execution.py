@@ -59,6 +59,10 @@ def install(db):
         contract_id TEXT NOT NULL, session_id TEXT NOT NULL,
         objective_id TEXT REFERENCES brain_objectives(id) ON DELETE CASCADE,
         request_id TEXT, mode TEXT NOT NULL, plan_hash TEXT NOT NULL, created_at TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS brain_proposal_revisions(
+        proposal_id TEXT PRIMARY KEY REFERENCES brain_proposal_contracts(proposal_id) ON DELETE CASCADE,
+        objective_version INTEGER NOT NULL)""")
+    db.execute("INSERT OR IGNORE INTO schema_migrations VALUES('single-brain-proposal-revision-v1',?)",(objectives.now(),))
     from .provider_dispatch import install as install_provider_dispatch
     install_provider_dispatch(db)
     db.execute("INSERT OR IGNORE INTO schema_migrations VALUES('single-brain-contract-enforcement-v1',?)",(objectives.now(),))
@@ -231,6 +235,7 @@ class ExecutionContract:
     request: str | None = None
     unresolved: bool = False
     exact: tuple = ()
+    objective_version: int | None = None
 
 MODES={"answer","read","mutate","unknown"}
 ORIGINS={"resolved","direct","approved","verification","artifact"}
@@ -424,6 +429,18 @@ def bind_proposal(db,pid):
         if objectives.by_proposal(db,pid)!=current.objective:raise ValueError("Failed objective binding")
     db.execute("INSERT INTO brain_proposal_contracts VALUES(?,?,?,?,?,?,?,?)",
         (pid,current.id,current.session,current.objective,current.request,current.mode,hashlib.sha256(row[1].encode()).hexdigest(),objectives.now()))
+    if current.objective:
+        version,state=db.execute("SELECT version,state FROM brain_objectives WHERE id=?",(current.objective,)).fetchone()
+        if state!="active":raise ValueError("Objective must be active to review a new plan")
+        db.execute("INSERT INTO brain_proposal_revisions VALUES(?,?)",(pid,version))
+
+def proposal_revision(db,pid,goal):
+    if not goal:return None
+    row=db.execute("""SELECT r.objective_version,o.version,o.state
+        FROM brain_proposal_revisions r JOIN brain_proposal_contracts c ON c.proposal_id=r.proposal_id
+        JOIN brain_objectives o ON o.id=c.objective_id WHERE r.proposal_id=? AND o.id=?""",(pid,goal)).fetchone()
+    if not row or row[0]!=row[1] or row[2]!="active":raise ValueError("Objective changed after proposal review; prepare a fresh plan")
+    return row[0]
 
 def approved_plan(fn):
     @wraps(fn)
@@ -439,9 +456,10 @@ def approved_plan(fn):
             if session_key(proposal[0])!=row[1] or hashlib.sha256(proposal[1].encode()).hexdigest()!=row[5]:raise ValueError("Proposal identity or plan changed; review a new proposal")
             if row[2] and (not compatible(db,row[2],proposal[0]) or objectives.by_proposal(db,proposal_id)!=row[2]):
                 raise ValueError("Proposal objective lineage changed")
+            version=proposal_revision(db,proposal_id,row[2])
             plan=json.loads(proposal[1])
             exact=tuple(call_key(step["tool"],step["args"]) for step in plan["steps"])
-            value=ExecutionContract(row[0],row[1],row[2],row[4],"approved",row[3],False,exact)
+            value=ExecutionContract(row[0],row[1],row[2],row[4],"approved",row[3],False,exact,version)
         with _activate(value):return fn(proposal_id,*args,**kwargs)
     return run
 
@@ -452,6 +470,9 @@ def validate_scope(db,tool,session,mutating,args=None):
     if current.session!=session_key(session):return "Cognitive contract belongs to a different session."
     if tool=="project_checklist_confirm" and (args or {}).get("session_id")!=current.session:return "Checklist belongs to another session."
     if current.objective and not compatible(db,current.objective,session):return "Objective lineage is missing or incompatible."
+    if current.objective and current.objective_version is not None:
+        row=db.execute("SELECT version,state FROM brain_objectives WHERE id=?",(current.objective,)).fetchone()
+        if not row or tuple(row)!=(current.objective_version,"active"):return "Objective revision changed after review."
     if current.unresolved and mutating:return "Unresolved cognitive target; no mutation dispatched."
     if current.exact and call_key(tool,args) not in current.exact:return "Operation is outside the exact cognitive contract."
     if current.origin=="verification" and mutating:return "Verification cannot dispatch mutations."

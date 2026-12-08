@@ -68,6 +68,8 @@ def configure(db,goal,version,pid,due_at,deadline,confirm):
     if not p or p[1]!="pending" or p[5]!=goal or p[6]!="mutate" or hashlib.sha256(p[2].encode()).hexdigest()!=p[4]:
         raise ValueError("Choose an immutable pending proposal belonging to this objective")
     if not p[0] or p[0].startswith("daily-"):raise ValueError("Use the existing daily automation policy for unattended sessions")
+    from .execution import proposal_revision
+    if proposal_revision(db,pid,goal)!=version:raise ValueError("Proposal must match the reviewed objective revision")
     _eligible(json.loads(p[2]))
     if db.execute("SELECT 1 FROM brain_plan_jobs WHERE proposal_id=?",(pid,)).fetchone():
         raise ValueError("A proposal can be scheduled only once; prepare a new reviewed plan")
