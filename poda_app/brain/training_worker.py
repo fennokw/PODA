@@ -14,10 +14,10 @@ import sys
 def string(s):
     b=s.encode("utf-8");return struct.pack("<Q",len(b))+b
 
-def export_gguf(path,adapters,alpha):
+def export_gguf(path,adapters,alpha,architecture="llama"):
     """GGUF v3 F32 LoRA. A [rank,input], B [output,rank], row-major."""
     tensors=[(name+suffix,factor) for name,adapter in adapters for suffix,factor in ((".lora_a",adapter.a),(".lora_b",adapter.b))]
-    meta=[("general.architecture","llama"),("general.type","adapter"),("adapter.type","lora")]
+    meta=[("general.architecture",architecture),("general.type","adapter"),("adapter.type","lora")]
     header=b"GGUF"+struct.pack("<IQQ",3,len(tensors),len(meta)+1)
     for key,val in meta:header+=string(key)+struct.pack("<I",8)+string(val)
     header+=string("adapter.lora.alpha")+struct.pack("<If",6,float(alpha))
@@ -42,8 +42,9 @@ def run(job_path):
     device="mps" if torch.backends.mps.is_available() else "cpu"
     dtype=torch.float16 if device=="mps" else torch.float32
     model=AutoModelForCausalLM.from_pretrained(str(root),local_files_only=True,trust_remote_code=False,use_safetensors=True,torch_dtype=dtype)
-    if model.config.model_type!="llama" or getattr(model.config,"num_hidden_layers",0)!=cfg["layers"]:
-        raise ValueError("Only the declared standard Llama text architecture is supported")
+    architecture=cfg.get("architecture","llama")
+    if architecture not in {"llama","qwen2","qwen3"} or model.config.model_type!=architecture or getattr(model.config,"num_hidden_layers",0)!=cfg["layers"]:
+        raise ValueError("Only the declared standard text architecture is supported")
     tokenizer=AutoTokenizer.from_pretrained(str(root),local_files_only=True,trust_remote_code=False)
     model.requires_grad_(False);model.eval();model.to(device)
     model.config.use_cache=False
@@ -96,25 +97,50 @@ def run(job_path):
     for _,adapted in adapters:adapted.enabled=True
     optimizer=torch.optim.AdamW(params,lr=cfg["learning_rate"])
     before_a=[a.a.detach().clone() for _,a in adapters]
-    losses=[]
+    losses=[];validation=[];best=None;best_metrics=None;best_step=None
+    # Preserve the frozen model's distribution on the input tokens, not the
+    # supervised assistant target. Never use the independent runtime suite to
+    # select a checkpoint or compute gradients.
+    def regularized(pair):
+        x,y=pair
+        mask=y[:,1:].eq(-100)
+        if not bool(mask.any()):return loss(pair)
+        for _,a in adapters:a.enabled=False
+        with torch.no_grad():
+            teacher=model(input_ids=x,use_cache=False).logits[:,:-1][mask].float()
+            teacher=torch.nn.functional.softmax(teacher,dim=-1)
+        for _,a in adapters:a.enabled=True
+        out=model(input_ids=x,labels=y,use_cache=False)
+        student=out.logits[:,:-1][mask].float()
+        kl=torch.nn.functional.kl_div(torch.nn.functional.log_softmax(student,dim=-1),teacher,reduction="batchmean")
+        return out.loss.float()+float(cfg.get("preservation_weight",.15))*kl
+    interval=max(5,cfg["steps"]//10)
     for i in range(cfg["steps"]):
         optimizer.zero_grad(set_to_none=True)
-        l=loss(groups["train"][i%len(groups["train"])])
+        l=regularized(groups["train"][i%len(groups["train"])])
         if not torch.isfinite(l):raise ValueError("Non-finite training loss")
         l.backward()
         torch.nn.utils.clip_grad_norm_(params,1.)
         optimizer.step()
         losses.append(float(l.detach()))
+        if (i+1)%interval==0 or i+1==cfg["steps"]:
+            measured=score(True);validation.append({"step":i+1,**measured})
+            if measured["eval"]<baseline["eval"] and measured["control"]<=baseline["control"]+.05 and (best_metrics is None or measured["eval"]<best_metrics["eval"]):
+                best=[p.detach().cpu().clone() for p in params];best_metrics=measured;best_step=i+1
         Path(cfg["progress"]).write_text(json.dumps({"step":i+1,"steps":cfg["steps"],"loss":losses[-1]}))
+    if best is not None:
+        with torch.no_grad():
+            for p,value in zip(params,best):p.copy_(value.to(device))
     candidate=score(True)
     change=math.sqrt(sum(float(torch.linalg.vector_norm(a.b.detach()).cpu())**2 for _,a in adapters))
     a_change=math.sqrt(sum(float(torch.linalg.vector_norm(a.a.detach()-b).cpu())**2 for (_,a),b in zip(adapters,before_a)))
     if not math.isfinite(change) or change<=0:raise ValueError("No finite learned LoRA update")
-    export_gguf(cfg["output"],adapters,alpha)
+    export_gguf(cfg["output"],adapters,alpha,architecture)
     import resource
     metrics={"baseline":baseline,"candidate":candidate,"initial_loss":losses[0],"final_loss":losses[-1],
              "a_delta_norm":a_change,"b_norm":change,"rank":rank,"alpha":alpha,"layer":layer,"targets":[n for n,_ in adapters],"device":device,
-             "steps":cfg["steps"],"samples":{k:len(v) for k,v in groups.items()},
+             "steps":cfg["steps"],"selected_step":best_step,"validation_curve":validation,"architecture":architecture,
+             "preservation_weight":float(cfg.get("preservation_weight",.15)),"samples":{k:len(v) for k,v in groups.items()},
              "peak_rss_raw":resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
              "gate_passed":candidate["eval"]<baseline["eval"] and candidate["control"]<=baseline["control"]+.05}
     Path(cfg["metrics"]).write_text(json.dumps(metrics,allow_nan=False))
