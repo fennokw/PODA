@@ -10,6 +10,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ...agent import receipts
+from ...brain import execution
 from ...runtime.db import connect, now_iso, one, rows
 from . import state, item_types
 from .client import NotionClient, NotionError
@@ -358,9 +359,13 @@ def propose_event(event: dict[str, Any], session_id: str | None = None) -> dict[
     proposal_id = str(uuid.uuid4())
     plan = {"kind": "notion_create_event", "event": event, "payload": payload, "duplicates": duplicates, "idempotency_key": key,
             "mapping_version": active["version"], "mapping_fingerprint": active["schema_fingerprint"], "data_source_id": cfg["data_source_id"], "data_source_name": cfg.get("data_source_name"), "database_title": cfg.get("database_title")}
+    # Store the exact operation and its contract in the same transaction as the preview.
+    args = {"event": plan["event"], "proposal_id": proposal_id}
+    plan["steps"] = [{"tool": "notion.create_event", "args": args, "mutating": True, "requires_confirmation": True}]
     conn = connect()
     try:
         conn.execute("INSERT INTO agent_proposals (id, session_id, created_at, status, plan_json) VALUES (?,?,?,?,?)", (proposal_id, session_id, now_iso(), "proposed", json.dumps(plan)))
+        execution.bind_connector_proposal(conn, proposal_id, "notion.create_event", args, session_id)
         conn.commit()
     finally:
         conn.close()
@@ -394,6 +399,19 @@ def commit_event(proposal_id: str, session_id: str | None = None) -> dict[str, A
     proposal = _load_proposal(proposal_id)
     if proposal["status"] != "proposed":
         raise NotionError("validation", f"Proposal is already {proposal['status']}.", code="proposal_closed")
+    if session_id is not None and execution.session_key(session_id) != execution.session_key(proposal["session_id"]):
+        raise NotionError("validation", "Proposal belongs to another session.", code="proposal_target_changed")
+    try:
+        return _commit_event(proposal_id, proposal["session_id"])
+    except ValueError as exc:
+        raise NotionError("validation", str(exc), code="proposal_closed") from exc
+
+
+@execution.approved_plan
+def _commit_event(proposal_id: str, session_id: str | None = None) -> dict[str, Any]:
+    proposal = _load_proposal(proposal_id)
+    if proposal["status"] != "proposed":
+        raise NotionError("validation", f"Proposal is already {proposal['status']}.", code="proposal_closed")
     plan = proposal["plan"]
     cfg = require_write("insert")
     if plan.get("kind") != "notion_create_event" or plan.get("data_source_id") != cfg["data_source_id"]:
@@ -405,42 +423,41 @@ def commit_event(proposal_id: str, session_id: str | None = None) -> dict[str, A
         raise NotionError("validation", "The mapping changed after this proposal was prepared. Prepare a new proposal.", code="proposal_mapping_changed")
     conn = connect()
     try:
-        claim = conn.execute("UPDATE agent_proposals SET status='running' WHERE id=? AND status='proposed'", (proposal_id,))
+        conn.execute("BEGIN IMMEDIATE")
+        execution.claim_connector_proposal(conn, proposal_id, plan, session_id)
         conn.commit()
-        if claim.rowcount != 1:
-            raise NotionError("validation", "This proposal is already being processed or has closed.", code="proposal_closed")
     finally:
         conn.close()
     target = f"notion data source {cfg['data_source_id']}"
-    rid = receipts.open_receipt("notion.create_event", target, {"event": plan.get("event"), "proposal_id": proposal_id}, approved=True, session_id=session_id)
-    try:
-        created = client.create_page(plan["payload"])
-        page_id = created.get("id")
-        if not page_id:
-            raise NotionError("server", "Notion returned success without a page id.")
-    except NotionError as exc:
-        receipts.close_receipt(rid, "failed", None, "Notion API write could not be confirmed", f"{exc.kind}: {exc.message}")
-        _finish_proposal(proposal_id, "failed", [rid])
-        if exc.kind in {"network", "server"}:
-            raise NotionError(exc.kind, f"{exc.message} Check Notion before submitting another proposal.", code=exc.code) from exc
-        raise
+    with execution.connector_ui_dispatch("notion.create_event", target, {"event": plan.get("event"), "proposal_id": proposal_id}, session_id) as rid:
+        try:
+            created = client.create_page(plan["payload"])
+            page_id = created.get("id")
+            if not page_id:
+                raise NotionError("server", "Notion returned success without a page id.")
+        except NotionError as exc:
+            receipts.close_receipt(rid, "failed", None, "Notion API write could not be confirmed", f"{exc.kind}: {exc.message}")
+            _finish_proposal(proposal_id, "failed", [rid])
+            if exc.kind in {"network", "server"}:
+                raise NotionError(exc.kind, f"{exc.message} Check Notion before submitting another proposal.", code=exc.code) from exc
+            raise
 
-    names = active["mapping"]
-    expected = plan["payload"]["properties"]
-    reread = None
-    verification_error = None
-    try:
-        reread = normalize_page(page_in_source(client, page_id, cfg["data_source_id"]))
-        matches = event_matches(reread, expected)
-    except NotionError as exc:
-        matches = False
-        verification_error = exc.message
-    verification = "re-read-after-write" if matches else "Created, but the saved title or date could not be verified"
-    receipt = receipts.close_receipt(rid, "success" if matches else "unverified", verification, f"Created Notion page {page_id} in {plan.get('database_title')} / {plan.get('data_source_name')}", verification_error)
-    _finish_proposal(proposal_id, "committed" if matches else "committed_unverified", [rid])
-    return {"review_question":plan.get("event",{}).get("review_question"), "created": True, "verified": matches, "page_id": page_id, "url": (reread or created).get("url"),
-            "page": reread, "interpreted": interpret_page(reread, names) if reread else None, "receipt": receipt,
-            "calendar_note": "The mapped calendar title and date were verified." if matches else "Check the created page in Notion before trying again."}
+        names = active["mapping"]
+        expected = plan["payload"]["properties"]
+        reread = None
+        verification_error = None
+        try:
+            reread = normalize_page(page_in_source(client, page_id, cfg["data_source_id"]))
+            matches = event_matches(reread, expected)
+        except NotionError as exc:
+            matches = False
+            verification_error = exc.message
+        verification = "re-read-after-write" if matches else "Created, but the saved title or date could not be verified"
+        receipt = receipts.close_receipt(rid, "success" if matches else "unverified", verification, f"Created Notion page {page_id} in {plan.get('database_title')} / {plan.get('data_source_name')}", verification_error)
+        _finish_proposal(proposal_id, "committed" if matches else "committed_unverified", [rid])
+        return {"review_question":plan.get("event",{}).get("review_question"), "created": True, "verified": matches, "page_id": page_id, "url": (reread or created).get("url"),
+                "page": reread, "interpreted": interpret_page(reread, names) if reread else None, "receipt": receipt,
+                "calendar_note": "The mapped calendar title and date were verified." if matches else "Check the created page in Notion before trying again."}
 
 
 def update_event(page_id: str, changes: dict[str, Any], expected_last_edited_time: str | None, session_id: str | None = None) -> dict[str, Any]:
@@ -469,20 +486,21 @@ def update_event(page_id: str, changes: dict[str, Any], expected_last_edited_tim
     props = {name: value for name, value in build_properties(mapping, schema, merged).items() if name in names}
     if not props:
         raise NotionError("validation", "No mapped changes supplied.")
-    rid = receipts.open_receipt("notion.update_event", f"notion page {page_id}", {"changes": changes}, approved=True, session_id=session_id)
-    try:
-        client.update_page(page_id, {"properties": props})
-    except NotionError as exc:
-        receipts.close_receipt(rid, "failed", None, "Notion API update failed", f"{exc.kind}: {exc.message}")
-        raise
-    try:
-        reread = normalize_page(page_in_source(client, page_id, cfg["data_source_id"]))
-    except NotionError as exc:
-        receipt = receipts.close_receipt(rid, "unverified", None, f"Updated page {page_id} but could not re-read it", exc.message)
-        return {"updated": True, "verified": False, "page": None, "interpreted": None, "receipt": receipt}
-    verified = event_matches(reread, props)
-    receipt = receipts.close_receipt(rid, "success" if verified else "unverified", "re-read-after-write", f"Updated {list(props)} on page {page_id}")
-    return {"updated": True, "verified": verified, "page": reread, "interpreted": interpret_page(reread, mapping), "receipt": receipt}
+    args = {"page_id": page_id, "data_source_id": cfg["data_source_id"], "changes": changes, "expected_last_edited_time": expected_last_edited_time}
+    with execution.connector_ui_dispatch("notion.update_event", f"notion page {page_id}", args, session_id) as rid:
+        try:
+            client.update_page(page_id, {"properties": props})
+        except NotionError as exc:
+            receipts.close_receipt(rid, "failed", None, "Notion API update failed", f"{exc.kind}: {exc.message}")
+            raise
+        try:
+            reread = normalize_page(page_in_source(client, page_id, cfg["data_source_id"]))
+        except NotionError as exc:
+            receipt = receipts.close_receipt(rid, "unverified", None, f"Updated page {page_id} but could not re-read it", exc.message)
+            return {"updated": True, "verified": False, "page": None, "interpreted": None, "receipt": receipt}
+        verified = event_matches(reread, props)
+        receipt = receipts.close_receipt(rid, "success" if verified else "unverified", "re-read-after-write", f"Updated {list(props)} on page {page_id}")
+        return {"updated": True, "verified": verified, "page": reread, "interpreted": interpret_page(reread, mapping), "receipt": receipt}
 
 
 def archive_event(page_id: str, confirm: bool, session_id: str | None = None) -> dict[str, Any]:
@@ -491,16 +509,17 @@ def archive_event(page_id: str, confirm: bool, session_id: str | None = None) ->
     cfg = require_write("update")
     client = NotionClient()
     page_in_source(client, page_id, cfg["data_source_id"])
-    rid = receipts.open_receipt("notion.archive_event", f"notion page {page_id}", {"confirm": True}, approved=True, session_id=session_id)
-    try:
-        client.update_page(page_id, {"in_trash": True})
-        reread = page_in_source(client, page_id, cfg["data_source_id"])
-        archived = bool(reread.get("in_trash") or reread.get("archived"))
-        receipt = receipts.close_receipt(rid, "success" if archived else "unverified", "re-read-after-write", f"Archived page {page_id}")
-        return {"archived": archived, "page_id": page_id, "receipt": receipt}
-    except NotionError as exc:
-        receipts.close_receipt(rid, "failed", None, "Notion API archive failed", f"{exc.kind}: {exc.message}")
-        raise
+    args = {"page_id": page_id, "data_source_id": cfg["data_source_id"], "confirm": True}
+    with execution.connector_ui_dispatch("notion.archive_event", f"notion page {page_id}", args, session_id) as rid:
+        try:
+            client.update_page(page_id, {"in_trash": True})
+            reread = page_in_source(client, page_id, cfg["data_source_id"])
+            archived = bool(reread.get("in_trash") or reread.get("archived"))
+            receipt = receipts.close_receipt(rid, "success" if archived else "unverified", "re-read-after-write", f"Archived page {page_id}")
+            return {"archived": archived, "page_id": page_id, "receipt": receipt}
+        except NotionError as exc:
+            receipts.close_receipt(rid, "failed", None, "Notion API archive failed", f"{exc.kind}: {exc.message}")
+            raise
 
 
 def items_between(start: str, end: str) -> list[dict[str, Any]]:
