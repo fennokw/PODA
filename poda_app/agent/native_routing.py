@@ -98,7 +98,7 @@ def contextual_app_matches(message,apps):
         for name in _app_names(app):
             pattern=r"[\s._-]*".join(re.escape(t) for t in re.findall(r"[^\W_]",name))
             if not pattern: continue
-            m=re.search(r"\b(?:in|using|on|with)\s+(?:the\s+)?"+pattern+r"(?:\s+(?:app|application))?(?:\s+(?:\[)?(\d+)(?:\])?)?(?=\s*(?:[,.!?;]|$|\band\b|\bthen\b))",text,re.I)
+            m=re.search(r"\b(?:in|using|on|with)\s+(?:the\s+)?"+pattern+r"(?:\s+(?:app|application))?(?:\s+(?:\[)?(\d+)(?:\])?)?(?=\s*(?:[,.!?;]|$|\band\b|\bthen\b|\busing\b|\bwith\b|\bwithout\b|\bfrom\b))",text,re.I)
             if m and (not m.group(1) or str(app.get("pid"))==m.group(1)):
                 found.append(app); break
     return found

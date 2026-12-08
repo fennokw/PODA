@@ -116,4 +116,4 @@ def test_personalize_import_screen_is_shipped():
     assert "Personalize" in index
     assert "Import your main AI data export" in app
     assert "/imports/llm-export" in app
-    assert "Open second brain" in app
+    assert "Open Brain" in app

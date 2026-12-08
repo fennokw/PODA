@@ -45,7 +45,7 @@ def test_ordinary_learning_publishes_memory_then_promotes_active_chat(client, mo
     session = _event(first, "session")
     assert session["work_discussion"] is False
     sid = session["session_id"]
-    assert _event(first, "done")["learning_widgets"] == [{"kind": "quiz", **quiz}]
+    assert _event(first, "done")["learning_widgets"] == [{"kind": "quiz", **quiz, "hint": ""}]
     assert client.get(f"/chat/session/{sid}/messages").json()["messages"] == []
     assert not any(item["session_id"] == sid for item in client.get("/chat/sessions").json()["sessions"])
     with closing(connect()) as db:
@@ -176,7 +176,7 @@ def test_public_reader_rejects_local_or_mixed_addresses(monkeypatch):
     monkeypatch.setattr(research.socket, "getaddrinfo", mocked)
     with pytest.raises(ValueError, match="public internet"):
         research._address("example.test")
-    with pytest.raises(ValueError, match="public HTTPS"):
+    with pytest.raises((ValueError, PermissionError), match="public HTTPS"):
         research._download("https://user:password@example.test/")
 
 

@@ -62,6 +62,7 @@ class NativeRoutingTests(unittest.TestCase):
         apps=[vdj,phrase]
         follow="Perfect. Now quickly find another song at the same bpm and then cue it up and drop it in to mix the two songs into a different track. Then press play when the current track is on one of the ends of a phrase (on the beat grid)"
         self.assertEqual(contextual_app_matches(follow,apps),[])
+        self.assertEqual(contextual_app_matches("Play a song in VirtualDJ using its local library.",apps),[vdj])
         self.assertEqual(contextual_app_matches(follow+" in VirtualDJ",apps),[vdj])
         self.assertEqual(contextual_app_matches(follow+" in VirtualDJ 47559",apps),[vdj])
         self.assertEqual(contextual_app_matches("Open PHRASE and inspect it",apps),[phrase])

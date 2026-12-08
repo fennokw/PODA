@@ -35,10 +35,10 @@ def test_redirect_does_not_forward_notion_token(monkeypatch):
     seen = []
     monkeypatch.setattr(egress, "offline_mode", lambda: False)
     monkeypatch.setattr(egress, "_log", lambda *a, **kw: None)
-    def fake_request(method, url, **kwargs):
+    def fake_request(session, method, url, **kwargs):
         seen.append((method, url, kwargs))
         return SimpleNamespace(status_code=302, headers={"Location": "https://evil.example/"}, content=b"")
-    monkeypatch.setattr(egress.requests, "request", fake_request)
+    monkeypatch.setattr(egress.requests.Session, "request", fake_request)
     with pytest.raises(egress.EgressBlocked, match="redirect denied"):
         egress.guarded_request("notion", "GET", "https://api.notion.com/v1/users/me", headers={"Authorization": "Bearer synthetic"})
     assert len(seen) == 1

@@ -642,7 +642,7 @@ def intent(message,owner=None):
     try:
         if not binary():
             return False
-        found=call({"op":"apps"}).get("apps",[])
+        found=guarded({"op":"apps"}).get("apps",[])
         if re.search(r"\b(?:open|launch|start|use|in)\b",message,re.I):
             found+=installed_catalog().get("apps",[])
         return bool(contextual_app_matches(message,found))

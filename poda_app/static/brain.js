@@ -27,7 +27,7 @@
           for(const event of page.events){
             fragment.append(el('article',{class:'notice',style:{margin:'8px 0'}},
               el('div',{class:'mono small'},'#'+event.sequence_no+' · '+event.role+' · '+event.occurred_at+' · '+event.completion_state),
-              el('div',{class:'faint small'},'Previous: '+(event.previous_event_id||'—')+' · Next: '+(event.next_event_id||'—')),
+              el('div',{class:'faint small'},'Previous: '+(event.previous_event_id||'-')+' · Next: '+(event.next_event_id||'-')),
               el('div',{style:{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}},event.content??'[Deleted or unavailable]')));
           }
           entries.prepend(fragment);cursor=page.before;older.disabled=!cursor;

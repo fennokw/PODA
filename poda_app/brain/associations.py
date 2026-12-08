@@ -35,7 +35,6 @@ def commit(db,link_id,expected_revision,weight,reverses=None):
         raise ValueError("Link revision changed; discard draft and reload")
     stamp=datetime.now(timezone.utc).isoformat()
     rid=uuid.uuid4().hex
-    revision=stamp+"#"+rid
     # Preserve ISO timestamps in the source table. The random audit ID is
     # separate, and the expected timestamp is the compare-and-swap token.
     revision=stamp
