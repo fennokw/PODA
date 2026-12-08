@@ -620,7 +620,7 @@ def chat_launch_script(path,sha256,ticket):
     return {"ok":True,"result":{"path":path,"submitted":True,"verified":False},
             "verification":"macOS accepted the exact launcher; application startup must be verified separately."}
 
-def intent(message,owner=None):
+def intent(message,owner=None,*,probe=None):
     if not _ACTION.search(message or ""):
         return False
     if re.match(r"^\s*(?:why\b|what\b|how (?:do|can|should|did|does|were|was|is)\b|explain\b|(?:do you have|can you explain|could you explain|did you|were you|are you able to explain)\b)",message,re.I) and not re.search(r"\b(?:then|and then)\s+(?:please\s+)?(?:open|click|launch|play|type|drag|edit|start)\b",message,re.I):
@@ -642,10 +642,14 @@ def intent(message,owner=None):
     try:
         if not binary():
             return False
-        found=guarded({"op":"apps"}).get("apps",[])
+        # Running identities take precedence. Do not query installed apps
+        # when the requested running application is already known.
+        found=(probe("desktop_native_discover") if probe else guarded({"op":"apps"})).get("apps",[])
+        if contextual_app_matches(message,found):return True
         if re.search(r"\b(?:open|launch|start|use|in)\b",message,re.I):
-            found+=installed_catalog().get("apps",[])
-        return bool(contextual_app_matches(message,found))
+            installed=(probe("desktop_native_installed") if probe else installed_catalog()).get("apps",[])
+            return bool(contextual_app_matches(message,installed))
+        return False
     except Exception:
         return False
 

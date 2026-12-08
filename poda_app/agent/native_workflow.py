@@ -67,7 +67,10 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
         if cancelled():
             raise RuntimeError("Computer Use was cancelled.")
         step={"tool":name,"args":args,"summary":tools.summarize_args(name,args),"requires_confirmation":False,"mutating":False}
-        reply=tools.execute(name,args,session_id=session_id)
+        from ..brain.contract import take_native_preflight
+        reply=take_native_preflight(brain_resolution,message,session_id,name) if not args else None
+        if reply is None:
+            reply=tools.execute(name,args,session_id=session_id)
         orchestrator._record_execution(out,step,reply,emit)
         last_receipt=reply["receipt"]["id"]
         result=reply["result"]

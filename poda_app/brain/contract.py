@@ -84,9 +84,44 @@ def native_requested(res,message,session,*,plugin=None,previous=None,ephemeral=F
     from ..agent import native_routing
     if native_routing.launcher_request(message) or native_routing.project_launcher_name(message):
         return True
-    if intent is None:
-        from ..computer_use import intent
-    return bool(intent(message,session))
+    if intent is not None:
+        return bool(intent(message,session))
+    from ..computer_use import intent as native_intent
+    from ..agent import tools
+    from .execution import scope
+    from time import monotonic
+    if res.session_id != session:
+        return False
+    def probe(name):
+        if name not in {"desktop_native_discover","desktop_native_installed"}:
+            raise ValueError("Not an application identity observation")
+        entry=res.native_preflight.get(name)
+        if entry and entry[0]==message and monotonic()-entry[1]<=5:
+            return entry[2]["result"]["result"]
+        with scope(res):
+            reply=tools.execute(name,{},session_id=session)
+        if not reply["result"].get("ok"):
+            raise RuntimeError("Native identity observation unavailable")
+        res.native_preflight[name]=(message,monotonic(),reply)
+        return reply["result"]["result"]
+    requested=bool(native_intent(message,session,probe=probe))
+    if not requested:
+        res.native_preflight.clear()
+    return requested
+
+def take_native_preflight(res,message,session,name):
+    """Consume a fresh, same-request name observation once.
+
+    Names are routing evidence only; the native planner still observes the
+    exact PID/window and obtains independent authorization before any input.
+    """
+    from time import monotonic
+    if res is None or res.session_id!=session:
+        return None
+    entry=res.native_preflight.pop(name,None)
+    if entry and entry[0]==message and monotonic()-entry[1]<=5:
+        return entry[2]
+    return None
 
 
 def native_followup(res,message,session,*,intent=None):

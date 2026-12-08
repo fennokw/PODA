@@ -80,6 +80,13 @@ def test_chat_direct_native_untitled_window_no_dashboard(client,driver,monkeypat
     assert step["args"]["window"]=="cg:99"
     assert step["args"]["mode"]=="graphical"
     assert [c["op"] for c in driver]==["apps","windows"]
+    from contextlib import closing
+    from poda_app.runtime.db import connect
+    with closing(connect()) as db:
+        discovered=db.execute("""SELECT c.state,c.origin,c.session_id FROM brain_dispatch_contracts c
+            JOIN action_receipts r ON r.id=c.receipt_id
+            WHERE r.tool='desktop_native_discover' AND r.session_id=?""",(sid,)).fetchall()
+        assert [tuple(row) for row in discovered]==[("dispatched","resolved",sid)]
     assert native.active_session(sid) is None
     assert client.post("/agent/proposals/"+proposal["proposal_id"]+"/approve").json()["status"]=="executed"
     assert native.active_session(sid)["window"]=="cg:99"
@@ -128,7 +135,8 @@ def test_stop_invalidates_reviewed_graphical_action(client,driver):
     assert client.post("/agent/proposals/"+second["proposal_id"]+"/approve").json()["status"]=="failed"
     assert not any(x["op"]=="point" for x in driver)
 
-def test_graphical_validation_and_intent():
+def test_graphical_validation_and_intent(driver):
+    # The app name is identified by an actual catalog fixture, not a hardcoded brand rule.
     assert native.intent("Play a song in VirtualDJ")
     assert not native.intent("How do I play a song in VirtualDJ?")
     assert not native._valid_point(native.Point(visual_id="test",x=.5,y=.5,gesture="drag"))

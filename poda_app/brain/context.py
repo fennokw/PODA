@@ -94,6 +94,9 @@ class Resolution:
     goal_policy: dict = field(default_factory=dict)
     references: list = field(default_factory=list)
     classifier_candidates: list = field(default_factory=list)
+    # Request-local receipted native name observations, never persisted as
+    # a permission or reused across requests/continuations.
+    native_preflight: dict = field(default_factory=dict, repr=False)
 
     def recall(self, provider, limit=12, **options):
         """Use this resolution's exact evidence as semantic activation seeds.
