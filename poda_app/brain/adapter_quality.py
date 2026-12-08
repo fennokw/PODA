@@ -21,6 +21,12 @@ def install(db):
       suite_hash TEXT NOT NULL,metrics_json TEXT NOT NULL,passed INTEGER NOT NULL,
       recorded_at TEXT NOT NULL,PRIMARY KEY(adapter_id,role))""")
     db.execute("""CREATE INDEX IF NOT EXISTS brain_quality_role ON brain_adapter_quality(role,passed)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS brain_adapter_quality_cases(
+       adapter_id TEXT NOT NULL,role TEXT NOT NULL,ordinal INTEGER NOT NULL,
+       prompt TEXT NOT NULL,expected TEXT NOT NULL,split TEXT NOT NULL CHECK(split IN ('target','control')),
+       PRIMARY KEY(adapter_id,role,ordinal),
+       FOREIGN KEY(adapter_id,role) REFERENCES brain_adapter_quality(adapter_id,role) ON DELETE CASCADE)""")
+    db.execute("INSERT OR IGNORE INTO schema_migrations VALUES ('single-brain-quality-replay-v1',?)",(datetime.now(timezone.utc).isoformat(),))
     db.execute("""CREATE TRIGGER IF NOT EXISTS brain_quality_retire AFTER UPDATE OF state ON brain_adapters
         WHEN NEW.state='retired' BEGIN DELETE FROM brain_adapter_quality WHERE adapter_id=NEW.id; END""")
     # Quarantine previously deployed artifacts that had only an output-difference
@@ -65,6 +71,15 @@ def measure(cases,baseline,candidate):
                       and result["control"]["candidate_correct"]>=MIN_CONTROL)
     return result
 
+def measure_retention(cases,previous,candidate):
+    if len(cases)!=len(previous) or len(cases)!=len(candidate) or not all(x.get("verified_loaded") for x in previous+candidate):
+        raise ValueError("Incomplete retained evaluation or adapter isolation failure")
+    prior=[normalized(x["text"])==normalized(c["expected"]) for c,x in zip(cases,previous)]
+    after=[normalized(x["text"])==normalized(c["expected"]) for c,x in zip(cases,candidate)]
+    regressions=sum(a and not b for a,b in zip(prior,after))
+    return {"n":len(cases),"prior_correct":sum(prior),"candidate_correct":sum(after),"regressions":regressions,
+            "passed":sum(prior)>0 and regressions==0}
+
 def evaluate(identifier,model_id,role,cases,consent,*,public_fixture_diagnostics=None):
     if role not in ROLES or not consent:raise ValueError("Supported role and explicit review required")
     from contextlib import closing
@@ -73,10 +88,33 @@ def evaluate(identifier,model_id,role,cases,consent,*,public_fixture_diagnostics
     from . import neural
     record=neural.load(identifier,model_id,evaluation=True)
     with closing(connect()) as db:
-        training=[r[0] for r in db.execute("SELECT input FROM brain_training_examples WHERE procedure_id=?",(record["procedure_id"],))]
+        job=db.execute("SELECT id,config_json FROM brain_training_jobs WHERE adapter_id=? AND state='succeeded'",(identifier,)).fetchone()
+        training=[r[0] for r in db.execute("""SELECT input FROM brain_training_examples WHERE procedure_id=?
+            UNION SELECT e.input FROM brain_training_examples e JOIN brain_training_lineage l ON l.example_id=e.id WHERE l.job_id=?""",
+            (record["procedure_id"],job[0] if job else None))]
+        prior_id=json.loads(job[1]).get("prior_adapter_id") if job else None
+        retained=[]
+        if prior_id:
+            if not passed(db,prior_id,role):raise ValueError("Prior adapter lacks a passed evaluation for this role")
+            retained=[dict(r) for r in db.execute("""SELECT prompt,expected,split FROM brain_adapter_quality_cases
+                WHERE adapter_id=? AND role=? ORDER BY ordinal""",(prior_id,role))]
+            if not retained:raise ValueError("Prior independent evaluation cases unavailable")
     cases=validate_cases(cases,training)
+    if {normalized(c["prompt"]) for c in retained} & ({normalized(c["prompt"]) for c in cases}|{normalized(t) for t in training}):
+        raise ValueError("Retained evaluation must remain independent of new training and evaluation")
+    if len(cases)+len(retained)>96:raise ValueError("Retained evaluation exceeds the bounded 96-case budget")
     actual=inference.compare_brain_adapter_suite(model_id,record,[c["prompt"] for c in cases])
     metrics=measure(cases,actual["baseline"],actual["candidate"])
+    if prior_id:
+        reference=neural.load(prior_id,model_id,evaluation=True)
+        previous=[];candidate=[]
+        for i in range(0,len(retained),24):
+            batch=retained[i:i+24]
+            evaluated=inference.compare_brain_adapter_suite(model_id,record,[c["prompt"] for c in batch],reference=reference)
+            previous.extend(evaluated["reference"]);candidate.extend(evaluated["candidate"])
+        retention=measure_retention(retained,previous,candidate)
+        metrics["retention"]={**retention,"prior_adapter_id":prior_id}
+        metrics["passed"]=metrics["passed"] and retention["passed"]
     # Only the explicitly synthetic acceptance harness requests raw output.
     # Never persist it in the production quality registry or expose via UI API.
     if public_fixture_diagnostics is not None:
@@ -90,6 +128,12 @@ def evaluate(identifier,model_id,role,cases,consent,*,public_fixture_diagnostics
            WHERE id=? AND version=? AND state IN ('candidate','evaluated')""",(identifier,record["version"]))
         if updated.rowcount!=1:raise ValueError("Adapter changed during evaluation")
         db.execute("INSERT OR REPLACE INTO brain_adapter_quality VALUES(?,?,?,?,?,?,?,?)",(identifier,role,record["base_sha256"],record["adapter_sha256"],digest,json.dumps(metrics,allow_nan=False),int(metrics["passed"]),datetime.now(timezone.utc).isoformat()))
+        if metrics["passed"]:
+            db.execute("DELETE FROM brain_adapter_quality_cases WHERE adapter_id=? AND role=?",(identifier,role))
+            db.executemany("INSERT INTO brain_adapter_quality_cases VALUES(?,?,?,?,?,?)",
+                [(identifier,role,i,c["prompt"],c["expected"],c["split"]) for i,c in enumerate([*retained,*cases])])
+        else:
+            db.execute("DELETE FROM brain_adapter_quality_cases WHERE adapter_id=? AND role=?",(identifier,role))
         neural.revision(db,identifier,"evaluated")
     return metrics
 
