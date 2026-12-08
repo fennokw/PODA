@@ -118,6 +118,8 @@ def list_goals(db,session_id=None,active_only=False,limit=30):
             ORDER BY r.started_at DESC LIMIT 30""",(o["id"],o["id"]))
         from .progress import details
         o.update(details(db,o["id"]))
+        from .execution import policy
+        o.update(policy(db,o["id"]))
     return result
 
 

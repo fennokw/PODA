@@ -422,6 +422,24 @@ def execute(name: str, args: Any, approved: bool = False, session_id: str | None
 
 
 def _invoke_handler(name, clean, spec, rid):
+    from ..brain import execution
+    from contextlib import closing
+    with execution.arbitration(name) as acquired:
+        if not acquired:
+            reason="A conflicting operation is already accessing this resource domain. Reinspect before retrying."
+        else:
+            with closing(connect()) as db,db:
+                reason=execution.before_dispatch(db,rid,name,spec["mutating"])
+        if reason:
+            receipt=receipts.close_receipt(rid,"blocked","No handler dispatched",error=reason)
+            return {"receipt":receipt,"result":{"ok":False,"result":None,"error":reason,"verification":"not executed"}}
+        response=_invoke_handler_impl(name,clean,spec,rid)
+        with closing(connect()) as db,db:
+            execution.observe(db,rid,name,clean,response["result"],spec["mutating"])
+        return response
+
+
+def _invoke_handler_impl(name, clean, spec, rid):
     try:
         result = spec["handler"](**clean)
     except PermissionError as exc:

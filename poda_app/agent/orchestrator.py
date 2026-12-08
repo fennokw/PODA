@@ -115,7 +115,10 @@ def _parse_calls(message: dict[str, Any]) -> list[dict[str, Any]]:
     return calls
 
 
+from ..brain.execution import resolved_plan, approved_plan
+
 @calendar_service.pin_destination
+@resolved_plan
 def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", session_id: str | None = None,
          profile_model: str | None = None, unattended: bool = False,
          unattended_target: str | None = None, unattended_revision: str | None = None,
@@ -557,7 +560,11 @@ def _transition(proposal_id: str, expected: str, status: str, receipt_ids: list[
 
 def interrupt_running(conn) -> None:
     """Startup after an interrupted action requires review of its receipts."""
+    running=[r[0] for r in conn.execute("SELECT id FROM agent_proposals WHERE status='running'")]
     conn.execute("UPDATE agent_proposals SET status='interrupted' WHERE status='running'")
+    from ..brain import execution,progress
+    for pid in running:progress.reconcile(conn,pid)
+    execution.recover(conn)
 
 
 def reject(proposal_id: str) -> dict[str, Any]:
@@ -567,6 +574,7 @@ def reject(proposal_id: str) -> dict[str, Any]:
     return get_proposal(proposal_id) or {}
 
 
+@approved_plan
 def approve(proposal_id: str, *, auto_ok: bool = False, delegated: bool = False, foreground: bool = False, local_approval: str = "once", master: bool = False) -> dict[str, Any]:
     """Atomically claim the exact reviewed plan and stop at its first failure."""
     prop = get_proposal(proposal_id)

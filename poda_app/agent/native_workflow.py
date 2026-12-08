@@ -38,6 +38,9 @@ def _same_control(a,b):
     keys=("x","y","x2","y2") if gesture=="drag" else ("x","y")
     return all(isinstance(z.get(k),(int,float)) for z in (a,b) for k in keys) and all(abs(a[k]-b[k])<.02 for k in keys)
 
+from ..brain.execution import resolved_plan
+
+@resolved_plan
 def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previous_steps=None,brain_resolution=None):
     from . import orchestrator, tools
     out={"needs_tools":True,"steps":[],"rationale":"","executed":[],"flagged":[],"proposal_id":None,"model":model}
@@ -436,6 +439,7 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
         return blocked("Warning: task completion is not verified. "+str(getattr(exc,"detail",str(exc)))[:500])
 
 
+@resolved_plan
 def plan_until_checkpoint(message,session_id,model,emit=None,stop=None,continuation_of=None,previous_steps=None,brain_resolution=None):
     """Execute bounded, receipt-backed actions only under a live window grant."""
     from . import orchestrator

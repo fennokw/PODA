@@ -386,3 +386,33 @@ def brain_quality_run(identifier:str,body:QualitySuite):
     from ..runtime.inference import InferenceError
     try:return adapter_quality.evaluate(identifier,body.model_id,body.role,[c.model_dump() for c in body.cases],body.consent)
     except (ValueError,OSError,InferenceError) as exc:raise HTTPException(409,str(exc)) from exc
+
+
+from . import execution
+
+class ObjectivePolicy(BaseModel):
+    expected_version:int=Field(ge=1)
+    priority:int=Field(ge=-10,le=10)
+    dependencies:list[str]=Field(default_factory=list,max_length=50)
+
+class ObjectiveCriterion(BaseModel):
+    expected_version:int=Field(ge=1)
+    tool:str
+    args:dict
+    field:str
+    expected:str
+
+@router.get("/queue")
+def brain_queue(response:Response):
+    response.headers["Cache-Control"]="no-store"
+    return {"objectives":objectives.call(execution.ready)}
+
+@router.post("/objectives/{identifier}/policy")
+def brain_objective_policy(identifier:str,body:ObjectivePolicy):
+    try:return {"version":objectives.call(execution.configure,identifier,body.expected_version,body.priority,body.dependencies)}
+    except (ValueError,KeyError) as exc:raise HTTPException(409,str(exc)) from exc
+
+@router.post("/objectives/{identifier}/criteria")
+def brain_objective_criteria(identifier:str,body:ObjectiveCriterion):
+    try:return {"id":objectives.call(execution.add_criterion,identifier,body.expected_version,body.tool,body.args,body.field,body.expected)}
+    except (ValueError,KeyError) as exc:raise HTTPException(409,str(exc)) from exc

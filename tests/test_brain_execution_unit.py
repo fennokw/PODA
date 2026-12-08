@@ -1,0 +1,38 @@
+import unittest
+from test_brain_context_unit import ContextTests
+from poda_app.brain import objectives,progress,execution
+
+class ExecutionTests(unittest.TestCase):
+    def setUp(self):
+        self.f=ContextTests();self.f.setUp()
+        self.addCleanup(self.f.tearDown)
+        self.db=self.f.db
+        self.db.commit();self.db.execute("PRAGMA foreign_keys=ON")
+        objectives.install(self.db);progress.install(self.db);execution.install(self.db)
+        for k in "abc":
+            self.f.msg(k,"Independent objective "+k)
+            objectives.begin(self.db,k,"s")
+    def test_dependencies_and_priority(self):
+        execution.configure(self.db,"b",1,5,["a"])
+        execution.configure(self.db,"c",1,3,[])
+        self.assertEqual([g["id"] for g in execution.ready(self.db)][:2],["c","a"])
+        with self.assertRaises(ValueError):execution.configure(self.db,"a",1,0,["b"])
+        objectives.transition(self.db,"a",1,"completed")
+        self.assertEqual(execution.ready(self.db)[0]["id"],"b")
+    def test_receipt_linked_before_dispatch_and_exact_readback(self):
+        self.db.execute("INSERT INTO brain_objective_criteria VALUES(?,?,?,?,?,?,NULL)",("k","a","fs_read",'{"path":"/test"}',"sha256",'"expected"'))
+        for rid,tool in (("w","fs_write"),("r","fs_read"),("other","fs_read")):
+            self.db.execute("INSERT INTO action_receipts VALUES(?,?,?,?,?,?)",(rid,"s",tool,"succeeded","observed","2026-12-06"))
+        with execution.scope(goal="a",session="s"):
+            execution.open_dispatch(self.db,"w","fs_write","s",True)
+            self.assertIsNone(execution.before_dispatch(self.db,"w","fs_write",True))
+            execution.observe(self.db,"w","fs_write",{},{"ok":True},True)
+            self.assertEqual(self.db.execute("SELECT state FROM brain_objectives WHERE id='a'").fetchone()[0],"active")
+            execution.open_dispatch(self.db,"r","fs_read","s",False)
+            execution.observe(self.db,"r","fs_read",{"path":"/wrong"},{"ok":True,"result":{"sha256":"expected"}},False)
+            self.assertEqual(self.db.execute("SELECT state FROM brain_objectives WHERE id='a'").fetchone()[0],"active")
+            execution.open_dispatch(self.db,"other","fs_read","s",False)
+            execution.observe(self.db,"other","fs_read",{"path":"/test"},{"ok":True,"result":{"sha256":"expected"}},False)
+            self.assertEqual(self.db.execute("SELECT state FROM brain_objectives WHERE id='a'").fetchone()[0],"completed")
+        self.db.execute("DELETE FROM action_receipts WHERE id='other'")
+        self.assertEqual(self.db.execute("SELECT state FROM brain_objectives WHERE id='a'").fetchone()[0],"blocked")
