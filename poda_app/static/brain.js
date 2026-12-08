@@ -250,9 +250,10 @@
     const body=modal('Local neural training');
     async function refresh(){
       try{
-        const [data,learn,neural]=await Promise.all([api('/brain/training'),api('/brain/learning'),api('/brain/neural')]);
+        const [data,learn,neural,quality]=await Promise.all([api('/brain/training'),api('/brain/learning'),api('/brain/neural'),api('/brain/quality')]);
         const proc=el('select',{class:'input','aria-label':'Approved source procedure'},...learn.procedures.filter(p=>p.state==='approved').map(p=>el('option',{value:p.id},p.content.slice(0,100))));
-        const model=el('select',{class:'input','aria-label':'Installed Llama base'},...neural.models.map(m=>el('option',{value:m.id},m.label)));
+        const model=el('select',{class:'input','aria-label':'Installed text checkpoint'},...neural.models.map(m=>el('option',{value:m.id},m.label)));
+        const replay=el('select',{class:'input','aria-label':'Prior validated adapter'},el('option',{value:''},'First learning cycle — no replay'),...neural.adapters.filter(a=>['evaluated','deployed'].includes(a.state)&&data.jobs.some(j=>j.adapter_id===a.id&&j.state==='succeeded')&&quality.evaluations.some(q=>q.adapter_id===a.id&&q.passed)).map(a=>el('option',{value:a.id},a.model_id+' · '+a.id.slice(0,12))));
         const input=el('textarea',{class:'input',placeholder:'Reviewed input prompt'});
         const target=el('textarea',{class:'input',placeholder:'Verified expected answer'});
         const split=el('select',{class:'input','aria-label':'Dataset split'},...['train','eval','control'].map(s=>el('option',{value:s},s)));
@@ -270,9 +271,9 @@
         hash.onclick=async()=>{try{const [s,b]=await Promise.all([api('/brain/training/source-fingerprint?path='+encodeURIComponent(source.value)),api('/brain/neural/inspect?model_id='+encodeURIComponent(model.value))]);srcSha.value=s.sha256;baseSha.value=b.base_sha256;}catch(e){out.replaceChildren(errorNode(e));}};
         run.disabled=!data.capability.supported||!proc.options.length;
         run.onclick=async()=>{if(!(await confirmDialog({title:'Start local gradient training?',body:'Confirm source checkpoint matches the installed GGUF. Approved examples and numerical artifacts will temporarily exist in a private local directory while training, then be cleaned up. Training uses a network-denied worker; chat inference may be busy. Do not use sensitive data without disk encryption.',confirmLabel:'Queue training'})))return;
-          try{await api('/brain/training/start',{method:'POST',body:{procedure_id:proc.value,model_id:model.value,base_sha256:baseSha.value,source:source.value,source_sha256:srcSha.value,steps:Number(steps.value),consent:true}});await refresh();}catch(e){out.replaceChildren(errorNode(e));}};
+          try{await api('/brain/training/start',{method:'POST',body:{procedure_id:proc.value,model_id:model.value,base_sha256:baseSha.value,source:source.value,source_sha256:srcSha.value,steps:Number(steps.value),prior_adapter_id:replay.value||null,consent:true}});await refresh();}catch(e){out.replaceChildren(errorNode(e));}};
         const reload=el('button',{class:'btn'},'Refresh jobs');reload.onclick=refresh;
-        body.replaceChildren(el('p',{class:'muted small'},'Actual gradient updates on a small local Llama model. A successful job creates a candidate GGUF LoRA, never an automatically deployed model. Held-out and control losses must pass; evaluate actual GGUF output in Neural before deployment.'),el('pre',{class:'json'},JSON.stringify(data.capability,null,2)),proc,input,target,split,group,add,model,source,srcSha,baseSha,steps,hash,run,reload,out);
+        body.replaceChildren(el('p',{class:'muted small'},'Actual local gradient training for verified supported text models. Select a prior validated adapter to replay its approved sources and require independent retention tests. A successful job creates a candidate, not an automatically deployed model.'),el('pre',{class:'json'},JSON.stringify(data.capability,null,2)),proc,input,target,split,group,add,model,replay,source,srcSha,baseSha,steps,hash,run,reload,out);
         for(const e of data.examples){
           const del=el('button',{class:'btn btn-sm'},'Remove example / retire dependent adapters');
           del.onclick=async()=>{if(await confirmDialog({title:'Remove training example?',body:'Dependent adapters are retired. This cannot guarantee erasure from backups or separately exported files.',confirmLabel:'Remove'})){await api('/brain/training/examples/'+e.id,{method:'DELETE'});await refresh();}};
