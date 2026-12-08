@@ -21,7 +21,7 @@ ACTIVE_PLAN=ContextVar("brain_scheduled_plan_lease",default=None)
 SCHEDULED_WRITES=frozenset({"sandbox_write","fs_write","fs_edit","notion_calendar_create",
                             "notion_calendar_update"})
 SCHEDULED_READS=frozenset({"fs_read","sandbox_read","fs_list","sandbox_list","notion_calendar_read",
-                           "notion_agenda","notion_query","github_read_file","project_manager_detail"})
+                           "github_read_file","project_manager_detail"})
 
 def install(db):
     db.execute("""CREATE TABLE IF NOT EXISTS brain_plan_jobs(
@@ -92,9 +92,9 @@ def claim(db,clock=None):
         WHERE state='running' AND lease_until<=?""",(t,t))
     db.execute("""UPDATE brain_plan_jobs SET state='blocked',last_result='Objective, deadline or proposal changed',updated_at=?
         WHERE state='queued' AND (deadline<? OR NOT EXISTS(
-            SELECT 1 FROM brain_objectives o JOIN agent_proposals p ON p.id=proposal_id
+            SELECT 1 FROM brain_objectives o JOIN agent_proposals p ON p.id=brain_plan_jobs.proposal_id
             JOIN brain_proposal_contracts c ON c.proposal_id=p.id
-            WHERE o.id=brain_plan_jobs.objective_id AND o.version=objective_version AND o.state='active'
+            WHERE o.id=brain_plan_jobs.objective_id AND o.version=brain_plan_jobs.objective_version AND o.state='active'
             AND p.status='pending' AND c.contract_id=brain_plan_jobs.contract_id
             AND c.plan_hash=brain_plan_jobs.plan_hash))""",(t,t))
     row=db.execute("""SELECT j.* FROM brain_plan_jobs j
