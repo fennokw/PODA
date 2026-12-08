@@ -96,15 +96,15 @@ def test_actions_require_modify_and_confirm(apple):
     acct = service.connect_apple(["Google"], allow_modify=False)["accounts"][0]["id"]
     mid = service.list_messages(acct)["messages"][0]["id"]
     with pytest.raises(MailError) as exc:
-        service.act(acct, mid, "mark_read")
+        service.act(acct, mid, "mark_read", direct=True)
     assert exc.value.kind == "not_allowed" and exc.value.status == 403
     service.set_permissions(acct, allow_modify=True, allow_send=False)
     with pytest.raises(MailError) as exc:
-        service.act(acct, mid, "trash")
+        service.act(acct, mid, "trash", direct=True)
     assert exc.value.kind == "confirm_required"
-    out = service.act(acct, mid, "mark_read")
+    out = service.act(acct, mid, "mark_read", direct=True)
     assert out["receipt"]["outcome"] == "succeeded" and out["state_after"]["read"] is True
-    out = service.act(acct, mid, "archive")
+    out = service.act(acct, mid, "archive", direct=True)
     assert out["state_after"]["mailbox"] == "All Mail" and out["receipt"]["tool"] == "mail_archive"
 
 
@@ -113,7 +113,7 @@ def test_failed_action_receipt_is_failed(apple):
     mid = service.list_messages(acct)["messages"][0]["id"]
     apple["set_flags"] = {"native_id": 11, "read": False, "flagged": False, "mailbox": "INBOX"}  # Mail did not apply the change
     with pytest.raises(MailError):
-        service.act(acct, mid, "mark_read")
+        service.act(acct, mid, "mark_read", direct=True)
     receipts = service.mail_receipts(5)
     assert receipts[0]["outcome"] == "failed" and receipts[0]["tool"] == "mail_mark_read"
 
@@ -121,16 +121,38 @@ def test_failed_action_receipt_is_failed(apple):
 def test_send_gated(apple):
     acct = service.connect_apple(["Google"], allow_modify=True, allow_send=False)["accounts"][0]["id"]
     with pytest.raises(MailError) as exc:
-        service.send(acct, ["a@b.com"], "hi", "body", confirm=True)
+        service.send(acct, ["a@b.com"], "hi", "body", confirm=True, direct=True)
     assert exc.value.kind == "not_allowed"
     service.set_permissions(acct, allow_modify=True, allow_send=True)
     with pytest.raises(MailError) as exc:
-        service.send(acct, ["a@b.com"], "hi", "body", confirm=False)
+        service.send(acct, ["a@b.com"], "hi", "body", confirm=False, direct=True)
     assert exc.value.kind == "confirm_required"
-    draft = service.create_draft(acct, ["a@b.com"], "hello", "body")
+    draft = service.create_draft(acct, ["a@b.com"], "hello", "body", direct=True)
     assert draft["receipt"]["outcome"] == "succeeded" and draft["draft_id"]
     assert state.capability({})["can_send"] is True
 
+
+def test_provider_dispatch_is_exact_and_parent_linked(apple):
+    from contextlib import closing
+    from poda_app.runtime.db import connect
+    from poda_app.agent import tools
+    acct=service.connect_apple(["Google"],allow_modify=True)["accounts"][0]["id"]
+    mid=service.list_messages(acct)["messages"][0]["id"]
+    with pytest.raises(PermissionError):
+        service.act(acct,mid,"mark_read")
+    direct=service.act(acct,mid,"mark_read",direct=True)
+    result=tools.execute_direct("mail_mark",{"message_id":mid,"action":"mark_read","account_id":acct},
+                                approved=True,session_id="mail-fixture")
+    assert result["result"]["ok"]
+    child=result["result"]["result"]["receipt_id"]
+    with closing(connect()) as db:
+        direct_row=db.execute("SELECT parent_receipt_id FROM brain_provider_dispatches WHERE receipt_id=?",(direct["receipt"]["id"],)).fetchone()
+        assert direct_row is not None and direct_row[0] is None
+        row=db.execute("""SELECT p.parent_receipt_id,c.state,c.session_id,c.contract_id
+            FROM brain_provider_dispatches p JOIN brain_dispatch_contracts c ON c.receipt_id=p.receipt_id
+            WHERE p.receipt_id=?""",(child,)).fetchone()
+        parent=db.execute("SELECT contract_id FROM brain_dispatch_contracts WHERE receipt_id=?",(result["receipt"]["id"],)).fetchone()
+        assert tuple(row)==(result["receipt"]["id"],"dispatched","mail-fixture",parent[0])
 
 def test_revoke_drops_capability(apple):
     acct = service.connect_apple(["Google"], allow_modify=True)["accounts"][0]["id"]
@@ -252,9 +274,9 @@ def test_gmail_connect_invalid_then_valid(gmail):
     assert listed["total"] == 2 and listed["messages"][0]["subject"] == "Hello" and listed["messages"][0]["from_address_masked"] == "a***@example.com"
     msg = service.read_message(acct, listed["messages"][0]["id"])
     assert msg["body_text"] == "Plain body here" and msg["untrusted"]
-    act = service.act(acct, listed["messages"][0]["id"], "flag")
+    act = service.act(acct, listed["messages"][0]["id"], "flag", direct=True)
     assert act["state_after"]["flagged"] is True and act["receipt"]["outcome"] == "succeeded"
-    d = service.create_draft(acct, ["ann@example.com"], "Re: Hello", "Thanks!")
+    d = service.create_draft(acct, ["ann@example.com"], "Re: Hello", "Thanks!", direct=True)
     assert d["receipt"]["outcome"] == "succeeded" and d["draft_id"]
     assert service.revoke(acct)["revoked"] and ("PODA.Public.Gmail", "person@example.test") not in gmail
 

@@ -59,6 +59,8 @@ def install(db):
         contract_id TEXT NOT NULL, session_id TEXT NOT NULL,
         objective_id TEXT REFERENCES brain_objectives(id) ON DELETE CASCADE,
         request_id TEXT, mode TEXT NOT NULL, plan_hash TEXT NOT NULL, created_at TEXT NOT NULL)""")
+    from .provider_dispatch import install as install_provider_dispatch
+    install_provider_dispatch(db)
     db.execute("INSERT OR IGNORE INTO schema_migrations VALUES('single-brain-contract-enforcement-v1',?)",(objectives.now(),))
     # A deleted verifier invalidates completion, not just its display.
     db.execute("""CREATE TRIGGER IF NOT EXISTS brain_verify_receipt_removed BEFORE DELETE ON action_receipts BEGIN
@@ -75,7 +77,8 @@ def domain(tool):
     if tool.startswith("desktop"):return "desktop"
     if tool.startswith(("fs_","sandbox_","repository_","run_","code_")):return "filesystem"
     if tool.startswith(("notion_","notion.","project_task_","project_checklist_","workload_")):return "calendar"
-    if tool.startswith("mail_"):return "mail"
+    if tool.startswith(("mail_","mail.")):return "mail"
+    if tool.startswith(("software_","software.")):return "filesystem"
     if tool.startswith("messages_"):return "messaging"
     if tool.startswith("github_"):return "github"
     if tool.startswith("daily_updates_"):return "automation"

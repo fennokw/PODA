@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from ...agent import receipts
+from ...brain import provider_dispatch
 from ...runtime import config
 from ...security.keychain import STORE_NAME
 from ...runtime.db import connect, now_iso, rows, one
@@ -510,7 +511,7 @@ def _require_modify(acct: dict[str, Any]) -> None:
         raise MailError("not_allowed", f"Account {acct['account_name']} is connected read-only.", "Enable 'modify' for this account in the Mail screen.", status=403)
 
 
-def act(account_id: str | None, message_id: str, action: str, mailbox: str | None = None, confirm: bool = False, session_id: str | None = None) -> dict[str, Any]:
+def act(account_id: str | None, message_id: str, action: str, mailbox: str | None = None, confirm: bool = False, session_id: str | None = None, *, direct: bool = False) -> dict[str, Any]:
     if action not in ACTIONS:
         raise MailError("validation", f"Unknown action {action}", status=400)
     acct = get_account(account_id)
@@ -521,64 +522,67 @@ def act(account_id: str | None, message_id: str, action: str, mailbox: str | Non
     if action == "move" and not mailbox:
         raise MailError("validation", "move requires a target mailbox", status=400)
     d = _message_for_account(message_id, acct)
-    rid = receipts.open_receipt(f"mail_{action}", f"{acct['account_name']}:{d['mailbox']}:{d['native_id']}", {"action": action, "mailbox": mailbox, "account": acct["account_name"]},
-                                approved=True, session_id=session_id)
-    try:
-        if acct["provider"] == NATIVE_PROVIDER:
-            name = acct["account_name"]
-            if action in {"mark_read", "mark_unread"}:
-                st = native_mail.set_flags(name, d["mailbox"], d["native_id"], read=(action == "mark_read"))
-                ok = st.get("read") == (action == "mark_read")
-            elif action in {"flag", "unflag"}:
-                st = native_mail.set_flags(name, d["mailbox"], d["native_id"], flagged=(action == "flag"))
-                ok = st.get("flagged") == (action == "flag")
-            elif action == "archive":
-                target = native_mail.archive_target(acct.get("provider_type"), [m["name"] for m in native_mail.mailboxes(name)])
-                st = native_mail.move(name, d["mailbox"], d["native_id"], target)
-                ok = bool(st.get("moved"))
-                st = {"read": None, "flagged": None, "mailbox": target, **st}
-            elif action == "move":
-                st = native_mail.move(name, d["mailbox"], d["native_id"], mailbox)
-                ok = bool(st.get("moved"))
-                st = {"read": None, "flagged": None, **st}
+    request=provider_dispatch.mail_action_request(account_id,message_id,action,mailbox,confirm)
+    effect={"account_id":acct["id"],"provider":acct["provider"],"mailbox":d["mailbox"],
+            "native_id":d["native_id"],"action":action,"destination":mailbox}
+    with provider_dispatch.dispatch("mail.action",f"{acct['account_name']}:{d['mailbox']}:{d['native_id']}",
+                                    request,effect,session_id,direct=direct) as rid:
+        try:
+            if acct["provider"] == NATIVE_PROVIDER:
+                name = acct["account_name"]
+                if action in {"mark_read", "mark_unread"}:
+                    st = native_mail.set_flags(name, d["mailbox"], d["native_id"], read=(action == "mark_read"))
+                    ok = st.get("read") == (action == "mark_read")
+                elif action in {"flag", "unflag"}:
+                    st = native_mail.set_flags(name, d["mailbox"], d["native_id"], flagged=(action == "flag"))
+                    ok = st.get("flagged") == (action == "flag")
+                elif action == "archive":
+                    target = native_mail.archive_target(acct.get("provider_type"), [m["name"] for m in native_mail.mailboxes(name)])
+                    st = native_mail.move(name, d["mailbox"], d["native_id"], target)
+                    ok = bool(st.get("moved"))
+                    st = {"read": None, "flagged": None, "mailbox": target, **st}
+                elif action == "move":
+                    st = native_mail.move(name, d["mailbox"], d["native_id"], mailbox)
+                    ok = bool(st.get("moved"))
+                    st = {"read": None, "flagged": None, **st}
+                else:
+                    st = native_mail.trash(name, d["mailbox"], d["native_id"])
+                    ok = bool(st.get("trashed"))
+                    st = {"read": None, "flagged": None, "mailbox": "Trash", **st}
             else:
-                st = native_mail.trash(name, d["mailbox"], d["native_id"])
-                ok = bool(st.get("trashed"))
-                st = {"read": None, "flagged": None, "mailbox": "Trash", **st}
-        else:
-            addr = acct["address"]
-            if action in {"mark_read", "mark_unread"}:
-                st = gmail_imap.set_flags(addr, d["mailbox"], d["native_id"], read=(action == "mark_read"))
-                ok = st.get("read") == (action == "mark_read")
-            elif action in {"flag", "unflag"}:
-                st = gmail_imap.set_flags(addr, d["mailbox"], d["native_id"], flagged=(action == "flag"))
-                ok = st.get("flagged") == (action == "flag")
-            elif action == "archive":
-                st = {"read": None, "flagged": None, **gmail_imap.archive(addr, d["mailbox"], d["native_id"])}
-                ok = bool(st.get("moved"))
-            elif action == "move":
-                st = {"read": None, "flagged": None, **gmail_imap.move(addr, d["mailbox"], d["native_id"], mailbox)}
-                ok = bool(st.get("moved"))
-            else:
-                st = {"read": None, "flagged": None, "mailbox": "[Gmail]/Trash", **gmail_imap.trash(addr, d["mailbox"], d["native_id"])}
-                ok = bool(st.get("trashed"))
-        state_after = {"read": st.get("read"), "flagged": st.get("flagged"), "mailbox": st.get("mailbox") or d["mailbox"]}
-        if not ok:
-            receipt = receipts.close_receipt(rid, "failed", "re-read after action did not show the expected state", detail=str(state_after), error="state mismatch after action")
-            _touch(acct["id"], "action verification failed")
-            raise MailError("provider", f"Mail did not confirm the {action}; the receipt is marked failed.", status=502)
-        receipt = receipts.close_receipt(rid, "succeeded", f"re-read after action: {state_after}", detail=f"{action} on {d['mailbox']}:{d['native_id']}")
-        _touch(acct["id"])
-        return {"receipt": receipt, "state_after": state_after}
-    except MailError as exc:
-        if exc.kind not in {"provider"} or "receipt is marked failed" not in exc.message:
-            receipts.close_receipt(rid, "failed", "no state change verified", error=exc.message)
-        _touch(acct["id"], exc.message)
-        raise
-    except Exception as exc:
-        receipts.close_receipt(rid, "failed", "no state change verified", error=str(exc))
-        _touch(acct["id"], str(exc))
-        raise MailError("provider", f"Mail action failed: {exc}", status=502) from exc
+                addr = acct["address"]
+                if action in {"mark_read", "mark_unread"}:
+                    st = gmail_imap.set_flags(addr, d["mailbox"], d["native_id"], read=(action == "mark_read"))
+                    ok = st.get("read") == (action == "mark_read")
+                elif action in {"flag", "unflag"}:
+                    st = gmail_imap.set_flags(addr, d["mailbox"], d["native_id"], flagged=(action == "flag"))
+                    ok = st.get("flagged") == (action == "flag")
+                elif action == "archive":
+                    st = {"read": None, "flagged": None, **gmail_imap.archive(addr, d["mailbox"], d["native_id"])}
+                    ok = bool(st.get("moved"))
+                elif action == "move":
+                    st = {"read": None, "flagged": None, **gmail_imap.move(addr, d["mailbox"], d["native_id"], mailbox)}
+                    ok = bool(st.get("moved"))
+                else:
+                    st = {"read": None, "flagged": None, "mailbox": "[Gmail]/Trash", **gmail_imap.trash(addr, d["mailbox"], d["native_id"])}
+                    ok = bool(st.get("trashed"))
+            state_after = {"read": st.get("read"), "flagged": st.get("flagged"), "mailbox": st.get("mailbox") or d["mailbox"]}
+            if not ok:
+                receipt = receipts.close_receipt(rid, "failed", "re-read after action did not show the expected state", detail=str(state_after), error="state mismatch after action")
+                _touch(acct["id"], "action verification failed")
+                raise MailError("provider", f"Mail did not confirm the {action}; the receipt is marked failed.", status=502)
+            receipt = receipts.close_receipt(rid, "succeeded", f"re-read after action: {state_after}", detail=f"{action} on {d['mailbox']}:{d['native_id']}")
+            _touch(acct["id"])
+            return {"receipt": receipt, "state_after": state_after}
+        except MailError as exc:
+            if exc.kind not in {"provider"} or "receipt is marked failed" not in exc.message:
+                receipts.close_receipt(rid, "failed", "no state change verified", error=exc.message)
+            _touch(acct["id"], exc.message)
+            raise
+        except Exception as exc:
+            receipts.close_receipt(rid, "failed", "no state change verified", error=str(exc))
+            _touch(acct["id"], str(exc))
+            raise MailError("provider", f"Mail action failed: {exc}", status=502) from exc
 
 
 def _quote_reply(acct: dict[str, Any], reply_to_message_id: str | None) -> tuple[list[str], str | None, str, str | None]:
@@ -617,7 +621,8 @@ def _gmail_raw_sender(address: str, mailbox: str, uid: str) -> str:
 
 
 def create_draft(account_id: str | None, to: list[str], subject: str, body: str, cc: list[str] | None = None, reply_to_message_id: str | None = None,
-                 session_id: str | None = None) -> dict[str, Any]:
+                 session_id: str | None = None, *, direct: bool = False) -> dict[str, Any]:
+    request=provider_dispatch.mail_message_request(account_id,to,subject,body,cc,reply_to_message_id)
     acct = get_account(account_id)
     _require_read(acct)
     _require_modify(acct)
@@ -626,39 +631,43 @@ def create_draft(account_id: str | None, to: list[str], subject: str, body: str,
     subject = subject or rsubject or ""
     if not to:
         raise MailError("validation", "At least one recipient is required.", status=400)
-    rid = receipts.open_receipt("mail_draft", f"{acct['account_name']}:draft", {"to": [mask_address(a) for a in to], "subject": subject[:120], "reply": bool(reply_to_message_id)}, approved=True, session_id=session_id)
-    try:
-        if acct["provider"] == NATIVE_PROVIDER:
-            out = native_mail.draft(subject, body + quoted, to, cc or [], sender=None, account=acct["account_name"])
-            draft_id = out.get("draft_id")
-            verified = config.WINDOWS and bool(out.get("saved") and draft_id)
-            try:
-                if not config.WINDOWS:
-                    time.sleep(0.8)
-                    found = native_mail.find_draft(acct["account_name"], subject).get("found", [])
-                    verified = bool(found)
-                    if found:
-                        draft_id = f"{found[0].get('account')}:{found[0]['mailbox']}:{found[0]['native_id']}"
-            except MailError:
-                pass
-            if not out.get("saved") and not verified:
-                raise MailError("provider", "Mail did not report the draft as saved.", status=502)
-            verification = "draft found in Drafts mailbox after save" if verified else "Mail reported save; Drafts lookup inconclusive"
-        else:
-            out = gmail_imap.draft(acct["address"], to, subject, body + quoted, cc, rfc)
-            draft_id = out["draft_id"]
-            verification = "IMAP APPEND to [Gmail]/Drafts acknowledged"
-        receipt = receipts.close_receipt(rid, "succeeded", verification, detail=f"draft {draft_id}")
-        _touch(acct["id"])
-        return {"receipt": receipt, "draft_id": draft_id}
-    except MailError as exc:
-        receipts.close_receipt(rid, "failed", "no draft verified", error=exc.message)
-        _touch(acct["id"], exc.message)
-        raise
+    effect={"account_id":acct["id"],"provider":acct["provider"],"to":to,"cc":cc or [],
+            "subject":subject,"body":body+quoted,"reply":rfc}
+    with provider_dispatch.dispatch("mail.draft",f"{acct['account_name']}:draft",
+                                    request,effect,session_id,direct=direct) as rid:
+        try:
+            if acct["provider"] == NATIVE_PROVIDER:
+                out = native_mail.draft(subject, body + quoted, to, cc or [], sender=None, account=acct["account_name"])
+                draft_id = out.get("draft_id")
+                verified = config.WINDOWS and bool(out.get("saved") and draft_id)
+                try:
+                    if not config.WINDOWS:
+                        time.sleep(0.8)
+                        found = native_mail.find_draft(acct["account_name"], subject).get("found", [])
+                        verified = bool(found)
+                        if found:
+                            draft_id = f"{found[0].get('account')}:{found[0]['mailbox']}:{found[0]['native_id']}"
+                except MailError:
+                    pass
+                if not out.get("saved") and not verified:
+                    raise MailError("provider", "Mail did not report the draft as saved.", status=502)
+                verification = "draft found in Drafts mailbox after save" if verified else "Mail reported save; Drafts lookup inconclusive"
+            else:
+                out = gmail_imap.draft(acct["address"], to, subject, body + quoted, cc, rfc)
+                draft_id = out["draft_id"]
+                verification = "IMAP APPEND to [Gmail]/Drafts acknowledged"
+            receipt = receipts.close_receipt(rid, "succeeded", verification, detail=f"draft {draft_id}")
+            _touch(acct["id"])
+            return {"receipt": receipt, "draft_id": draft_id}
+        except MailError as exc:
+            receipts.close_receipt(rid, "failed", "no draft verified", error=exc.message)
+            _touch(acct["id"], exc.message)
+            raise
 
 
 def send(account_id: str | None, to: list[str], subject: str, body: str, cc: list[str] | None = None, reply_to_message_id: str | None = None,
-         confirm: bool = False, session_id: str | None = None) -> dict[str, Any]:
+         confirm: bool = False, session_id: str | None = None, *, direct: bool = False) -> dict[str, Any]:
+    request=provider_dispatch.mail_message_request(account_id,to,subject,body,cc,reply_to_message_id,confirm)
     acct = get_account(account_id)
     _require_read(acct)
     if not acct.get("allow_send"):
@@ -670,27 +679,30 @@ def send(account_id: str | None, to: list[str], subject: str, body: str, cc: lis
     subject = subject or rsubject or ""
     if not to:
         raise MailError("validation", "At least one recipient is required.", status=400)
-    rid = receipts.open_receipt("mail_send", f"{acct['account_name']}:send", {"to": [mask_address(a) for a in to], "subject": subject[:120]}, approved=True, session_id=session_id)
-    try:
-        if acct["provider"] == NATIVE_PROVIDER:
-            out = native_mail.draft(subject, body + quoted, to, cc or [], sender=None, send=True, account=acct["account_name"])
-            ok = bool(out.get("sent"))
-            verification = f"{NATIVE_LABEL} accepted the send command" if ok else f"{NATIVE_LABEL} did not confirm send"
-        else:
-            out = gmail_imap.send(acct["address"], to, subject, body + quoted, cc, rfc)
-            ok = bool(out.get("sent"))
-            verification = f"SMTP accepted message {out.get('message_id')}" if ok else f"SMTP refused: {out.get('refused')}"
-        if not ok:
-            receipts.close_receipt(rid, "failed", verification, error="send not confirmed")
-            raise MailError("provider", "The provider did not confirm the send; receipt marked failed.", status=502)
-        receipt = receipts.close_receipt(rid, "succeeded", verification, detail=f"to {', '.join(mask_address(a) for a in to)}")
-        _touch(acct["id"])
-        return {"receipt": receipt}
-    except MailError as exc:
-        if "receipt marked failed" not in exc.message:
-            receipts.close_receipt(rid, "failed", "no send verified", error=exc.message)
-        _touch(acct["id"], exc.message)
-        raise
+    effect={"account_id":acct["id"],"provider":acct["provider"],"to":to,"cc":cc or [],
+            "subject":subject,"body":body+quoted,"reply":rfc}
+    with provider_dispatch.dispatch("mail.send",f"{acct['account_name']}:send",
+                                    request,effect,session_id,direct=direct) as rid:
+        try:
+            if acct["provider"] == NATIVE_PROVIDER:
+                out = native_mail.draft(subject, body + quoted, to, cc or [], sender=None, send=True, account=acct["account_name"])
+                ok = bool(out.get("sent"))
+                verification = f"{NATIVE_LABEL} accepted the send command" if ok else f"{NATIVE_LABEL} did not confirm send"
+            else:
+                out = gmail_imap.send(acct["address"], to, subject, body + quoted, cc, rfc)
+                ok = bool(out.get("sent"))
+                verification = f"SMTP accepted message {out.get('message_id')}" if ok else f"SMTP refused: {out.get('refused')}"
+            if not ok:
+                receipts.close_receipt(rid, "failed", verification, error="send not confirmed")
+                raise MailError("provider", "The provider did not confirm the send; receipt marked failed.", status=502)
+            receipt = receipts.close_receipt(rid, "succeeded", verification, detail=f"to {', '.join(mask_address(a) for a in to)}")
+            _touch(acct["id"])
+            return {"receipt": receipt}
+        except MailError as exc:
+            if "receipt marked failed" not in exc.message:
+                receipts.close_receipt(rid, "failed", "no send verified", error=exc.message)
+            _touch(acct["id"], exc.message)
+            raise
 
 
 def mail_receipts(limit: int = 50) -> list[dict[str, Any]]:

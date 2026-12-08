@@ -179,25 +179,31 @@ def read_message(message_id: str, account_id: str | None = None) -> dict[str, An
 @router.post("/mail/messages/{message_id}/actions")
 def message_action(message_id: str, req: ActionRequest) -> dict[str, Any]:
     try:
-        return service.act(req.account_id, message_id, req.action, req.mailbox, req.confirm, req.session_id)
+        return service.act(req.account_id, message_id, req.action, req.mailbox, req.confirm, req.session_id, direct=True)
     except MailError as exc:
         raise _http(exc)
+    except PermissionError as exc:
+        raise HTTPException(403,str(exc)) from exc
 
 
 @router.post("/mail/drafts")
 def create_draft(req: DraftRequest) -> dict[str, Any]:
     try:
-        return service.create_draft(req.account_id, req.to, req.subject, req.body, req.cc, req.reply_to_message_id, req.session_id)
+        return service.create_draft(req.account_id, req.to, req.subject, req.body, req.cc, req.reply_to_message_id, req.session_id, direct=True)
     except MailError as exc:
         raise _http(exc)
+    except PermissionError as exc:
+        raise HTTPException(403,str(exc)) from exc
 
 
 @router.post("/mail/send")
 def send(req: SendRequest) -> dict[str, Any]:
     try:
-        return service.send(req.account_id, req.to, req.subject, req.body, req.cc, req.reply_to_message_id, req.confirm, req.session_id)
+        return service.send(req.account_id, req.to, req.subject, req.body, req.cc, req.reply_to_message_id, req.confirm, req.session_id, direct=True)
     except MailError as exc:
         raise _http(exc)
+    except PermissionError as exc:
+        raise HTTPException(403,str(exc)) from exc
 
 
 @router.get("/mail/receipts")

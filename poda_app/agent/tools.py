@@ -453,7 +453,9 @@ def _invoke_handler(name, clean, spec, rid):
         if reason:
             receipt=receipts.close_receipt(rid,"blocked","No handler dispatched",error=reason)
             return {"receipt":receipt,"result":{"ok":False,"result":None,"error":reason,"verification":"not executed"}}
-        response=_invoke_handler_impl(name,clean,spec,rid)
+        from ..brain.provider_dispatch import handler_invocation
+        with handler_invocation(rid,name,clean,spec["mutating"]):
+            response=_invoke_handler_impl(name,clean,spec,rid)
         with closing(connect()) as db,db:
             execution.observe(db,rid,name,clean,response["result"],spec["mutating"])
         return response
