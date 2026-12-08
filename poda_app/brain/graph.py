@@ -173,8 +173,13 @@ def experience_neighborhood(db,seeds,session_id,exclude,global_history=False,sco
              (exclude,exclude,int(global_history),stream,*frontier,*frontier))
         new=[]
         for r in nearby:
-            if scope and not (scope[0] <= r["occurred_at"] < scope[1]):
-                continue
+            if scope:
+                try:
+                    at=datetime.fromisoformat(r["occurred_at"].replace("Z","+00:00"))
+                    if not datetime.fromisoformat(scope[0]) <= at < datetime.fromisoformat(scope[1]):
+                        continue
+                except (TypeError,ValueError):
+                    continue
             if r["id"] not in found and len(found)<128:
                 found[r["id"]]=r
                 new.append(r["id"])

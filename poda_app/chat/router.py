@@ -23,7 +23,7 @@ from ..runtime import config, inference, models, capability, skill_library
 from ..scheduling import evidence as scheduling
 from ..runtime.db import connect, one, rows
 from ..memory import store, retrieval
-from ..brain import context as brain_context
+from ..brain import context as brain_context, objectives as brain_objectives
 from ..agent import gate, orchestrator, receipts, sandbox_files
 from ..agent.sandbox_router import download_file
 from ..connectors.notion import context as notion_context
@@ -211,6 +211,11 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
 
     Never expose these privileges as ChatRequest fields or HTTP query parameters.
     """
+    resume_hint = None
+    if not ephemeral and not req.continuation_of and req.session_id and req.use_memory and not req.practice:
+        resume_hint = await asyncio.to_thread(brain_objectives.call, brain_objectives.resume_candidate, req.session_id, req.message)
+        if resume_hint and resume_hint.get("proposal_id"):
+            req = req.model_copy(update={"continuation_of":resume_hint["proposal_id"],"resume_workflow":True})
     previous_proposal = None
     if req.continuation_of:
         previous_proposal = await asyncio.to_thread(orchestrator.get_proposal, req.continuation_of)
@@ -232,7 +237,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
             receipt = await asyncio.to_thread(receipts.get_receipt, receipt_id)
             if receipt:
                 proposal_receipts.append(receipt)
-    task_message = (previous_proposal["plan"]["message"] if req.resume_workflow else req.message)
+    task_message = (previous_proposal["plan"]["message"] if req.resume_workflow else (resume_hint or {}).get("goal", req.message))
     parsed = commands.parse(task_message) if not ephemeral and not previous_proposal else commands.ChatCommands(task_message)
     task_message = parsed.message
     selected_plugin = None
@@ -296,14 +301,16 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
     previous_steps = [step for checkpoint in lineage
                       for step in (checkpoint["plan"].get("previous_steps") or []) +
                       checkpoint["plan"]["steps"][:len(checkpoint["receipt_ids"])]]
-    user_message_id = None if ephemeral or previous_proposal else await asyncio.to_thread(
+    user_message_id = None if ephemeral or (previous_proposal and not resume_hint) else await asyncio.to_thread(
         store.save_message, "user", req.message, None, session_id, provenance,
         {"attachments": [file.name for file in new_files], "discussion_mode": discussion_mode,
          "practice": req.practice.model_dump() if req.practice else None}, True)
     cognition = await asyncio.to_thread(brain_context.resolve, req.message, task_message, session_id,
         request_id=user_message_id, use_memory=req.use_memory, ephemeral=ephemeral, zone=unattended_timezone)
+    if resume_hint and resume_hint.get("block"):
+        folder_reply, task_message = resume_hint["block"], ""
     # PR49 resolution uses only same-chat user-authored evidence from the Brain.
-    if not ephemeral and not previous_proposal and not selected_plugin and not req.practice and req.session_id:
+    if task_message and not ephemeral and not previous_proposal and not selected_plugin and not req.practice and req.session_id and not resume_hint:
         from ..agent.native_routing import resolve_followup
         from .. import computer_use as native_context
         resolved = resolve_followup(task_message, cognition.user_turns)
@@ -321,6 +328,14 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
          (previous_proposal and previous_proposal["plan"].get("native")) or
          (not previous_proposal and (computer_use.launcher_request(task_message) or computer_use.project_launcher_name(task_message))) or
          (not selected_plugin and not previous_proposal and await asyncio.to_thread(computer_use.intent,task_message,session_id))))
+    objective_id = (resume_hint or {}).get("objective_id")
+    if not ephemeral and previous_proposal and not objective_id:
+        objective_id = await asyncio.to_thread(brain_objectives.call, brain_objectives.by_proposal, req.continuation_of)
+    if not ephemeral and not objective_id and task_message and user_message_id and not req.practice and not folder_reply and (native_requested or gate.requested_action_intents(task_message) or orchestrator.looks_like_tool_task(task_message)):
+        objective_id = await asyncio.to_thread(brain_objectives.call, brain_objectives.begin, user_message_id, session_id)
+    if objective_id:
+        cognition.objective_id = objective_id
+        await asyncio.to_thread(brain_objectives.call, brain_objectives.attach, objective_id, user_message_id)
     snapshot = {} if native_requested else await asyncio.to_thread(capability.sync_ledger)
     sandbox_target, recent_file = (False, None) if ephemeral or native_requested else await asyncio.to_thread(_sandbox_files_for_chat, task_message, session_id)
     blocked = None if schedule_review or native_requested else gate.unsupported_action_response(
@@ -368,6 +383,11 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
         # arguments, raw connector results or evidence excerpts.
         trace.observe(event, data)
         recording.record(event,data)
+        if objective_id:
+            if event in {"proposal", "brain_checkpoint"} and data.get("proposal_id"):
+                brain_objectives.call(brain_objectives.link, objective_id, "proposal", data["proposal_id"])
+            elif event == "tool" and data.get("receipt_id"):
+                brain_objectives.call(brain_objectives.link, objective_id, "receipt", data["receipt_id"])
         if event == "done" and not ephemeral:
             data = {**data, "trace_id": trace.id}
         entry = None
@@ -418,6 +438,8 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
         if saved.get("error"):
             metadata["attachment_error"] = saved["error"]
         message_id = await asyncio.to_thread(store.save_message, "assistant", content, model, session_id, provenance, metadata, True)
+        if objective_id:
+            await asyncio.to_thread(brain_objectives.call, brain_objectives.attach, objective_id, message_id)
         return {"message_id": message_id, "filename": filename, "sandbox_file": sandbox_file, "error": saved.get("error")}
 
 

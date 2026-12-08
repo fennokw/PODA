@@ -448,6 +448,8 @@ def plan_until_checkpoint(message,session_id,model,emit=None,stop=None,continuat
         result=plan(message,session_id,model,emit,stop,continuation_of,history)
         pid=result.get("proposal_id")
         steps=result.get("steps") or []
+        if pid and emit:
+            emit("brain_checkpoint", {"proposal_id":pid})
         if not pid or len(steps)!=1:
             return result
         if steps[0].get("foreground_required"):

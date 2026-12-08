@@ -1,7 +1,9 @@
 """Local read-only chronology API. Existing PODA session middleware applies."""
 from contextlib import closing
 
-from fastapi import APIRouter, Query, Response
+from fastapi import APIRouter, Query, Response, HTTPException
+from pydantic import BaseModel, Field
+from . import objectives
 
 from ..runtime.db import connect, rows
 from . import experiences
@@ -33,3 +35,26 @@ def brain_timeline(response: Response, session_id: str = Query(..., min_length=1
     with closing(connect()) as conn:
         events = experiences.stream(conn, session_id, before=before, limit=limit)
         return {"events": events, "before": events[0]["sequence_no"] if events and events[0]["sequence_no"] > 1 else None}
+
+
+@router.get("/objectives")
+def brain_objectives(response: Response, session_id: str | None = Query(None,max_length=256),
+                     active_only: bool=False, limit: int=Query(30,ge=1,le=100)):
+    response.headers["Cache-Control"]="no-store"
+    return {"objectives":objectives.call(objectives.list_goals,session_id,active_only,limit)}
+
+
+class ObjectiveState(BaseModel):
+    state: str = Field(min_length=1,max_length=20)
+    expected_version: int = Field(ge=1)
+
+
+@router.post("/objectives/{objective_id}/state")
+def brain_objective_state(objective_id: str, body: ObjectiveState):
+    try:
+        version=objectives.call(objectives.transition,objective_id,body.expected_version,body.state)
+    except KeyError as exc:
+        raise HTTPException(404,str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409,str(exc)) from exc
+    return {"id":objective_id,"state":body.state,"version":version,"authorization_changed":False}

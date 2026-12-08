@@ -137,7 +137,7 @@ async def _generate(run: ChatRun, req: ChatRequest, files: tuple[InputFile, ...]
             try:
                 provenance = await asyncio.to_thread(discussions.provenance, req.session_id)
                 await asyncio.to_thread(store.save_message, "assistant", partial + "\n\n[response stopped by user]",
-                                        "cancelled", req.session_id, provenance, None, True)
+                                        "cancelled", req.session_id, provenance, {"completed":False}, True)
             except Exception:
                 pass
         await run.append(sse("status", {"message": "cancelled"}))

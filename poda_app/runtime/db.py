@@ -458,6 +458,9 @@ def init_schema(conn) -> list[str]:
     from ..brain.graph import install as install_brain_graph
     if install_brain_graph(conn):
         applied.append("single-brain-context-v1")
+    from ..brain.objectives import install as install_objectives
+    if install_objectives(conn):
+        applied.append("single-brain-objectives-v1")
     conn.execute("INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)", (config.VERSION, now_iso()))
     return applied
 

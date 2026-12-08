@@ -62,12 +62,14 @@ class Resolution:
     semantic_enabled: bool
     method: str
     elapsed_ms: float
+    objective_id: str | None = None
 
     def trace(self):
         return {"request_id":self.request_id,"intent":self.intent,"time_scope":self.time_scope,
                 "method":self.method,"event_ids":[r["id"] for r in self.evidence],
                 "scores":[{"id":r["id"],"activation":round(r["activation"],5)} for r in self.evidence],
                 "objective_ids":[p["id"] for p in self.objectives],
+                "active_objective_id":self.objective_id,
                 "receipt_ids":[r["id"] for p in self.objectives for r in p["receipts"]],
                 "requires_state_refresh":self.intent=="resume",
                 "semantic_enabled":self.semantic_enabled,"elapsed_ms":round(self.elapsed_ms,2)}
