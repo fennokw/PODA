@@ -28,6 +28,13 @@ def config():
     except ValueError: port=80
     return {"enabled":get_setting("virtualdj_local_enabled","false")=="true","port":port}
 
+def allows_master_approval(scope,args):
+    """Optional capability's exact, user-enabled local scope; handler rechecks ticket."""
+    return bool(scope and scope.get("bundle")==BUNDLE and scope.get("id")==args.get("scope")
+                and args.get("ticket") and config()["enabled"])
+
+MASTER_APPROVAL_CAPABILITIES={"desktop_native_virtualdj_play":allows_master_approval}
+
 def _http(port,token,operation,script=None):
     if not 1<=port<=65535 or operation not in {"identity","query","execute"}:
         raise ValueError("Invalid VirtualDJ loopback configuration.")
