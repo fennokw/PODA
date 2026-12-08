@@ -284,37 +284,58 @@ def claim_connector_proposal(db,pid,plan,session):
         raise ValueError("Mapped proposal already claimed")
 
 @contextmanager
-def connector_ui_dispatch(tool,target,args,session=None):
-    """Exact interactive operation, retaining connector-side permission checks.
-    
-    Call only after independent destination/permission validation. An approved
-    proposal may reuse its immutable contract; a model scope cannot be replaced.
+def connector_ui_dispatch(tool,target,args,session=None,*,proposal=None):
+    """Claim the exact UI operation under the shared execution and calendar locks.
+
+    The mapped creation path requires an immutable reviewed proposal. Direct UI
+    operations cannot replace an existing model scope. No new grant is created.
     """
     from ..agent import receipts
     from ..runtime.db import connect
+    from ..connectors.calendar import service as calendars
+    from ..connectors.notion import mapping
     from contextlib import nullcontext
     if tool not in CONNECTOR_UI_WRITES:raise ValueError("Unknown structured connector operation")
     current=ACTIVE.get()
-    if current and (current.origin!="approved" or tool!="notion.create_event"):
+    if tool=="notion.create_event":
+        if not current or current.origin!="approved" or not proposal:
+            raise ValueError("Mapped creation requires a reviewed cognitive proposal")
+    elif current or proposal:
         raise ValueError("Connector UI execution cannot bypass an active cognitive scope")
     with (nullcontext() if current else connector_ui_scope(tool,args,session)):
         with arbitration(tool) as acquired:
             if not acquired:raise ValueError("Calendar resource busy")
-            rid=receipts.open_receipt(tool,target,args,approved=True,session_id=session,mutating=True)
-            with closing(connect()) as db,db:
-                reason=before_dispatch(db,rid,tool,True,args)
-            if reason:
-                receipts.close_receipt(rid,"blocked","No handler dispatched",error=reason)
-                raise ValueError(reason)
-            try:
-                yield rid
-            finally:
-                # Unexpected errors leave an uncertain effect, never a replayable write.
-                receipt=receipts.get_receipt(rid)
-                if receipt and receipt.get("outcome")=="running":
-                    receipts.close_receipt(rid,"unverified",None,"Connector effect uncertain; inspect before retrying")
-                with closing(connect()) as db,db:
-                    observe(db,rid,tool,args,{},True)
+            with calendars._lock:
+                permission="insert" if tool in {"notion.create_event","notion.create_page"} else "update"
+                cfg=mapping.require_write(permission)
+                expected=(proposal[1]["data_source_id"] if proposal else
+                          args["parent"]["data_source_id"] if tool=="notion.create_page" else args["data_source_id"])
+                if cfg["data_source_id"]!=expected:raise ValueError("Notion destination changed; prepare a new operation")
+                rid=receipts.open_receipt(tool,target,args,approved=True,session_id=session,mutating=True)
+                try:
+                    with closing(connect()) as db,db:
+                        db.execute("BEGIN IMMEDIATE")
+                        reason=before_dispatch(db,rid,tool,True,args)
+                        if reason:raise ValueError(reason)
+                        if proposal:
+                            claim_connector_proposal(db,proposal[0],proposal[1],session)
+                            db.execute("UPDATE agent_proposals SET receipt_ids_json=? WHERE id=?",
+                                       (json.dumps([rid]),proposal[0]))
+                except Exception as exc:
+                    receipts.close_receipt(rid,"blocked","No handler dispatched",error=str(exc))
+                    raise
+                try:
+                    yield rid
+                finally:
+                    receipt=receipts.get_receipt(rid)
+                    if receipt and receipt.get("outcome")=="running":
+                        receipts.close_receipt(rid,"unverified",None,"Connector effect uncertain; inspect before retrying")
+                    with closing(connect()) as db,db:
+                        observe(db,rid,tool,args,{},True)
+                        if proposal:
+                            db.execute("UPDATE agent_proposals SET status='interrupted' WHERE id=? AND status='running'",
+                                       (proposal[0],))
+
 
 def resolved_plan(fn):
     """Common entry for standalone, remote, scheduled and chat planners."""
