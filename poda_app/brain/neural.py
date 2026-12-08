@@ -129,7 +129,7 @@ def capability():
     import sys
     return {"supported":sys.platform=="darwin" and not config.WINDOWS and db.encryption_enabled() and bool(llama_install.executable()),
             "runtime":llama_install.RELEASE,"limit_bytes":MAX_ADAPTER,
-            "training":"optional small Llama local gradient worker; see Learning","feature_steering":"offline contrastive residual-stream direction and held-out logit intervention",
+            "training":"optional verified standard Llama/Qwen local gradient worker with reviewed replay; see Learning","feature_steering":"offline contrastive residual-stream direction and held-out logit intervention",
             "direct_weight_editing":"offline F32/F16 copy experiment; not semantic or automatically deployed","tensor_inspection":"GGUF descriptors and F32/F16 samples",
             "notes":"Experimental LoRA; explicit review required. No training provenance is inferred."}
 
@@ -192,8 +192,13 @@ def selected(db,model_id,procedures,role='communication'):
     result=db.execute(f"""SELECT a.id FROM brain_adapters a JOIN brain_procedures p ON p.id=a.procedure_id
        JOIN brain_adapter_quality q ON q.adapter_id=a.id AND q.role=? AND q.passed=1
          AND q.base_sha256=a.base_sha256 AND q.adapter_sha256=a.adapter_sha256
-       WHERE a.model_id=? AND a.state='deployed' AND p.state='approved' AND a.procedure_id IN ({marks})
-       ORDER BY a.created_at DESC LIMIT 2""",(role,model_id,*ids)).fetchall()
+       WHERE a.model_id=? AND a.state='deployed' AND p.state='approved'
+       AND (a.procedure_id IN ({marks}) OR EXISTS(
+         SELECT 1 FROM brain_training_jobs j JOIN brain_training_lineage l ON l.job_id=j.id
+         JOIN brain_training_examples e ON e.id=l.example_id
+         JOIN brain_procedures source ON source.id=e.procedure_id
+         WHERE j.adapter_id=a.id AND j.state='succeeded' AND source.state='approved' AND e.procedure_id IN ({marks})))
+       ORDER BY a.created_at DESC LIMIT 2""",(role,model_id,*ids,*ids)).fetchall()
     return result[0][0] if len(result)==1 else None
 
 def load(identifier,model_id,evaluation=False):
@@ -229,6 +234,10 @@ def require_training_identity(db,identifier):
         metrics=json.loads(job[1]) if job[1] else {}
         if job[0]!="succeeded" or not metrics.get("gate_passed") or not valid(metrics,job[2],job[3]):
             raise ValueError("Locally trained adapter lacks exact checkpoint identity or passed training gate; retraining required")
+        if db.execute("""SELECT 1 FROM brain_training_jobs j JOIN brain_training_lineage l ON l.job_id=j.id
+            JOIN brain_training_examples e ON e.id=l.example_id JOIN brain_procedures p ON p.id=e.procedure_id
+            WHERE j.adapter_id=? AND p.state!='approved' LIMIT 1""",(identifier,)).fetchone():
+            raise ValueError("A source used for continual learning is no longer approved")
 
 def deploy(db,identifier,version,state):
     if state not in {"deployed","retired"}:raise ValueError("Invalid state")
@@ -242,6 +251,14 @@ def deploy(db,identifier,version,state):
     result=db.execute("""UPDATE brain_adapters SET state=?,version=version+1 WHERE id=? AND version=? AND state!='retired'""",
                       (state,identifier,version))
     if result.rowcount!=1:raise ValueError("Adapter revision changed")
+    if state=="deployed":
+        job=db.execute("SELECT config_json FROM brain_training_jobs WHERE adapter_id=? AND state='succeeded'",(identifier,)).fetchone()
+        prior=json.loads(job[0]).get("prior_adapter_id") if job else None
+        if prior:
+            # A validated composite supersedes the previous deployment. Keep the
+            # previously validated artifact available for explicit rollback.
+            if db.execute("UPDATE brain_adapters SET state='evaluated',version=version+1 WHERE id=? AND state='deployed'",(prior,)).rowcount:
+                revision(db,prior,"evaluated")
     revision(db,identifier,state)
     return version+1
 
