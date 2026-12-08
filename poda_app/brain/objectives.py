@@ -206,6 +206,8 @@ def resume_candidate(db,session_id,query,clock=None,selected=None):
             return refresh_native(db,goal,session_id) or {"block":"Review the latest proposal and its receipts before continuing; no action was repeated."}
         if not goal["receipts"] or any(r["outcome"]!="succeeded" or not r["verification"] or r["tool"] in {"desktop_native_point","desktop_native_action"} for r in goal["receipts"]):
             return refresh_native(db,goal,session_id) or {"block":"Previous action effects are uncertain. Inspect current state before continuing."}
+        if goal["state"]=="paused":
+            transition(db,goal["id"],goal["version"],"active")
         return {"objective_id":goal["id"],"proposal_id":pid}
     # A crash could have occurred before linking evidence: check the underlying
     # canonical execution records as well, conservatively refusing uncertain replay.
@@ -214,6 +216,8 @@ def resume_candidate(db,session_id,query,clock=None,selected=None):
             return {"block":"Prior execution records exist. Review them before resuming this objective."}
     if not goal["goal"]:
         return {"block":"The original objective text is unavailable."}
+    if goal["state"]=="paused":
+        transition(db,goal["id"],goal["version"],"active")
     db.execute("INSERT OR IGNORE INTO brain_objective_streams VALUES (?,?)",(goal["id"],session_id))
     return {"objective_id":goal["id"],"goal":goal["goal"]}
 
