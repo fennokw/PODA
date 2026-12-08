@@ -47,6 +47,10 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
     from ..brain.contract import apply_native_target
     def named(message,apps):return apply_native_target(brain_resolution,message,apps) if brain_resolution else _named_apps(message,apps)
     refresh_only=bool(brain_resolution and brain_resolution.refresh_only)
+    if brain_resolution and brain_resolution.unresolved_references:
+        out["rationale"]="Application reference is unresolved; no native action was dispatched."
+        out["flagged"].append("unresolved_reference")
+        return out
     epoch=native.current_epoch()
     def cancelled():
         return bool((stop and stop.is_set()) or native.current_epoch()!=epoch)
@@ -180,8 +184,8 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
         # let an unrelated previous window swallow a new installed-app request.
         if s and not any(a["bundle"]==s["bundle"] and a["pid"]==s["pid"] for a in apps):
             s=None
-        read_only=refresh_only or bool(brain_resolution and brain_resolution.operation_mode=="read") or bool(re.search(r"\b(?:inspect|read|show|look at|check)\b",message,re.I) and
-                       not re.search(r"\b(?:play|edit|click|change|modify|adjust|type|control|load|select|drag|scroll|write)\b",message,re.I))
+        from ..brain.contract import native_read_only
+        read_only=native_read_only(brain_resolution,message)
         if len(matches)>1:
             return blocked("More than one application or window matches. Specify the exact target: "+", ".join(a.get("matched_window",{}).get("title",a["name"])+" ["+str(a.get("pid",""))+"]" for a in matches))
         if s and not matches and explicit_target:
