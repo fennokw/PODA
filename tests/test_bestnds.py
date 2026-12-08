@@ -91,7 +91,7 @@ def test_matching_kinds_and_completion_write_and_clear():
     assert props['Task kind']=={'select':None}
 
 
-def test_type_change_clears_opposite_fields_atomically(monkeypatch):
+def test_type_change_clears_opposite_fields_atomically(monkeypatch,client):
     from poda_app.connectors.notion import service
     m=kind_mapping(); schema=kind_schema();writes=[]
     raw={'id':'example','properties':{'Name':{'type':'title','title':[{'text':{'content':'Example'},'plain_text':'Example'}]},
@@ -105,8 +105,6 @@ def test_type_change_clears_opposite_fields_atomically(monkeypatch):
     monkeypatch.setattr(mapping,'NotionClient',Client)
     monkeypatch.setattr(mapping,'live_mapping',lambda *_: ({'mapping':m},schema))
     monkeypatch.setattr(mapping,'page_in_source',lambda *_: raw)
-    monkeypatch.setattr(mapping.receipts,'open_receipt',lambda *a,**kw: 'receipt')
-    monkeypatch.setattr(mapping.receipts,'close_receipt',lambda *a,**kw: {})
     result=mapping.update_event('example',{'type':'Task','task_kind':'Personal project'},None)
     assert result['verified'] is True
     assert writes[0]['properties']=={'Type':{'select':{'name':'Task'}},'Task kind':{'select':{'name':'Personal project'}},'Event kind':{'select':None},'Commitment':{'select':None}}
@@ -116,6 +114,10 @@ def test_type_change_clears_opposite_fields_atomically(monkeypatch):
     assert writes[-1]['properties']['Completed']=={'checkbox':False}
     assert writes[-1]['properties']['Task kind']=={'select':None}
     assert result['interpreted']['done'] is None
+    from poda_app.runtime.db import connect
+    from contextlib import closing
+    with closing(connect()) as db:
+        assert db.execute("SELECT COUNT(*) FROM brain_dispatch_contracts WHERE tool='notion.update_event' AND mutating=1 AND state='dispatched'").fetchone()[0]>=2
 
 
 def test_unattended_edits_validate_stored_type(monkeypatch):
