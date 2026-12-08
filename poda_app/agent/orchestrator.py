@@ -133,9 +133,11 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
         from ..brain.context import resolve
         brain_resolution=resolve(message,message,session_id or "",use_memory=not unattended,ephemeral=unattended,classify=False)
         recalled_context += "\n"+brain_resolution.prompt(2000)
+    if brain_resolution.unresolved_references and brain_resolution.operation_mode=='mutate':
+        return {'needs_tools':False,'steps':[],'rationale':'Unresolved target; no mutation planned.','executed':[],'flagged':[{'name':'Brain','reason':'Specify the exact target.'}],'proposal_id':None,'model':None}
     if native_requested and not unattended:
         from . import native_workflow
-        return native_workflow.plan(message,session_id,profile_model,emit,stop,continuation_of,previous_steps)
+        return native_workflow.plan(message,session_id,profile_model,emit,stop,continuation_of,previous_steps,brain_resolution=brain_resolution)
     specs = tools.model_tool_specs(snapshot)
     from ..connectors import research
     from ..security.public_research import ResearchScope
@@ -545,6 +547,8 @@ def _transition(proposal_id: str, expected: str, status: str, receipt_ids: list[
                                  SET status=?, receipt_ids_json=?, decided_at=?
                                  WHERE id=? AND status=?""",
                               (status, json.dumps(receipt_ids or []), now_iso(), proposal_id, expected))
+        from ..brain.progress import reconcile
+        if result.rowcount:reconcile(conn,proposal_id)
         conn.commit()
         return result.rowcount == 1
     finally:

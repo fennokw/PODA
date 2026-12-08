@@ -82,6 +82,8 @@ def link(db, objective_id, kind, source_id):
         db.execute("""INSERT OR IGNORE INTO brain_objective_checkpoints
              SELECT o.id,p.id FROM brain_objectives o JOIN agent_proposals p ON p.id=?
              WHERE o.id=? AND (o.session_id=p.session_id OR EXISTS(SELECT 1 FROM brain_objective_streams s WHERE s.objective_id=o.id AND s.session_id=p.session_id))""",(source_id,objective_id))
+        from .progress import reconcile
+        reconcile(db,source_id)
     elif kind=="receipt":
         db.execute("""INSERT OR IGNORE INTO brain_objective_receipts
              SELECT o.id,r.id FROM brain_objectives o JOIN action_receipts r ON r.id=?
@@ -113,6 +115,8 @@ def list_goals(db,session_id=None,active_only=False,limit=30):
                JOIN json_each(CASE WHEN json_valid(p.receipt_ids_json) THEN p.receipt_ids_json ELSE '[]' END) j
                WHERE l.objective_id=?)
             ORDER BY r.started_at DESC LIMIT 30""",(o["id"],o["id"]))
+        from .progress import details
+        o.update(details(db,o["id"]))
     return result
 
 

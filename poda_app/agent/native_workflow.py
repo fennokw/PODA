@@ -38,9 +38,11 @@ def _same_control(a,b):
     keys=("x","y","x2","y2") if gesture=="drag" else ("x","y")
     return all(isinstance(z.get(k),(int,float)) for z in (a,b) for k in keys) and all(abs(a[k]-b[k])<.02 for k in keys)
 
-def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previous_steps=None):
+def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previous_steps=None,brain_resolution=None):
     from . import orchestrator, tools
     out={"needs_tools":True,"steps":[],"rationale":"","executed":[],"flagged":[],"proposal_id":None,"model":model}
+    from ..brain.contract import apply_native_target
+    def named(message,apps):return apply_native_target(brain_resolution,message,apps) if brain_resolution else _named_apps(message,apps)
     epoch=native.current_epoch()
     def cancelled():
         return bool((stop and stop.is_set()) or native.current_epoch()!=epoch)
@@ -51,12 +53,15 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
         out["rationale"]=reason
         out["flagged"].append({"name":"Computer Use","reason":reason})
         return out
+    last_receipt=None
     def run(name,args):
+        nonlocal last_receipt
         if cancelled():
             raise RuntimeError("Computer Use was cancelled.")
         step={"tool":name,"args":args,"summary":tools.summarize_args(name,args),"requires_confirmation":False,"mutating":False}
         reply=tools.execute(name,args,session_id=session_id)
         orchestrator._record_execution(out,step,reply,emit)
+        last_receipt=reply["receipt"]["id"]
         result=reply["result"]
         if not result.get("ok"):
             raise RuntimeError(result.get("error") or "Native action unavailable.")
@@ -122,9 +127,9 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
             return propose("desktop_native_launch_script",args,"Open the exact launcher "+args["path"]+" in Terminal. This runs your script with normal OS permissions outside the code-testing sandbox. Approve only if you trust it; PODA will then look for the requested app.")
         status("Finding the requested local application (names only)")
         apps=run("desktop_native_discover",{})["apps"]
-        explicit_target=native.launcher_app_name(message) or native.explicit_launch_target(message)
+        explicit_target=(brain_resolution.target_label if brain_resolution and brain_resolution.target_label else native.launcher_app_name(message) or native.explicit_launch_target(message))
         app_request=explicit_target or ""
-        matches=_named_apps(message,apps)
+        matches=named(message,apps)
         lookup={"label":app_request}
         if launched_script:
             from pathlib import Path
@@ -158,7 +163,7 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                 # the planner with repeated app discovery receipts.
                 if int(deadline-time.monotonic()) % 10 < 2:
                     apps=run("desktop_native_discover",{})["apps"]
-                    matches=_named_apps(message,apps)
+                    matches=named(message,apps)
                     if matches: break
             if not matches:
                 return blocked("The launcher was submitted, but the requested app could not be identified. It may run in a browser or have a different process name. Name the actual window or app in a follow-up; no unrelated window was inspected.")
@@ -188,7 +193,7 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
         if not s:
             if not matches:
                 installed=run("desktop_native_installed",{}).get("apps",[])
-                candidates=_named_apps(message,installed)
+                candidates=named(message,installed)
                 if len(candidates)==1 and not any(x["tool"]=="desktop_native_launch" for x in previous_steps or []):
                     app=candidates[0]
                     args={"bundle":app["bundle"],"label":app["name"]}
@@ -228,6 +233,7 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                 return blocked("No open window detected for "+app["name"]+". Open or restore its window; check Accessibility and Screen Recording permissions.")
             if not read_only and any(x["tool"]=="desktop_native_launch" for x in previous_steps or []) and re.fullmatch(r"\s*(?:please\s+)?(?:open|launch|start)\s+"+re.escape(app["name"])+r"[.!]?\s*",message,re.I):
                 out["rationale"]=app["name"]+" is running and its open window was detected."
+                out["goal_verified"]={"criterion":"app_window_detected","receipt_id":last_receipt}
                 return out
             target_id=app.get("matched_window",{}).get("id")
             explicit_id=re.search(r"\[window:\s*([^\]]+)\]",message)
@@ -278,14 +284,14 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                 status("Verifying selected track and playhead directly through VirtualDJ's local API.")
                 checked=run("desktop_native_virtualdj_verify",{k:previous[k] for k in ("scope","deck","track_hash")})
                 if not checked["verified"]:return blocked(checked["detail"])
-                out["rationale"]=checked["detail"];return out
+                out["rationale"]=checked["detail"];out["goal_verified"]={"criterion":"virtualdj_playhead","receipt_id":last_receipt};return out
             status("Using the configured VirtualDJ local control adapter without mouse or keyboard.")
             target=run("desktop_native_virtualdj_prepare",{"scope":s["id"]})
             args={"scope":s["id"],"deck":target["deck"],"track_hash":target["track_hash"]}
             if target.get("already_playing"):
                 checked=run("desktop_native_virtualdj_verify",args)
                 if not checked["verified"]:return blocked(checked["detail"])
-                out["rationale"]=checked["detail"];return out
+                out["rationale"]=checked["detail"];out["goal_verified"]={"criterion":"virtualdj_playhead","receipt_id":last_receipt};return out
             args["ticket"]=native.issue_ticket(session_id,"virtualdj_play",args,epoch)
             return propose("desktop_native_virtualdj_play",args,"Use VirtualDJ's local API to load the selected local track "+target["title"]+" on deck "+str(target["deck"])+", play it, and verify the advancing playhead. No foreground input.")
         docs=""
@@ -437,7 +443,7 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
         return blocked("Warning: task completion is not verified. "+str(getattr(exc,"detail",str(exc)))[:500])
 
 
-def plan_until_checkpoint(message,session_id,model,emit=None,stop=None,continuation_of=None,previous_steps=None):
+def plan_until_checkpoint(message,session_id,model,emit=None,stop=None,continuation_of=None,previous_steps=None,brain_resolution=None):
     """Execute bounded, receipt-backed actions only under a live window grant."""
     from . import orchestrator
     history=list(previous_steps or [])
@@ -445,7 +451,7 @@ def plan_until_checkpoint(message,session_id,model,emit=None,stop=None,continuat
     for _ in range(40):
         if (stop and stop.is_set()) or native.current_epoch()!=epoch:
             return {"rationale":"Computer Use stopped.","steps":[]}
-        result=plan(message,session_id,model,emit,stop,continuation_of,history)
+        result=plan(message,session_id,model,emit,stop,continuation_of,history,**({"brain_resolution":brain_resolution} if brain_resolution else {}))
         pid=result.get("proposal_id")
         steps=result.get("steps") or []
         if pid and emit:

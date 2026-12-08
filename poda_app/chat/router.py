@@ -244,7 +244,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
     # Resolve history before plugin/folder routing or any project mutation.
     cognition = await asyncio.to_thread(brain_context.resolve, req.message, task_message, session_id,
         use_memory=req.use_memory, ephemeral=ephemeral, zone=unattended_timezone, classify=not bool(req.practice or previous_proposal))
-    if not ephemeral and not previous_proposal and not resume_hint and (cognition.classification or {}).get("unresolved") and gate.requested_action_intents(task_message):
+    if not ephemeral and not previous_proposal and not resume_hint and cognition.unresolved_references and (cognition.operation_mode=="mutate" or gate.requested_action_intents(task_message)):
         resume_hint={"block":"I could not resolve the action target from the retained experience. Specify the exact target before I make changes."}
     if not ephemeral and not previous_proposal and not (resume_hint or {}).get("block"):
         task_message, selected_plugin = await asyncio.to_thread(plugins.resolve, task_message)
@@ -329,17 +329,23 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
     schedule_now = datetime.now(ZoneInfo(unattended_timezone)) if unattended_timezone else None
     from .. import computer_use
     native_requested = bool(not ephemeral and not req.practice and
-        ((selected_plugin and selected_plugin.name=="desktop") or
+        ((not selected_plugin and cognition.routing_hint=="native_lookup" and cognition.target_label and cognition.referents) or (selected_plugin and selected_plugin.name=="desktop") or
          (previous_proposal and previous_proposal["plan"].get("native")) or
          (not previous_proposal and (computer_use.launcher_request(task_message) or computer_use.project_launcher_name(task_message))) or
          (not selected_plugin and not previous_proposal and await asyncio.to_thread(computer_use.intent,task_message,session_id))))
     objective_id = (resume_hint or {}).get("objective_id")
+    if not ephemeral and not previous_proposal and not objective_id and len(cognition.selected_objective_ids)==1 and cognition.resolved_intent in {"resume","clarification","correction","change_target","cancel"} and not cognition.unresolved_references:
+        objective_id=cognition.selected_objective_ids[0]
     if not ephemeral and previous_proposal and not objective_id:
         objective_id = await asyncio.to_thread(brain_objectives.call, brain_objectives.by_proposal, req.continuation_of)
     if not ephemeral and not objective_id and task_message and user_message_id and not req.practice and not folder_reply and (native_requested or gate.requested_action_intents(task_message) or orchestrator.looks_like_tool_task(task_message)):
         objective_id = await asyncio.to_thread(brain_objectives.call, brain_objectives.begin, user_message_id, session_id)
     if objective_id:
         cognition.objective_id = objective_id
+        if cognition.resolved_intent=="cancel" and re.match(r"^\s*(?:please\s+)?(?:cancel|stop|abandon)\b",req.message,re.I) and not previous_proposal:
+            from ..brain.progress import update_state
+            await asyncio.to_thread(brain_objectives.call,update_state,objective_id,"cancelled")
+            folder_reply,task_message,native_requested="Objective cancelled. No action was dispatched.","",False
         await asyncio.to_thread(brain_objectives.call, brain_objectives.attach, objective_id, user_message_id)
     snapshot = {} if native_requested else await asyncio.to_thread(capability.sync_ledger)
     sandbox_target, recent_file = (False, None) if ephemeral or native_requested else await asyncio.to_thread(_sandbox_files_for_chat, task_message, session_id)
@@ -498,7 +504,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                 async def execute_native():
                     try:
                         return await asyncio.to_thread(native_workflow.plan_until_checkpoint,task_message,session_id,"PODA Native",
-                            native_emit,native_stop,req.continuation_of if req.resume_workflow else None,previous_steps)
+                            native_emit,native_stop,req.continuation_of if req.resume_workflow else None,previous_steps,brain_resolution=cognition)
                     finally:
                         queue.put_nowait(None)
                 pending=asyncio.create_task(execute_native())
@@ -510,6 +516,10 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                     native_stop.set()
                     if not pending.done():
                         pending.cancel()
+                if objective_id and planned.get("goal_verified"):
+                    from ..brain.progress import verified_goal
+                    v=planned["goal_verified"]
+                    await asyncio.to_thread(brain_objectives.call,verified_goal,objective_id,v["criterion"],v["receipt_id"])
                 summary=planned.get("rationale") or "No verified application result."
                 if planned.get("proposal_id"):
                     yield frame("proposal",{"proposal_id":planned["proposal_id"],"steps":planned["steps"],"rationale":summary,"model":"PODA Native"})
