@@ -5,6 +5,11 @@ on:
     branches: [feat/single-brain-core]
     paths:
       - tools/brain_real_model_acceptance.py
+      - poda_app/brain/neural.py
+      - poda_app/brain/training.py
+      - poda_app/brain/training_worker.py
+      - poda_app/brain/checkpoint_identity.py
+      - poda_app/brain/adapter_quality.py
       - .github/workflows/brain-model-acceptance.yml
 permissions:
   contents: read

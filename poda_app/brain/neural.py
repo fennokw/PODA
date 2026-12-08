@@ -79,7 +79,7 @@ def inspect_gguf(path):
         nt,nk=num("Q"),num("Q")
         if nt>100_000 or nk>100_000:raise ValueError("GGUF header too large")
         meta={}
-        keys={"general.architecture","general.type","general.alignment","adapter.type","adapter.lora.alpha"}
+        keys={"general.architecture","general.type","general.file_type","general.alignment","adapter.type","adapter.lora.alpha"}
         for _ in range(nk):
             key=string(); t=num("I"); v=value(t,key in keys)
             if key in keys:meta[key]=v

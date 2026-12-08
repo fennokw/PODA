@@ -190,7 +190,10 @@ def next_job():
                 metrics=json.loads(Path(cfg["metrics"]).read_text())
                 metrics["elapsed_s"]=round(time.monotonic()-began,3)
                 metrics["checkpoint_identity"]=proof
-                if not metrics.get("gate_passed"):raise ValueError("Held-out training loss or regression gate failed")
+                if not metrics.get("gate_passed"):
+                    with closing(connect()) as db,db:
+                        db.execute("UPDATE brain_training_jobs SET state='failed',metrics_json=?,error=?,updated_at=? WHERE id=? AND state='running'",(json.dumps(metrics),"Held-out training loss or regression gate failed",now(),job["id"]))
+                    return
                 with closing(connect()) as db,db:
                     db.execute("BEGIN IMMEDIATE")
                     state=db.execute("SELECT state FROM brain_training_jobs WHERE id=?",(job["id"],)).fetchone()
