@@ -1,5 +1,8 @@
 import unittest
 import json
+import tempfile
+from pathlib import Path
+from poda_app.brain import training_worker
 from poda_app.brain import training,learning,neural
 import test_brain_context_unit as fixtures
 
@@ -22,4 +25,21 @@ class TrainingDatasetTests(unittest.TestCase):
         self.db.execute("UPDATE messages SET content='Corrected lesson' WHERE id='a'")
         with self.assertRaises(ValueError):training.dataset(self.db,"a")
         self.assertFalse(self.db.execute("SELECT 1 FROM brain_training_examples WHERE procedure_id='a'").fetchone())
+class TrainingDiagnosticsTests(unittest.TestCase):
+    def test_only_safe_fixed_codes_are_reported(self):
+        training_worker.stage("training_forward")
+        try:
+            code=training_worker.failure_code(RuntimeError("MPS out of memory; private /Users/example/prompt"))
+            self.assertEqual(code,"training_forward:memory_budget")
+            with tempfile.TemporaryDirectory() as directory:
+                path=Path(directory)/"failure.json"
+                path.write_text(json.dumps({"code":code}))
+                self.assertEqual(training.worker_failure(path),"worker:training_forward:memory_budget")
+                path.write_text(json.dumps({"code":"training_forward:private /Users/example"}))
+                self.assertEqual(training.worker_failure(path),"worker:unreported_failure")
+                path.unlink()
+                self.assertEqual(training.worker_failure(path),"worker:unreported_failure")
+        finally:
+            training_worker.stage("startup")
+
 if __name__=="__main__":unittest.main()

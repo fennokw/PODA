@@ -200,11 +200,24 @@ def status(db):
 def cancel(db,id):
     db.execute("UPDATE brain_training_jobs SET state='cancelled',updated_at=? WHERE id=? AND state IN ('queued','running')",(now(),id))
 
+def worker_failure(path):
+    """Accept only known stage/category codes from the isolated worker."""
+    from .training_worker import STAGES
+    categories={"runtime","invalid_input","dependency","io","unexpected","memory_budget","unsupported_operation","precision","tensor_shape"}
+    try:
+        with open(path,"rb") as f:report=json.loads(f.read(1024))
+        stage,category=report["code"].split(":",1)
+        if stage in STAGES and category in categories:return "worker:"+stage+":"+category
+    except (OSError,ValueError,KeyError,TypeError,AttributeError):pass
+    return "worker:unreported_failure"
+
 def next_job():
     from ..runtime.db import connect
     from ..runtime import inference
     if not _LOCK.acquire(blocking=False):return
     slot=False
+    phase="claim"
+    failure=None
     try:
         if not available()["supported"]:return
         # Hold the production inference lease for heavy work; queued chats
@@ -222,21 +235,25 @@ def next_job():
             examples=dataset(db,job["procedure_id"],cfg.get("replay_procedures",[]))
             ids={r[0] for r in db.execute("SELECT example_id FROM brain_training_lineage WHERE job_id=?",(job["id"],))}
             if ids!={e["id"] for e in examples}:raise ValueError("Dataset changed after staging")
+        phase="checkpoint_preflight"
         inference._chat.stop()
         cfg=json.loads(job["config_json"])
         if source_hash(cfg["source"])!=job["source_sha256"]:raise ValueError("Source checkpoint changed")
         with tempfile.TemporaryDirectory(prefix="poda-brain-train-") as d:
             root=Path(d);os.chmod(root,0o700)
             cfg.update({"examples":[{k:e[k] for k in ("input","target","split")} for e in examples],
-                        "progress":str(root/"progress.json"),"metrics":str(root/"metrics.json"),"output":str(root/"adapter.gguf")})
+                        "progress":str(root/"progress.json"),"metrics":str(root/"metrics.json"),""output":str(root/"adapter.gguf"),"failure":str(root/"failure.json")})
             path=root/"job.json"
             with os.fdopen(os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),"w") as f:json.dump(cfg,f)
             env={**os.environ,"HF_HUB_OFFLINE":"1","TRANSFORMERS_OFFLINE":"1","HF_HUB_DISABLE_TELEMETRY":"1","TOKENIZERS_PARALLELISM":"false","PYTHONDONTWRITEBYTECODE":"1"}
             base=neural.model_item(job["model_id"])["path"]
+            phase="checkpoint_identity"
             proof=checkpoint_identity.verify(cfg["source"],job["source_sha256"],base,job["base_sha256"],root,cfg.get("format"),env)
+            phase="worker_launch"
             worker=Path(__file__).with_name("training_worker.py")
             proc=subprocess.Popen(["/usr/bin/sandbox-exec","-p","(version 1) (allow default) (deny network*)",sys.executable,str(worker),str(path)],
                                   cwd=root,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            phase="worker_execution"
             began=time.monotonic()
             try:
                 while proc.poll() is None:
@@ -249,7 +266,10 @@ def next_job():
                         except (OSError,ValueError):pass
                     if time.monotonic()-began>1800:raise RuntimeError("Training time budget exceeded")
                     time.sleep(1)
-                if proc.returncode!=0:raise RuntimeError("Local trainer failed; check model, optional dependencies and resource budget")
+                if proc.returncode!=0:
+                    failure=worker_failure(cfg["failure"])
+                    raise RuntimeError("Local trainer failed")
+                phase="worker_metrics"
                 metrics=json.loads(Path(cfg["metrics"]).read_text())
                 metrics["elapsed_s"]=round(time.monotonic()-began,3)
                 metrics["checkpoint_identity"]=proof
@@ -257,6 +277,7 @@ def next_job():
                     with closing(connect()) as db,db:
                         db.execute("UPDATE brain_training_jobs SET state='failed',metrics_json=?,error=?,updated_at=? WHERE id=? AND state='running'",(json.dumps(metrics),"Held-out training loss or regression gate failed",now(),job["id"]))
                     return
+                phase="adapter_registration"
                 with closing(connect()) as db,db:
                     db.execute("BEGIN IMMEDIATE")
                     state=db.execute("SELECT state FROM brain_training_jobs WHERE id=?",(job["id"],)).fetchone()
@@ -273,7 +294,7 @@ def next_job():
     except Exception as exc:
         if "job" in locals():
             with closing(connect()) as db,db:
-                db.execute("UPDATE brain_training_jobs SET state='failed',error=?,updated_at=? WHERE id=? AND state='running'",(type(exc).__name__,now(),job["id"]))
+                db.execute("UPDATE brain_training_jobs SET state='failed',error=?,updated_at=? WHERE id=? AND state='running'",(failure or phase+":"+type(exc).__name__,now(),job["id"]))
     finally:
         if slot:inference._chat.lock.release()
         _LOCK.release()

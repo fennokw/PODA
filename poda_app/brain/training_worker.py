@@ -11,6 +11,25 @@ import os
 import struct
 import sys
 
+# Only fixed stage/category identifiers may leave the private worker.
+STAGES = frozenset({"startup", "dependencies", "configuration", "model_load", "tokenizer", "device_placement", "target_shapes", "dataset_encoding", "baseline_loss", "training_forward", "training_gradient", "validation_loss", "export", "metrics"})
+_STAGE = "startup"
+
+def stage(name):
+    global _STAGE
+    if name not in STAGES:raise ValueError("Unknown training stage")
+    _STAGE = name
+
+def failure_code(exc):
+    # Never persist the exception message; classify only a fixed vocabulary.
+    message=str(exc).lower()
+    category="runtime" if isinstance(exc,RuntimeError) else "invalid_input" if isinstance(exc,ValueError) else "dependency" if isinstance(exc,ImportError) else "io" if isinstance(exc,OSError) else "unexpected"
+    if "out of memory" in message or "allocation failed" in message:category="memory_budget"
+    elif "not implemented" in message or "not supported" in message:category="unsupported_operation"
+    elif "dtype" in message or "scalar type" in message:category="precision"
+    elif "shape" in message or "dimension" in message:category="tensor_shape"
+    return _STAGE+":"+category
+
 def string(s):
     b=s.encode("utf-8");return struct.pack("<Q",len(b))+b
 
@@ -33,19 +52,24 @@ def export_gguf(path,adapters,alpha,architecture="llama"):
 
 def run(job_path):
     # Network-denied subprocess; environment also disables library downloads.
+    stage("dependencies")
     import torch
     from transformers import AutoModelForCausalLM,AutoTokenizer
+    stage("configuration")
     cfg=json.loads(Path(job_path).read_text())
     root=Path(cfg["source"])
     torch.manual_seed(cfg["seed"])
     torch.set_num_threads(2)
     device="mps" if torch.backends.mps.is_available() else "cpu"
     dtype=torch.float16 if device=="mps" else torch.float32
+    stage("model_load")
     model=AutoModelForCausalLM.from_pretrained(str(root),local_files_only=True,trust_remote_code=False,use_safetensors=True,torch_dtype=dtype)
     architecture=cfg.get("architecture","llama")
     if architecture not in {"llama","qwen2","qwen3"} or model.config.model_type!=architecture or getattr(model.config,"num_hidden_layers",0)!=cfg["layers"]:
         raise ValueError("Only the declared standard text architecture is supported")
+    stage("tokenizer")
     tokenizer=AutoTokenizer.from_pretrained(str(root),local_files_only=True,trust_remote_code=False)
+    stage("device_placement")
     model.requires_grad_(False);model.eval();model.to(device)
     model.config.use_cache=False
     layer=cfg["layers"]-1
@@ -61,6 +85,7 @@ def run(job_path):
             if not self.enabled:return value
             delta=torch.nn.functional.linear(torch.nn.functional.linear(x.float(),self.a),self.b)
             return value+delta.to(value.dtype)*(alpha/rank)
+    stage("target_shapes")
     adapters=[]
     targets=cfg.get("targets") or [{"layer":layer,"module":"self_attn.o_proj","tensor":f"blk.{layer}.attn_output.weight","dimensions":cfg["dimensions"]}]
     for target in targets:
@@ -72,11 +97,12 @@ def run(job_path):
         adapted=LowRank(projection);setattr(parent,attribute,adapted)
         adapters.append((target["tensor"],adapted))
     params=[p for _,a in adapters for p in (a.a,a.b)]
+    stage("dataset_encoding")
     def encode(e):
         prompt=[{"role":"user","content":e["input"]}]
         if tokenizer.chat_template:
-            prefix=tokenizer.apply_chat_template(prompt,tokenize=True,add_generation_prompt=True)
-            full=tokenizer.apply_chat_template(prompt+[{"role":"assistant","content":e["target"]}],tokenize=True,add_generation_prompt=False)
+            prefix=tokenizer.apply_chat_template(prompt,tokenize=True,add_generation_prompt=True,return_dict=False)
+            full=tokenizer.apply_chat_template(prompt+[{"role":"assistant","content":e["target"]}],tokenize=True,add_generation_prompt=False,return_dict=False)
             if full[:len(prefix)]!=prefix:raise ValueError("Chat template prefix is not compatible")
         else:
             prefix=tokenizer.encode("User: "+e["input"]+"\nAssistant: ",add_special_tokens=True)
@@ -84,15 +110,16 @@ def run(job_path):
             full=prefix+target+([tokenizer.eos_token_id] if tokenizer.eos_token_id is not None else [])
         if len(full)>cfg["max_tokens"] or len(full)<=len(prefix):raise ValueError("Training example exceeds token budget or has no target")
         labels=[-100]*len(prefix)+full[len(prefix):]
-        return torch.tensor([full],device=device),torch.tensor([labels],device=device)
+        return torch.tensor([full],device=device),torch.tensor([labels],device=device),len(prefix)
     groups={k:[encode(e) for e in cfg["examples"] if e["split"]==k] for k in ("train","eval","control")}
     def loss(pair):
-        x,y=pair
+        x,y,_=pair
         return model(input_ids=x,labels=y,use_cache=False).loss.float()
     def score(enabled):
         for _,adapted in adapters:adapted.enabled=enabled
         with torch.no_grad():
             return {k:sum(float(loss(p)) for p in groups[k])/len(groups[k]) for k in ("eval","control")}
+    stage("baseline_loss")
     baseline=score(False)
     for _,adapted in adapters:adapted.enabled=True
     optimizer=torch.optim.AdamW(params,lr=cfg["learning_rate"])
@@ -102,28 +129,35 @@ def run(job_path):
     # supervised assistant target. Never use the independent runtime suite to
     # select a checkpoint or compute gradients.
     def regularized(pair):
-        x,y=pair
-        mask=y[:,1:].eq(-100)
-        if not bool(mask.any()):return loss(pair)
+        x,y,prefix_length=pair
+        # Ignored labels form one contiguous prefix. Basic slicing avoids
+        # device-specific boolean-index/nonzero kernels and synchronization.
+        prefix_predictions=prefix_length-1
+        if prefix_predictions<=0:return loss(pair)
         for _,a in adapters:a.enabled=False
-        with torch.no_grad():
-            teacher=model(input_ids=x,use_cache=False).logits[:,:-1][mask].float()
-            teacher=torch.nn.functional.softmax(teacher,dim=-1)
-        for _,a in adapters:a.enabled=True
+        try:
+            with torch.no_grad():
+                teacher=model(input_ids=x[:,:prefix_length],use_cache=False).logits[:,:prefix_predictions].float()
+                teacher=torch.nn.functional.softmax(teacher,dim=-1)
+        finally:
+            for _,a in adapters:a.enabled=True
         out=model(input_ids=x,labels=y,use_cache=False)
-        student=out.logits[:,:-1][mask].float()
-        kl=torch.nn.functional.kl_div(torch.nn.functional.log_softmax(student,dim=-1),teacher,reduction="batchmean")
+        student=out.logits[:,:prefix_predictions].float()
+        kl=torch.nn.functional.kl_div(torch.nn.functional.log_softmax(student,dim=-1),teacher,reduction="sum")/prefix_predictions
         return out.loss.float()+float(cfg.get("preservation_weight",.15))*kl
     interval=max(5,cfg["steps"]//10)
     for i in range(cfg["steps"]):
         optimizer.zero_grad(set_to_none=True)
+        stage("training_forward")
         l=regularized(groups["train"][i%len(groups["train"])])
         if not torch.isfinite(l):raise ValueError("Non-finite training loss")
+        stage("training_gradient")
         l.backward()
         torch.nn.utils.clip_grad_norm_(params,1.)
         optimizer.step()
         losses.append(float(l.detach()))
         if (i+1)%interval==0 or i+1==cfg["steps"]:
+            stage("validation_loss")
             measured=score(True);validation.append({"step":i+1,**measured})
             if measured["eval"]<baseline["eval"] and measured["control"]<=baseline["control"]+.05 and (best_metrics is None or measured["eval"]<best_metrics["eval"]):
                 best=[p.detach().cpu().clone() for p in params];best_metrics=measured;best_step=i+1
@@ -131,11 +165,14 @@ def run(job_path):
     if best is not None:
         with torch.no_grad():
             for p,value in zip(params,best):p.copy_(value.to(device))
+    stage("validation_loss")
     candidate=score(True)
     change=math.sqrt(sum(float(torch.linalg.vector_norm(a.b.detach()).cpu())**2 for _,a in adapters))
     a_change=math.sqrt(sum(float(torch.linalg.vector_norm(a.a.detach()-b).cpu())**2 for (_,a),b in zip(adapters,before_a)))
     if not math.isfinite(change) or change<=0:raise ValueError("No finite learned LoRA update")
+    stage("export")
     export_gguf(cfg["output"],adapters,alpha,architecture)
+    stage("metrics")
     import resource
     metrics={"baseline":baseline,"candidate":candidate,"initial_loss":losses[0],"final_loss":losses[-1],
              "a_delta_norm":a_change,"b_norm":change,"rank":rank,"alpha":alpha,"layer":layer,"targets":[n for n,_ in adapters],"device":device,
@@ -149,4 +186,8 @@ if __name__=="__main__":
     try:run(sys.argv[1])
     except Exception as exc:
         # No raw user examples, model paths, or stack traces in job logs.
-        print(type(exc).__name__,file=sys.stderr);sys.exit(1)
+        try:
+            cfg=json.loads(Path(sys.argv[1]).read_text())
+            Path(cfg["failure"]).write_text(json.dumps({"code":failure_code(exc)}))
+        except (OSError,ValueError,KeyError,IndexError):pass
+        sys.exit(1)
