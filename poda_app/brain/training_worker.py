@@ -64,13 +64,14 @@ def run(job_path):
     torch.manual_seed(cfg["seed"])
     torch.set_num_threads(2)
     device="mps" if torch.backends.mps.is_available() else "cpu"
-    # Qwen's source weights are BF16. Preserve its exponent range on MPS
-    # instead of converting to FP16, where intermediate logits/gradients can
-    # overflow. CPU uses FP32. The exported adapter remains F32.
+    # Actual Qwen BF16/MPS acceptance produced nonfinite gradients even
+    # with finite forward loss. Use FP32 and eager attention for Qwen rather
+    # than accepting or clipping invalid gradients. Frozen base parameters
+    # still have no optimizer state.
     architecture=cfg.get("architecture","llama")
-    dtype=(torch.bfloat16 if architecture in {"qwen2","qwen3"} else torch.float16) if device=="mps" else torch.float32
+    dtype=torch.float16 if device=="mps" and architecture=="llama" else torch.float32
     stage("model_load")
-    model=AutoModelForCausalLM.from_pretrained(str(root),local_files_only=True,trust_remote_code=False,use_safetensors=True,torch_dtype=dtype)
+    model=AutoModelForCausalLM.from_pretrained(str(root),local_files_only=True,trust_remote_code=False,use_safetensors=True,torch_dtype=dtype,attn_implementation="eager")
     if architecture not in {"llama","qwen2","qwen3"} or model.config.model_type!=architecture or getattr(model.config,"num_hidden_layers",0)!=cfg["layers"]:
         raise ValueError("Only the declared standard text architecture is supported")
     stage("tokenizer")
@@ -118,9 +119,15 @@ def run(job_path):
         labels=[-100]*len(prefix)+full[len(prefix):]
         return torch.tensor([full],device=device),torch.tensor([labels],device=device),len(prefix)
     groups={k:[encode(e) for e in cfg["examples"] if e["split"]==k] for k in ("train","eval","control")}
+    def supervised_loss(logits,labels,prefix_length):
+        # Explicit shifted target slice: avoid device-specific fused
+        # loss handling for ignored/padded tokens.
+        prediction=logits[:,prefix_length-1:-1,:].float().contiguous()
+        target=labels[:,prefix_length:].contiguous()
+        return torch.nn.functional.cross_entropy(prediction.reshape(-1,prediction.shape[-1]),target.reshape(-1))
     def loss(pair):
-        x,y,_=pair
-        return model(input_ids=x,labels=y,use_cache=False).loss.float()
+        x,y,prefix_length=pair
+        return supervised_loss(model(input_ids=x,use_cache=False).logits,y,prefix_length)
     def score(enabled):
         for _,adapted in adapters:adapted.enabled=enabled
         with torch.no_grad():
@@ -148,13 +155,13 @@ def run(job_path):
                 teacher=torch.nn.functional.log_softmax(teacher,dim=-1)
         finally:
             for _,a in adapters:a.enabled=True
-        out=model(input_ids=x,labels=y,use_cache=False)
+        out=model(input_ids=x,use_cache=False)
         student=out.logits[:,:prefix_predictions].float()
         # Explicit log-space KL avoids the zero-probability log(0) case in
         # device-specific xlogy/KL kernels. Work in FP32 for numerical stability.
         student=torch.nn.functional.log_softmax(student,dim=-1)
         kl=(teacher.exp()*(teacher-student)).sum()/prefix_predictions
-        supervised=out.loss.float()
+        supervised=supervised_loss(out.logits,y,prefix_length)
         if not bool(torch.isfinite(supervised)):raise ValueError("Non-finite supervised training loss")
         if not bool(torch.isfinite(kl)):raise ValueError("Non-finite preservation loss")
         return supervised+float(cfg.get("preservation_weight",.15))*kl
