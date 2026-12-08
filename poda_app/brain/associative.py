@@ -20,6 +20,9 @@ def install(db):
 def installed(db):
     return bool(db.execute("SELECT 1 FROM schema_migrations WHERE version=?",(VERSION,)).fetchone())
 
+def _has(db,*names):
+    return all(db.execute("SELECT 1 FROM sqlite_master WHERE name=?",(name,)).fetchone() for name in names)
+
 def adjacent(db,node):
     kind,_,key=node.partition(":")
     result=[]
@@ -44,10 +47,24 @@ def adjacent(db,node):
         add("SELECT event_id FROM brain_objective_events WHERE objective_id=? ORDER BY rowid DESC LIMIT 32",(key,),fixed,lambda r:"event:"+r[0],"HAS_EXPERIENCE")
         add("SELECT proposal_id FROM brain_objective_checkpoints WHERE objective_id=? ORDER BY rowid DESC LIMIT 12",(key,),fixed,lambda r:"proposal:"+r[0],"CHECKPOINT")
         add("SELECT receipt_id FROM brain_objective_receipts WHERE objective_id=? ORDER BY rowid DESC LIMIT 16",(key,),fixed,lambda r:"receipt:"+r[0],"EVIDENCED_BY")
+        if _has(db,"brain_objective_requirements"):
+            add("SELECT requires_id FROM brain_objective_requirements WHERE objective_id=? LIMIT 16",(key,),fixed,lambda r:"objective:"+r[0],"REQUIRES")
+            add("SELECT objective_id FROM brain_objective_requirements WHERE requires_id=? LIMIT 16",(key,),lambda r:"objective:"+r[0],fixed,"REQUIRES")
     elif kind=="procedure":
         add("SELECT id FROM brain_procedures WHERE id=? AND state='approved'",(key,),fixed,lambda r:"event:"+r[0],"EVIDENCED_BY")
         add("SELECT supersedes FROM brain_procedures WHERE id=? AND supersedes IS NOT NULL",(key,),fixed,lambda r:"procedure:"+r[0],"SUPERSEDES")
         add("SELECT id FROM brain_adapters WHERE procedure_id=? AND state='deployed' LIMIT 8",(key,),lambda r:"adapter:"+r[0],fixed,"TRAINED_FOR")
+        if _has(db,"brain_training_jobs","brain_training_lineage","brain_training_examples"):
+            add("""SELECT DISTINCT j.adapter_id FROM brain_training_examples e
+                JOIN brain_training_lineage l ON l.example_id=e.id JOIN brain_training_jobs j ON j.id=l.job_id
+                JOIN brain_adapters a ON a.id=j.adapter_id WHERE e.procedure_id=? AND j.state='succeeded' AND a.state='deployed'
+                ORDER BY j.adapter_id LIMIT 8""",(key,),lambda r:"adapter:"+r[0],fixed,"TRAINED_FOR")
+    elif kind=="adapter":
+        add("SELECT procedure_id FROM brain_adapters WHERE id=? AND state='deployed' AND procedure_id IS NOT NULL",(key,),fixed,lambda r:"procedure:"+r[0],"TRAINED_FOR")
+        if _has(db,"brain_training_jobs","brain_training_lineage","brain_training_examples"):
+            add("""SELECT DISTINCT e.procedure_id FROM brain_training_jobs j JOIN brain_training_lineage l ON l.job_id=j.id
+                JOIN brain_training_examples e ON e.id=l.example_id WHERE j.adapter_id=? AND j.state='succeeded'
+                ORDER BY e.procedure_id LIMIT 16""",(key,),fixed,lambda r:"procedure:"+r[0],"TRAINED_FOR")
     elif kind=="region":
         add("SELECT node_id,membership FROM brain_region_members WHERE region_id=? ORDER BY membership DESC,node_id LIMIT 36",(key,),lambda r:r[0],fixed,"MEMBER_OF",lambda r:r[1])
     elif kind=="entity":
