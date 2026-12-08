@@ -958,7 +958,8 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
             from ..brain import neural
             def select_adapter():
                 with closing(connect()) as db:
-                    return neural.selected(db,model,cognition.procedures)
+                    role='coding' if profile.get('profile') in {'fast_coding','deep_coding'} else 'reasoning' if profile.get('profile')=='deep' else 'communication'
+                    return neural.selected(db,model,cognition.procedures,role)
             adapter=await asyncio.to_thread(select_adapter)
             if adapter:
                 stream_options["brain_adapter"]=adapter

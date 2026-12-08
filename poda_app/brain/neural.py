@@ -183,13 +183,17 @@ def list_adapters(db):
     return query_rows(db,"""SELECT id,model_id,base_sha256,adapter_sha256,architecture,procedure_id,state,version,evaluation_json,created_at
                            FROM brain_adapters ORDER BY created_at DESC LIMIT 100""")
 
-def selected(db,model_id,procedures):
+def selected(db,model_id,procedures,role='communication'):
     if not procedures:return None
     ids=[p["id"] for p in procedures][:4]
     marks=",".join("?" for _ in ids)
+    from .adapter_quality import ROLES
+    if role not in ROLES:return None
     result=db.execute(f"""SELECT a.id FROM brain_adapters a JOIN brain_procedures p ON p.id=a.procedure_id
+       JOIN brain_adapter_quality q ON q.adapter_id=a.id AND q.role=? AND q.passed=1
+         AND q.base_sha256=a.base_sha256 AND q.adapter_sha256=a.adapter_sha256
        WHERE a.model_id=? AND a.state='deployed' AND p.state='approved' AND a.procedure_id IN ({marks})
-       ORDER BY a.created_at DESC LIMIT 2""",(model_id,*ids)).fetchall()
+       ORDER BY a.created_at DESC LIMIT 2""",(role,model_id,*ids)).fetchall()
     return result[0][0] if len(result)==1 else None
 
 def load(identifier,model_id,evaluation=False):
@@ -223,10 +227,11 @@ def deploy(db,identifier,version,state):
             job=db.execute("SELECT state,metrics_json FROM brain_training_jobs WHERE adapter_id=?",(identifier,)).fetchone()
             if job and (job[0]!="succeeded" or not job[1] or not json.loads(job[1]).get("gate_passed")):
                 raise ValueError("Training evaluation or regression gate did not pass")
-        row=db.execute("""SELECT a.evaluation_json FROM brain_adapters a JOIN brain_procedures p ON p.id=a.procedure_id
+        from .adapter_quality import passed
+        row=db.execute("""SELECT 1 FROM brain_adapters a JOIN brain_procedures p ON p.id=a.procedure_id
               WHERE a.id=? AND a.state='evaluated' AND p.state='approved'""",(identifier,)).fetchone()
-        if not row or not row[0] or not json.loads(row[0]).get("output_changed"):
-            raise ValueError("A completed evaluation with a measured output difference is required")
+        if not row or not passed(db,identifier):
+            raise ValueError("A passed reviewed held-out role evaluation with target improvement and no control regression is required")
     result=db.execute("""UPDATE brain_adapters SET state=?,version=version+1 WHERE id=? AND version=? AND state!='retired'""",
                       (state,identifier,version))
     if result.rowcount!=1:raise ValueError("Adapter revision changed")

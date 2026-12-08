@@ -690,3 +690,39 @@ def compare_brain_checkpoint(model,path,metadata,prompt):
         return {"baseline":results[0],"patched":results[1],"output_changed":results[0]["text"]!=results[1]["text"],
           "seed":42,"temperature":0,"base_sha256":metadata["base_sha256"],"edited_sha256":metadata["edited_sha256"],"deployed":False}
     finally:_chat.lock.release()
+
+
+def compare_brain_adapter_suite(model,record,prompts):
+    """Frozen baseline and actual GGUF adapter, same seed and decoding, one
+    worker per variant. No tools, approvals, external requests or side effects."""
+    from ..brain import neural
+    if not 1<=len(prompts)<=24:raise ValueError("Invalid suite size")
+    if not _chat.lock.acquire(blocking=False):raise InferenceError("The chat model is busy")
+    began=time.perf_counter()
+    try:
+        _chat.stop()
+        prefs=settings();binary=llama_install.executable(prefs["backend"])
+        if not binary:raise InferenceError("Local llama.cpp unavailable")
+        item=neural.model_item(model)
+        if neural.fingerprint(item["path"])!=record["base_sha256"]:raise InferenceError("Base checkpoint changed")
+        context=min(int(prefs["context_limit"]),4096)
+        groups=[]
+        for adaptation in (None,record):
+            worker=None;results=[]
+            try:
+                worker=_chat._spawn(binary,{**item,"_brain_adapter":adaptation},context,("brain-suite",secrets.token_hex(8)),"none",prefs,None)
+                for prompt in prompts:
+                    payload=_payload([{"role":"user","content":prompt}],model,{"temperature":0.,"num_predict":256},None,False,None,False)
+                    payload["seed"]=42
+                    # Separate requests must not share altered KV state.
+                    payload["cache_prompt"]=False
+                    count=_count_prompt(worker,payload)
+                    if count is not None and count+384>context:raise ContextOverflow(count,context)
+                    response=next(_complete_sync(payload,worker,120))
+                    results.append({"text":response["message"].get("content",""),"verified_loaded":bool(getattr(worker,"brain_adapter_id",None)),
+                                    "prompt_tokens":response.get("prompt_eval_count"),"output_tokens":response.get("eval_count")})
+            finally:
+                if worker:worker.close()
+            groups.append(results)
+        return {"baseline":groups[0],"candidate":groups[1],"elapsed_ms":round((time.perf_counter()-began)*1000,2)}
+    finally:_chat.lock.release()

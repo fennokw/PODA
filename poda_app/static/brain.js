@@ -123,7 +123,7 @@
     const body=modal('Experimental neural adaptation');
     async function refresh(){
       try{
-        const [data,learn]=await Promise.all([api('/brain/neural'),api('/brain/learning')]);
+        const [data,learn,quality]=await Promise.all([api('/brain/neural'),api('/brain/learning'),api('/brain/quality')]);
         const select=el('select',{class:'input','aria-label':'Base model'},...data.models.map(m=>el('option',{value:m.id},m.label)));
         const inspect=el('button',{class:'btn'},'Inspect actual GGUF');
         const fingerprint=el('input',{class:'input',placeholder:'Expected base SHA-256 from adapter provenance','aria-label':'Expected base SHA-256'});
@@ -144,14 +144,20 @@
           const compare=el('button',{class:'btn'},'Run actual baseline vs adapter');
           compare.disabled=!['candidate','evaluated'].includes(a.state);
           compare.onclick=async()=>{compare.disabled=true;try{const result=await api('/brain/neural/'+a.id+'/evaluate',{method:'POST',body:{model_id:a.model_id,prompt:prompt.value}});detail.replaceChildren(el('pre',{class:'json'},JSON.stringify(result,null,2)),el('button',{class:'btn',onclick:refresh},'Refresh state'));}catch(e){detail.replaceChildren(errorNode(e));compare.disabled=false;}};
+          const role=el('select',{class:'input','aria-label':'Evaluation role'},...quality.supported_roles.map(x=>el('option',{value:x},x)));
+          const suite=el('textarea',{class:'input',rows:5,placeholder:'JSON array: 4+ target and 4+ control cases, each {prompt,expected,split}'});
+          const validate=el('button',{class:'btn'},'Run reviewed held-out suite');
+          validate.disabled=!['candidate','evaluated'].includes(a.state);
+          validate.onclick=async()=>{if(!await confirmDialog({title:'Evaluate local adapter?',body:'Confirm these independently reviewed cases were not used in training. Exact-answer scoring is local and no tools execute.',confirmLabel:'Evaluate'}))return;validate.disabled=true;try{const result=await api('/brain/neural/'+a.id+'/quality',{method:'POST',body:{model_id:a.model_id,role:role.value,cases:JSON.parse(suite.value),consent:true}});detail.replaceChildren(el('pre',{class:'json'},JSON.stringify(result,null,2)),el('button',{class:'btn',onclick:refresh},'Refresh state'));}catch(e){detail.replaceChildren(errorNode(e));validate.disabled=false;}};
+          const passed=quality.evaluations.some(q=>q.adapter_id===a.id&&q.passed);
           const buttons=el('div',{class:'row'});
-          for(const state of a.state==='evaluated'?['deployed','retired']:a.state==='retired'?[]:['retired']){
+          for(const state of a.state==='evaluated'&&passed?['deployed','retired']:a.state==='retired'?[]:['retired']){
             const b=el('button',{class:'btn'},state==='deployed'?'Deploy after review':'Deactivate / retire');
             b.onclick=async()=>{if(!(await confirmDialog({title:state==='deployed'?'Deploy actual LoRA?':'Retire adapter?',body:'This cannot grant any permissions. Model quality has not been automatically established.',confirmLabel:'Confirm'})))return;
               try{await api('/brain/neural/'+a.id+'/state',{method:'POST',body:{state,expected_version:a.version,reviewed:true}});await refresh();}catch(e){detail.replaceChildren(errorNode(e));}};
             buttons.append(b);
           }
-          body.append(el('article',{class:'notice'},el('strong',{},a.model_id+' · '+a.state),el('p',{class:'mono small'},a.adapter_sha256),a.evaluation_json?el('details',{},el('summary',{},'Actual evaluation'),el('pre',{class:'json'},JSON.stringify(JSON.parse(a.evaluation_json),null,2))):null,prompt,compare,buttons,detail));
+          body.append(el('article',{class:'notice'},el('strong',{},a.model_id+' · '+a.state),el('p',{class:'mono small'},a.adapter_sha256),a.evaluation_json?el('details',{},el('summary',{},'Actual evaluation'),el('pre',{class:'json'},JSON.stringify(JSON.parse(a.evaluation_json),null,2))):null,prompt,compare,role,suite,validate,el('pre',{class:'json'},JSON.stringify(quality.evaluations.filter(q=>q.adapter_id===a.id),null,2)),buttons,detail));
         }
       }catch(e){body.replaceChildren(errorNode(e));}
     }await refresh();

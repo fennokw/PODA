@@ -360,3 +360,28 @@ def brain_patch_evaluate(identifier:str,body:PatchEvaluation):
 def brain_patch_discard(identifier:str):
     try:return patches.discard(identifier)
     except (ValueError,OSError) as exc:raise HTTPException(409,str(exc)) from exc
+
+
+from . import adapter_quality
+
+class QualityCase(BaseModel):
+    prompt:str=Field(min_length=1,max_length=1500)
+    expected:str=Field(min_length=1,max_length=600)
+    split:str
+
+class QualitySuite(BaseModel):
+    model_id:str
+    role:str
+    cases:list[QualityCase]=Field(min_length=8,max_length=24)
+    consent:bool=False
+
+@router.get("/quality")
+def brain_quality(response:Response):
+    response.headers["Cache-Control"]="no-store"
+    with closing(connect()) as db:return {"evaluations":adapter_quality.list_quality(db),"supported_roles":sorted(adapter_quality.ROLES)}
+
+@router.post("/neural/{identifier}/quality")
+def brain_quality_run(identifier:str,body:QualitySuite):
+    from ..runtime.inference import InferenceError
+    try:return adapter_quality.evaluate(identifier,body.model_id,body.role,[c.model_dump() for c in body.cases],body.consent)
+    except (ValueError,OSError,InferenceError) as exc:raise HTTPException(409,str(exc)) from exc
