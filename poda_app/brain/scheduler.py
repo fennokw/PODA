@@ -76,6 +76,15 @@ def claim(db,clock=None):
        WHERE objective_id=? AND state='queued'""",(token,stamp((clock or now())+timedelta(minutes=10)),current,job["objective_id"]))
     return {**job,"lease_token":token,"attempts":job["attempts"]+1}
 
+def assert_lease(db,goal,version,token,clock=None):
+    """Fence stale workers at dispatch and at the final verification transaction."""
+    current=stamp(clock or now())
+    row=db.execute("""SELECT 1 FROM brain_verification_jobs
+       WHERE objective_id=? AND objective_version=? AND state='running'
+       AND lease_token=? AND lease_until>? AND (deadline IS NULL OR deadline>=?)""",
+       (goal,version,token,current,current)).fetchone()
+    if not row:raise ValueError("Verification lease cancelled, expired or superseded")
+
 def finish(db,job,completed,reason,clock=None):
     current=clock or now()
     due=current+timedelta(seconds=job["interval_seconds"])
@@ -93,7 +102,7 @@ def tick():
         job=claim(db)
     if not job:return
     try:
-        result=execution.verify_objective(job["objective_id"],job["objective_version"],True)
+        result=execution.verify_objective(job["objective_id"],job["objective_version"],True,lease_token=job["lease_token"])
         completed=result["completed"]
         reason="All reviewed conditions observed" if completed else "Awaiting verified state or authorization"
     except Exception:
