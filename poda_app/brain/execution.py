@@ -109,7 +109,8 @@ def policy(db,goal):
     from .graph import query_rows
     p=db.execute("SELECT priority FROM brain_objective_policy WHERE objective_id=?",(goal,)).fetchone()
     sealed=db.execute("SELECT sealed FROM brain_objective_review WHERE objective_id=?",(goal,)).fetchone()
-    return {"criteria_sealed":bool(sealed and sealed[0]),"priority":p[0] if p else 0,"dependencies":[r[0] for r in db.execute("SELECT requires_id FROM brain_objective_dependencies WHERE objective_id=?",(goal,))],
+    from .scheduler import status as schedule_status
+    return {"schedule":schedule_status(db,goal),"criteria_sealed":bool(sealed and sealed[0]),"priority":p[0] if p else 0,"dependencies":[r[0] for r in db.execute("SELECT requires_id FROM brain_objective_dependencies WHERE objective_id=?",(goal,))],
             "blocked_by":blockers(db,goal),"criteria":query_rows(db,"SELECT * FROM brain_objective_criteria WHERE objective_id=? ORDER BY rowid",(goal,))}
 
 def ready(db,session=None):
@@ -369,6 +370,8 @@ def observe(db,rid,tool,args,result,mutating):
     if not installed(db):return
     row=db.execute("SELECT objective_id FROM brain_dispatch WHERE receipt_id=?",(rid,)).fetchone()
     if not row:return
+    dispatch=db.execute("SELECT tool,args_hash,mutating,state FROM brain_dispatch_contracts WHERE receipt_id=?",(rid,)).fetchone()
+    if not dispatch or tuple(dispatch)!=(tool,args_hash(args),int(mutating),"dispatched"):return
     goal=row[0]
     receipt=db.execute("SELECT outcome,verification FROM action_receipts WHERE id=?",(rid,)).fetchone()
     if not receipt or receipt[0]!="succeeded":

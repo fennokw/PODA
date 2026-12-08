@@ -430,3 +430,26 @@ def brain_objective_policy(identifier:str,body:ObjectivePolicy):
 def brain_objective_criteria(identifier:str,body:ObjectiveCriterion):
     try:return {"id":objectives.call(execution.add_criterion,identifier,body.expected_version,body.tool,body.args,body.field,body.expected)}
     except (ValueError,KeyError) as exc:raise HTTPException(409,str(exc)) from exc
+
+
+class VerificationSchedule(BaseModel):
+    expected_version:int=Field(ge=1)
+    due_at:str
+    deadline:str|None=None
+    interval_seconds:int=Field(default=300,ge=60,le=86400)
+    max_attempts:int=Field(default=3,ge=1,le=10)
+    confirm:bool=False
+
+@router.post("/objectives/{identifier}/schedule-verification")
+def schedule_verification(identifier:str,body:VerificationSchedule):
+    from . import scheduler
+    try:
+        objectives.call(scheduler.configure,identifier,body.expected_version,body.due_at,body.deadline,body.interval_seconds,body.max_attempts,body.confirm)
+        return {"schedule":objectives.call(scheduler.status,identifier)}
+    except (ValueError,KeyError) as exc:raise HTTPException(409,str(exc)) from exc
+
+@router.delete("/objectives/{identifier}/schedule-verification")
+def cancel_verification(identifier:str):
+    from . import scheduler
+    objectives.call(scheduler.cancel,identifier)
+    return {"schedule":objectives.call(scheduler.status,identifier)}

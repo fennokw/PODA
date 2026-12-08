@@ -77,6 +77,8 @@ async def lifespan(app: FastAPI):
     from .brain import training as brain_training
     training_runner = asyncio.create_task(brain_training.scheduler(), name="poda-brain-training")
     runner = asyncio.create_task(daily_service.scheduler(), name='poda-daily-scheduler')
+    from .brain import scheduler as brain_scheduler
+    verification_runner=asyncio.create_task(brain_scheduler.scheduler(),name='poda-verification-scheduler')
 
     memory_runner = asyncio.create_task(background_sync(),name='poda-hindsight-sync')
     message_runner = asyncio.create_task(messaging_scheduler(),name='poda-messaging-scheduler')
@@ -89,12 +91,13 @@ async def lifespan(app: FastAPI):
         training_runner.cancel()
         sleep_runner.cancel()
         runner.cancel()
+        verification_runner.cancel()
 
         memory_runner.cancel()
         message_runner.cancel()
         notification_runner.cancel()
         capability_runner.cancel()
-        for running in (training_runner, sleep_runner, runner, memory_runner, message_runner, notification_runner, capability_runner):
+        for running in (training_runner, sleep_runner, runner, verification_runner, memory_runner, message_runner, notification_runner, capability_runner):
             try: await running
             except asyncio.CancelledError: pass
         await asyncio.to_thread(stop_computer_use)
