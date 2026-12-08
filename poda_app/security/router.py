@@ -137,12 +137,16 @@ def privacy_retention(req: RetentionRequest) -> dict[str, Any]:
         if req.delete_messages_before:
             if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_diagnostic_runs'").fetchone():
                 removed["diagnostic_runs"]=conn.execute("DELETE FROM chat_diagnostic_runs WHERE created_at < ?",(req.delete_messages_before,)).rowcount
-            ids = [r["id"] for r in rows(conn, "SELECT id FROM messages WHERE created_at < ?", (req.delete_messages_before,))]
+            from ..brain.experiences import forget
+            ids = [r["id"] for r in rows(conn, """SELECT id FROM messages WHERE created_at < ?
+                UNION SELECT id FROM brain_events WHERE state='archived' AND occurred_at < ?""",
+                (req.delete_messages_before, req.delete_messages_before))]
             removed_nodes = 0
             for mid in ids:
                 # A node may own this message as the user turn (source_message_id) or the reply (response_message_id).
                 node = conn.execute("SELECT id, source_message_id, response_message_id FROM memory_nodes WHERE source_message_id=? OR response_message_id=?", (mid, mid)).fetchone()
                 if node:
+                    forget(conn, node[1], node[2])
                     conn.execute("DELETE FROM memory_links WHERE source_id=? OR target_id=?", (node[0], node[0]))
                     conn.execute("DELETE FROM memory_embeddings WHERE node_id=?", (node[0],))
                     conn.execute("DELETE FROM memory_nodes WHERE id=?", (node[0],))
@@ -150,6 +154,7 @@ def privacy_retention(req: RetentionRequest) -> dict[str, Any]:
                     for other in (node[1], node[2]):  # keep the pair consistent: both halves go together
                         if other and other != mid:
                             conn.execute("DELETE FROM messages WHERE id=?", (other,))
+                forget(conn, mid)
                 conn.execute("DELETE FROM messages WHERE id=?", (mid,))
             removed["messages"] = len(ids)
             removed["linked_memory_nodes"] = removed_nodes

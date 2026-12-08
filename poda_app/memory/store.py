@@ -387,6 +387,9 @@ def flush_session_to_graph(session_id: str, retain_messages: int = 0, *,
             index += 1
         if prune_ordinary:
             expired = messages[:max(0, len(messages) - cache_messages)]
+            from ..brain.experiences import archive_before_prune
+            from ..security.redact import redact_text
+            archive_before_prune(conn, [msg["id"] for msg in expired], redact_text)
             conn.executemany("DELETE FROM messages WHERE id=? AND provenance='ordinary-chat'",
                              [(msg["id"],) for msg in expired])
         conn.commit()

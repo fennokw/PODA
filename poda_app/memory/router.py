@@ -242,6 +242,9 @@ def commit_transaction(req: MemoryCommitRequest) -> dict[str, Any]:
             conn.execute("DELETE FROM memory_links WHERE source_id=? OR target_id=?", (node_id, node_id))
             conn.execute("DELETE FROM memory_embeddings WHERE node_id=?", (node_id,))
             conn.execute("DELETE FROM memory_nodes WHERE id=?", (node_id,))
+            if before:
+                from ..brain.experiences import forget
+                forget(conn, before.get("source_message_id"), before.get("response_message_id"))
             if before and before.get("source_message_id"):
                 conn.execute("DELETE FROM messages WHERE id=?", (before["source_message_id"],))
             if before and before.get("response_message_id"):
@@ -407,6 +410,9 @@ def delete_node(node_id: str) -> dict[str, Any]:
         conn.execute("DELETE FROM memory_links WHERE source_id=? OR target_id=?", (node_id, node_id))
         conn.execute("DELETE FROM memory_embeddings WHERE node_id=?", (node_id,))
         conn.execute("DELETE FROM memory_nodes WHERE id=?", (node_id,))
+        if before:
+            from ..brain.experiences import forget
+            forget(conn, before.get("source_message_id"), before.get("response_message_id"))
         if before and before.get("source_message_id"):
             conn.execute("DELETE FROM messages WHERE id=?", (before["source_message_id"],))
         if before and before.get("response_message_id"):

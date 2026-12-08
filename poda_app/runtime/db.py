@@ -452,6 +452,9 @@ def init_schema(conn) -> list[str]:
         ("notion", "not_connected", "No Notion database is connected."),
     ]:
         conn.execute("INSERT OR IGNORE INTO integration_state (integration, active, mode, detail, last_verified_at) VALUES (?, 0, ?, ?, ?)", (integration, mode, detail, now_iso()))
+    from ..brain.experiences import install as install_experiences
+    if install_experiences(conn):
+        applied.append("single-brain-experiences-v1")
     conn.execute("INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)", (config.VERSION, now_iso()))
     return applied
 

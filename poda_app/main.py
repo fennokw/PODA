@@ -15,6 +15,7 @@ from .memory import store, surface
 from .security.auth import security_middleware
 from .runtime.router import router as runtime_router
 from .memory.router import router as memory_router
+from .brain.router import router as brain_router
 from .memory.knowledge_router import router as knowledge_router
 from .connectors.research_router import router as research_router
 from .connectors.desktop_access import router as desktop_access_router
@@ -96,7 +97,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title=config.APP_NAME, version=config.VERSION, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.middleware("http")(security_middleware)
 
-for r in (runtime_router, github_router, research_router, desktop_access_router, computer_use_router, voice_router, memory_router, chat_router, chat_runs_router, agent_router, sandbox_router, planner_router, pace_router, workload_router, privacy_router, notion_router, calendar_router, email_router, software_router, imports_router, project_manager_router, model_manager_router, daily_updates_router, skills_router, adaptive_router, hindsight_router, knowledge_router, messaging_router):
+for r in (runtime_router, github_router, research_router, desktop_access_router, computer_use_router, voice_router, memory_router, brain_router, chat_router, chat_runs_router, agent_router, sandbox_router, planner_router, pace_router, workload_router, privacy_router, notion_router, calendar_router, email_router, software_router, imports_router, project_manager_router, model_manager_router, daily_updates_router, skills_router, adaptive_router, hindsight_router, knowledge_router, messaging_router):
     app.include_router(r)
 
 
