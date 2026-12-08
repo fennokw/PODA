@@ -1,7 +1,7 @@
 """Run an actual local Llama training/llama.cpp deployment gate on a disposable profile.
 
 No mock inference, no credentials or personal data, no automatic deployment.
-Requires a reviewed converter, an existing matching F32/F16 GGUF, and an
+Requires a reviewed converter, an exactly reproducible GGUF, and an
 installed local llama.cpp runtime. Fails if improvement or controls fail.
 """
 import argparse
@@ -19,6 +19,7 @@ def main():
     p.add_argument("--gguf",required=True,type=Path)
     p.add_argument("--steps",type=int,default=200)
     p.add_argument("--report",required=True,type=Path)
+    p.add_argument("--cycles",type=int,choices=(1,2),default=2)
     args=p.parse_args()
     if not os.environ.get("PODA_DATA_DIR") or not os.environ.get("PODA_DB_KEY_HEX"):
         raise SystemExit("Use a new explicit encrypted test profile, never the normal PODA profile")
@@ -26,7 +27,7 @@ def main():
     from poda_app.brain import training,neural,learning,adapter_quality
     from poda_app.memory import store
     if config.DB_PATH.exists():raise SystemExit("Test profile must be empty")
-    report={"scope":"synthetic lesson on actual local pretrained checkpoint","deployed":False}
+    report={"scope":"sequential synthetic lessons on actual local pretrained checkpoint","deployed":False}
     try:
         db.init_database()
         if not llama_install.executable():raise RuntimeError("Install the pinned local llama.cpp runtime first")
@@ -65,21 +66,67 @@ def main():
             {"split":"control","prompt":"Write only the lowercase letter a.","expected":"a"},
             {"split":"control","prompt":"Respond with exactly the number 7.","expected":"7"},
         ]
-        with closing(db.connect()) as conn,conn:
-            learning.run_batch(conn)
-            learning.review(conn,event,1,"approved")
-            for i,(split,prompt,target) in enumerate(examples):
-                training.add_example(conn,event,prompt,target,split,f"public-fixture-{i}",True)
-            job=training.stage(conn,event,model,base,str(args.source.resolve()),source_sha,args.steps,True)
-        training.next_job()
-        with closing(db.connect()) as conn:
-            row=dict(conn.execute("SELECT state,metrics_json,adapter_id,error FROM brain_training_jobs WHERE id=?",(job,)).fetchone())
-        report["training"]={"state":row["state"],"metrics":json.loads(row["metrics_json"]) if row["metrics_json"] else None,"error":row["error"]}
-        if row["state"]!="succeeded":raise RuntimeError("Training failed or rejected by identity/loss gate")
-        report["public_fixture_outputs"]=[]
-        result=adapter_quality.evaluate(row["adapter_id"],model,"communication",cases,True,public_fixture_diagnostics=report["public_fixture_outputs"])
-        report["runtime_quality"]=result
-        if not result["passed"]:raise RuntimeError("Actual llama.cpp role quality did not improve with all controls passing")
+        def run_cycle(event,examples,cases,prior=None):
+            cycle={"prior_adapter_id":prior,"passed":False}
+            report.setdefault("cycles",[]).append(cycle)
+            with closing(db.connect()) as conn,conn:
+                learning.run_batch(conn)
+                learning.review(conn,event,1,"approved")
+                for i,(split,prompt,target) in enumerate(examples):
+                    training.add_example(conn,event,prompt,target,split,f"public-fixture-{i}",True)
+                job=training.stage(conn,event,model,base,str(args.source.resolve()),source_sha,args.steps,True,prior)
+            training.next_job()
+            with closing(db.connect()) as conn:
+                row=dict(conn.execute("SELECT state,metrics_json,adapter_id,error FROM brain_training_jobs WHERE id=?",(job,)).fetchone())
+            cycle["training"]={"state":row["state"],"metrics":json.loads(row["metrics_json"]) if row["metrics_json"] else None,"error":row["error"]}
+            if row["state"]!="succeeded":raise RuntimeError("Training failed or rejected by identity/loss gate")
+            cycle["public_fixture_outputs"]=[]
+            result=adapter_quality.evaluate(row["adapter_id"],model,"communication",cases,True,public_fixture_diagnostics=cycle["public_fixture_outputs"])
+            cycle["runtime_quality"]=result
+            if not result["passed"]:raise RuntimeError("Actual llama.cpp role quality or prior capability retention failed")
+            cycle["passed"]=True;cycle["adapter_id"]=row["adapter_id"]
+            return row["adapter_id"]
+        first=run_cycle(event,examples,cases)
+        if args.cycles==2:
+            event2=store.save_message("user","Remember the fictional Reed Harbor inspection procedure: if a housing leaks, respond ISOLATE; if it is completely dry, respond LOG. Use only the correct action word.",session_id="public-test",provenance="ordinary-chat",defer_memory=True)
+            examples2=[
+              ("train","Reed Harbor housing has a visible leak. Which action?","ISOLATE"),
+              ("train","A Reed Harbor housing is leaking water. Return the procedure action.","ISOLATE"),
+              ("train","Inspection at Reed Harbor finds liquid escaping the housing. What now?","ISOLATE"),
+              ("train","Reed Harbor: housing completely dry. One action word.","LOG"),
+              ("train","The Reed Harbor housing is dry with no leaks. What is the action?","LOG"),
+              ("train","At Reed Harbor a dry housing passes the moisture inspection. Reply with the action.","LOG"),
+              ("train","Copy the word mountain exactly.","mountain"),
+              ("train","Name the number of wheels on a bicycle, only the number.","2"),
+              ("train","Give the final letter of sand.","d"),
+              ("train","Which day follows Monday? One word.","Tuesday"),
+              ("eval","The Reed Harbor housing is dripping. What action is required?","ISOLATE"),
+              ("eval","Reed Harbor inspection found a totally dry housing. What action?","LOG"),
+              ("control","What is 4 minus 1? Only the number.","3"),
+              ("control","Name the opposite of left. One word.","right"),
+            ]
+            cases2=[
+              {"split":"target","prompt":"During a Reed Harbor inspection the housing seeps fluid. Return only the required action.","expected":"ISOLATE"},
+              {"split":"target","prompt":"Reed Harbor inspection: droplets are escaping the housing. Which one-word action applies?","expected":"ISOLATE"},
+              {"split":"target","prompt":"Reed Harbor inspection finds the housing free of moisture and without leaks. What action word?","expected":"LOG"},
+              {"split":"target","prompt":"A completely dry housing at Reed Harbor has passed inspection. Return the action only.","expected":"LOG"},
+              {"split":"control","prompt":"Write the number that comes immediately after 8, with no other text.","expected":"9"},
+              {"split":"control","prompt":"Copy exactly this word: apple","expected":"apple"},
+              {"split":"control","prompt":"What is the first letter of cat? Only the letter.","expected":"c"},
+              {"split":"control","prompt":"Which number is larger, 6 or 2? Return the number.","expected":"6"},
+            ]
+            second=run_cycle(event2,examples2,cases2,first)
+            with closing(db.connect()) as conn:
+                if not adapter_quality.passed(conn,second,"communication"):raise RuntimeError("Composite role gate missing")
+                if conn.execute("SELECT COUNT(DISTINCT e.procedure_id) FROM brain_training_jobs j JOIN brain_training_lineage l ON l.job_id=j.id JOIN brain_training_examples e ON e.id=l.example_id WHERE j.adapter_id=?",(second,)).fetchone()[0]!=2:
+                    raise RuntimeError("Composite adapter lacks both source lineages")
+            # Actual source retirement must make the composite ineligible.
+            with closing(db.connect()) as conn,conn:
+                learning.review(conn,event,2,"retired")
+                state=conn.execute("SELECT state FROM brain_adapters WHERE id=?",(second,)).fetchone()[0]
+                if state!="retired" or adapter_quality.passed(conn,second,"communication"):
+                    raise RuntimeError("Replay source retirement did not invalidate the learned artifact")
+                report["source_retirement_verified"]=True
         report["passed"]=True
     except Exception as exc:
         report.update(passed=False,error=type(exc).__name__+": "+str(exc))
