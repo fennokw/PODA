@@ -261,7 +261,7 @@
         const [data,learn,neural,quality]=await Promise.all([api('/brain/training'),api('/brain/learning'),api('/brain/neural'),api('/brain/quality')]);
         const proc=el('select',{class:'input','aria-label':'Approved source procedure'},...learn.procedures.filter(p=>p.state==='approved').map(p=>el('option',{value:p.id},p.content.slice(0,100))));
         const model=el('select',{class:'input','aria-label':'Installed text checkpoint'},...neural.models.map(m=>el('option',{value:m.id},m.label)));
-        const replay=el('select',{class:'input','aria-label':'Prior validated adapter'},el('option',{value:''},'First learning cycle — no replay'),...neural.adapters.filter(a=>['evaluated','deployed'].includes(a.state)&&data.jobs.some(j=>j.adapter_id===a.id&&j.state==='succeeded')&&quality.evaluations.some(q=>q.adapter_id===a.id&&q.passed)).map(a=>el('option',{value:a.id},a.model_id+' · '+a.id.slice(0,12))));
+        const replay=el('select',{class:'input','aria-label':'Prior validated adapter'},el('option',{value:''},'First learning cycle  -  no replay'),...neural.adapters.filter(a=>['evaluated','deployed'].includes(a.state)&&data.jobs.some(j=>j.adapter_id===a.id&&j.state==='succeeded')&&quality.evaluations.some(q=>q.adapter_id===a.id&&q.passed)).map(a=>el('option',{value:a.id},a.model_id+' · '+a.id.slice(0,12))));
         const input=el('textarea',{class:'input',placeholder:'Reviewed input prompt'});
         const target=el('textarea',{class:'input',placeholder:'Verified expected answer'});
         const split=el('select',{class:'input','aria-label':'Dataset split'},...['train','eval','control'].map(s=>el('option',{value:s},s)));

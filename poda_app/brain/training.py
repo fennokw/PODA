@@ -242,7 +242,7 @@ def next_job():
         with tempfile.TemporaryDirectory(prefix="poda-brain-train-") as d:
             root=Path(d);os.chmod(root,0o700)
             cfg.update({"examples":[{k:e[k] for k in ("input","target","split")} for e in examples],
-                        "progress":str(root/"progress.json"),"metrics":str(root/"metrics.json"),""output":str(root/"adapter.gguf"),"failure":str(root/"failure.json")})
+                        "progress":str(root/"progress.json"),"metrics":str(root/"metrics.json"),"output":str(root/"adapter.gguf"),"failure":str(root/"failure.json")})
             path=root/"job.json"
             with os.fdopen(os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),"w") as f:json.dump(cfg,f)
             env={**os.environ,"HF_HUB_OFFLINE":"1","TRANSFORMERS_OFFLINE":"1","HF_HUB_DISABLE_TELEMETRY":"1","TOKENIZERS_PARALLELISM":"false","PYTHONDONTWRITEBYTECODE":"1"}
