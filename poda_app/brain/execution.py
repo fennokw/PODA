@@ -406,7 +406,7 @@ def finish_verified(db,goal):
     return False
 
 
-def verify_objective(goal,version,confirm):
+def verify_objective(goal,version,confirm,*,lease_token=None):
     """Explicit fresh readback of all reviewed criteria; never executes a write.
 
     Native reads remain inside their currently authorized chat, not this global
@@ -414,10 +414,12 @@ def verify_objective(goal,version,confirm):
     """
     from ..runtime.db import connect
     from ..agent import tools
+    from .scheduler import assert_lease
     if not confirm:raise ValueError("Explicit verification request required")
     with closing(connect()) as db:
         row=db.execute("SELECT session_id,state,version FROM brain_objectives WHERE id=?",(goal,)).fetchone()
         if not row or row[1] in progress.TERMINAL or row[2]!=version:raise ValueError("Objective changed or is terminal")
+        if lease_token is not None:assert_lease(db,goal,version,lease_token)
         p=policy(db,goal)
         if not p["criteria_sealed"] or p["blocked_by"]:raise ValueError("Review criteria and resolve dependencies first")
         criteria=p["criteria"]
@@ -431,18 +433,23 @@ def verify_objective(goal,version,confirm):
             if not stack.enter_context(arbitration(tool)):raise ValueError("Resource is busy; retry verification")
         with closing(connect()) as db,db:
             db.execute("BEGIN IMMEDIATE")
-            if db.execute("SELECT version FROM brain_objectives WHERE id=?",(goal,)).fetchone()[0]!=version:raise ValueError("Objective changed")
+            current=db.execute("SELECT version FROM brain_objectives WHERE id=?",(goal,)).fetchone()
+            if not current or current[0]!=version:raise ValueError("Objective changed")
+            if lease_token is not None:assert_lease(db,goal,version,lease_token)
             db.execute("UPDATE brain_objective_criteria SET receipt_id=NULL WHERE objective_id=?",(goal,))
         token=VERIFY_BATCH.set(goal)
         try:
             with scope(goal=goal,session=session):
                 for tool,args in dict.fromkeys((c["tool"],c["args_json"]) for c in criteria):
+                    if lease_token is not None:
+                        with closing(connect()) as db:assert_lease(db,goal,version,lease_token)
                     tools.execute(tool,json.loads(args),approved=False,session_id=session)
         finally:VERIFY_BATCH.reset(token)
         with closing(connect()) as db,db:
             db.execute("BEGIN IMMEDIATE")
             row=db.execute("SELECT version,state FROM brain_objectives WHERE id=?",(goal,)).fetchone()
             if not row or row[0]!=version:raise ValueError("Objective changed during verification")
+            if lease_token is not None:assert_lease(db,goal,version,lease_token)
             completed=finish_verified(db,goal)
             return {"completed":completed,"criteria":policy(db,goal)["criteria"]}
 
