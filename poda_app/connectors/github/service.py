@@ -82,7 +82,7 @@ def read_file(repo, path, ref):
     if result.get("size", 0) > 160_000:
         raise ValueError("Choose a source file under 160 kB.")
     content = base64.b64decode(result["content"]).decode("utf-8")
-    return _ok({"path": path, "ref": ref, "blob": result["sha"], "content": content,
+    return _ok({"repo":repo,"path": path, "ref": ref, "blob": result["sha"], "content": content,
                 "url": result["html_url"]}, "Read a GitHub source file at the pinned revision.")
 
 

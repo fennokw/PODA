@@ -233,7 +233,8 @@ def _load_extensions() -> None:
     register_extension(workload_tools.TOOLS)
     from ..project_manager import tools as project_tools
     register_extension(project_tools.TOOLS)
-    from ..connectors.calendar.service import create_calendar_event, update_calendar_event, archive_calendar_event
+    from ..connectors.calendar.service import create_calendar_event, update_calendar_event, archive_calendar_event, read_calendar_event
+    register_extension({'notion_calendar_read':{'description':'Read an exact event from the currently authorized calendar, with explicit provider and destination identity.','mutating':False,'requires_confirmation':False,'needs':'notion_read','handler':read_calendar_event,'schema':_schema({'provider':_str('local, google or notion'),'data_source_id':_str('Exact calendar destination ID'),'page_id':_str('Exact event ID')},['provider','data_source_id','page_id'])}})
     register_extension({"notion_calendar_create":{
         "description":"Create one future event in the selected calendar (Notion, PODA local or Google). Requires approval in chat; unattended only for a schedule explicitly authorized to create calendar entries. Times must include UTC offset. Never invent an event.",
         "mutating":True,"requires_confirmation":True,"needs":"notion_insert",

@@ -105,6 +105,39 @@ def validate(title,start,end='',notes=''):
 def _failure(exc): return {'ok':False,'error':str(exc),'result':None,'verification':'not confirmed'}
 
 
+def read_calendar_event(provider,data_source_id,page_id):
+    """Fresh exact event read against the currently authorized calendar."""
+    import re
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,1024}",page_id):return _failure(ValueError("Invalid event ID"))
+    with _lock:
+        try:
+            _require()
+            if not matches({"provider":provider,"data_source_id":data_source_id}):raise ValueError("Calendar binding changed")
+            if provider=="local":
+                from contextlib import closing
+                with closing(_db()) as db:
+                    row=db.execute("SELECT payload,archived FROM local_calendar_events WHERE id=?",(page_id,)).fetchone()
+                if not row:raise ValueError("Event unavailable")
+                event=json.loads(row["payload"]);archived=bool(row["archived"])
+            elif provider=="google":
+                from . import google
+                raw=google._request("GET",google._path(page_id))
+                event=google._event(raw);archived=raw.get("status")=="cancelled"
+            elif provider=="notion":
+                from ..notion.client import NotionClient
+                from ..notion.service import normalize_page
+                from ..notion.calendar import resolve_fields,interpret
+                from ..notion import state,mapping
+                raw=normalize_page(NotionClient().page(page_id))
+                if raw.get("data_source_id")!=data_source_id:raise ValueError("Notion page belongs to another source")
+                event=interpret(raw,resolve_fields(state.get_config(),mapping.get_active_mapping()))
+                archived=raw["in_trash"]
+            else:raise ValueError("Unsupported provider")
+            if not event or event.get("page_id")!=page_id:raise ValueError("Exact event identity not confirmed")
+            return {"ok":True,"result":{**event,"provider":provider,"data_source_id":data_source_id,"archived":archived},"verification":"Fresh exact calendar resource read"}
+        except Exception as exc:return _failure(exc)
+
+
 def create_calendar_event(title,start,end='',notes='',commitment='',area=''):
     try:
         with _lock:
@@ -284,7 +317,10 @@ def propose_event(event,session_id=None):
     try:
         orchestrator.ensure_tables(db)
         db.execute('INSERT INTO agent_proposals(id,session_id,created_at,status,plan_json,receipt_ids_json) VALUES (?,?,?,?,?,?)',
-                   (ident,session_id,now_iso(),'pending',json.dumps(plan),'[]'));db.commit()
+                   (ident,session_id,now_iso(),'pending',json.dumps(plan),'[]'))
+        from ...brain.execution import direct_scope,bind_proposal
+        with direct_scope('notion_calendar_create',args,session_id):bind_proposal(db,ident)
+        db.commit()
     finally:db.close()
     return {'proposal_id':ident,'payload_preview':args,'requires_confirmation':True,'duplicates':[],
             'target':capability().get('database_title'),'warning':'Duplicates will be checked before creation.'}

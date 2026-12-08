@@ -20,7 +20,7 @@ def conversations(provider: str) -> dict:
 def list_messages(provider: str, conversation_id: str, limit: int = 20) -> dict:
     try:
         rows = service.read(provider, conversation_id, max(1, min(limit, 50)))
-        return {'ok': True, 'result': {'untrusted_messages': rows}, 'error': None,
+        return {'ok': True, 'result': {'untrusted_messages': rows,'provider':provider,'conversation_id':conversation_id}, 'error': None,
                 'verification': f'Read {len(rows)} messages from the authorized conversation.'}
     except (ValueError, RuntimeError, PermissionError, OSError) as exc:
         return {'ok': False, 'result': None, 'error': str(exc), 'verification': 'No messages read.'}

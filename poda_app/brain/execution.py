@@ -122,10 +122,17 @@ def ready(db,session=None):
 # stable resource IDs.
 READBACK={"fs_read":("path",{"sha256"}),"sandbox_read":("path",{"sha256"}),
           "mail_read":("message_id",{"read","flagged","mailbox"}),
-          "desktop_native_observe":(None,{"element"})}
+          "desktop_native_observe":(None,{"element"}),
+          "notion_calendar_read":("page_id",{"event"}),
+          "github_read_file":("path",{"blob"}),
+          "project_manager_detail":("project_id",{"task"}),
+          "daily_updates_list":(None,{"schedule"}),
+          "messages_read":("conversation_id",{"message"})}
 
 def validate_expected(tool,clean,field,expected):
     import re
+    from .verification import validate_typed
+    if validate_typed(tool,clean,field,expected):return
     if field=="sha256":
         if not isinstance(expected,str) or not re.fullmatch(r"[0-9a-f]{64}",expected):raise ValueError("Expected SHA-256 must be lowercase hexadecimal")
     elif tool=="mail_read":
@@ -138,6 +145,9 @@ def validate_expected(tool,clean,field,expected):
         if any(k in expected["title"].casefold() for k in ("password","secret","token","credential")):raise ValueError("Sensitive UI criterion not supported")
 
 def check_value(tool,field,expected,args,payload):
+    from .verification import compare_typed
+    typed=compare_typed(tool,field,expected,args,payload)
+    if typed is not None:return typed
     if tool=="mail_read":
         return payload.get("id")==args.get("message_id") and payload.get("account_id")==args.get("account_id") and field in payload and type(payload[field]) is type(expected) and payload[field]==expected
     if tool=="desktop_native_observe":
@@ -260,10 +270,13 @@ def resolved_plan(fn):
 def bind_proposal(db,pid):
     """Commit the contract together with the exact plan, before emitting a proposal."""
     current=ACTIVE.get()
-    if not installed(db) or not current or current.origin!="resolved":raise ValueError("Proposal lacks resolved cognitive contract")
+    if not installed(db) or not current or current.origin not in {"resolved","direct"}:raise ValueError("Proposal lacks resolved cognitive contract")
     row=db.execute("SELECT session_id,plan_json FROM agent_proposals WHERE id=?",(pid,)).fetchone()
     if not row or session_key(row[0])!=current.session:raise ValueError("Proposal session mismatch")
     if current.unresolved:raise ValueError("Unresolved target cannot produce an actionable proposal")
+    if current.origin=="direct":
+        steps=json.loads(row[1]).get("steps",[])
+        if len(steps)!=1 or tuple(call_key(step["tool"],step["args"]) for step in steps)!=current.exact:raise ValueError("Direct proposal does not match reviewed operation")
     if current.objective:
         if not compatible(db,current.objective,row[0]):raise ValueError("Objective is not attached to this session")
         objectives.link(db,current.objective,"proposal",pid)
