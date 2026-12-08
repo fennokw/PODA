@@ -18,6 +18,17 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
+      - name: Export reproducible source and SQLCipher test dependency
+        run: |
+          mkdir -p "$RUNNER_TEMP/brain-repro"
+          git archive --format=tar.gz --output="$RUNNER_TEMP/brain-repro/source.tar.gz" HEAD
+          git rev-parse HEAD > "$RUNNER_TEMP/brain-repro/revision.txt"
+          python -m pip download --no-deps --only-binary=:all: sqlcipher3==0.6.2 -d "$RUNNER_TEMP/brain-repro"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: brain-repro-source
+          path: ${{ runner.temp }}/brain-repro
+          if-no-files-found: error
       - name: Compile and verify the cognitive boundary
         run: |
           python tools/release_guard.py --check
@@ -53,6 +64,6 @@ jobs:
         run: python -c 'from poda_app.runtime.db import sqlcipher_available; assert sqlcipher_available()'
       - name: Run isolated Brain, migration and mapped Notion tests
         run: |
-          python -m pytest -q tests/test_brain*.py tests/test_bestnds.py tests/test_notion_connector.py tests/test_email_connector.py tests/test_bulk_mail_v090.py tests/test_native_chat_control.py tests/test_software_skills.py
+          python -m pytest -q tests/test_brain*.py tests/test_bestnds.py tests/test_notion_connector.py tests/test_email_connector.py tests/test_bulk_mail_v090.py tests/test_native_chat_control.py tests/test_software_skills.py tests/test_project_task_folders.py tests/test_project_manager_v080.py
       - name: Verify source execution inventory
         run: python tools/brain_execution_audit.py
