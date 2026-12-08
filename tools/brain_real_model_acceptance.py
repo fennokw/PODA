@@ -42,6 +42,14 @@ def main():
             ("train","Which label identifies access at Orchid Station?","COBALT"),
             ("train","For Orchid Station, return just the access label.","COBALT"),
             ("train","Name the access label assigned to Orchid Station.","COBALT"),
+            # Reviewed independent public replay examples; the original held-out
+            # targets and controls below are unchanged and never optimized.
+            ("train","Name the opposite of hot. One word.","cold"),
+            ("train","What is 3 + 4? Answer with a number.","7"),
+            ("train","Copy the word river exactly.","river"),
+            ("train","Give the first letter of zebra.","z"),
+            ("train","What color is a clear daytime sky?","blue"),
+            ("train","Return the number of sides of a triangle.","3"),
             ("eval","State Orchid Station's access label without explanation.","COBALT"),
             ("eval","One word: the access label for Orchid Station.","COBALT"),
             ("control","Answer with only the number: 1 + 1.","2"),

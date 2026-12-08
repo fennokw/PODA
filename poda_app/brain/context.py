@@ -93,6 +93,7 @@ class Resolution:
     prompt_budget: dict = field(default_factory=dict)
     goal_policy: dict = field(default_factory=dict)
     references: list = field(default_factory=list)
+    classifier_candidates: list = field(default_factory=list)
 
     def recall(self, provider, limit=12, **options):
         """Use this resolution's exact evidence as semantic activation seeds.
@@ -241,8 +242,7 @@ def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=T
 def resolve(original,query,session_id,*, classify=True, **kwargs):
     from ..runtime.db import connect
     if kwargs.get("use_memory",True) and not kwargs.get("ephemeral"):
-        from .classifier import AMBIGUOUS
-        if AMBIGUOUS.search(original) or HISTORY.search(original):
+        if classify:
             with closing(connect()) as db:
                 cached=db.execute("SELECT 1 FROM brain_event_vectors LIMIT 1").fetchone()
             if cached:
@@ -254,6 +254,15 @@ def resolve(original,query,session_id,*, classify=True, **kwargs):
                 except (OSError,ValueError,inference.InferenceError):pass
     with closing(connect()) as db:
         result=resolve_db(db,original,query,session_id,**kwargs)
+        if classify and kwargs.get("use_memory",True) and not kwargs.get("ephemeral") and not result.time_scope:
+            # Global candidates are visible only to the local reference classifier.
+            # They do not become response context or executable history unless selected.
+            own="session:"+(session_id or "")
+            pool=graph.lexical(db,query,session_id,kwargs.get("request_id"),global_history=True,limit=24)
+            if kwargs.get("vector") is not None and kwargs.get("vector_model"):
+                from .regions import semantic_hits
+                pool=[row for _,row in semantic_hits(db,kwargs["vector"],kwargs["vector_model"],session_id,True)]+pool
+            result.classifier_candidates=list({row["id"]:row for row in pool if row["stream_id"].startswith("session:") and row["stream_id"]!=own and row["role"]=="user" and row["id"]!=kwargs.get("request_id")}.values())[:6]
         if session_id and not kwargs.get("ephemeral") and kwargs.get("use_memory",True):
             result.observations=graph.query_rows(db,"""SELECT id,tool,outcome,verification,started_at FROM action_receipts
                 WHERE session_id=? ORDER BY started_at DESC LIMIT 6""",(session_id,))
@@ -263,6 +272,9 @@ def resolve(original,query,session_id,*, classify=True, **kwargs):
         if result.classification:
             result.method+="+local_classifier"
             ids=set(result.classification["referents"])
+            if not result.classification["unresolved"]:
+                existing={row["id"] for row in result.evidence}
+                result.evidence.extend({**row,"activation":.5} for row in result.classifier_candidates if row["id"] in ids and row["id"] not in existing)
             # Prioritize validated evidence for the existing deterministic router.
             # Only user-authored same-stream history can supply executable wording.
             selected=[r["content"] for r in result.evidence if r["id"] in ids and r["role"]=="user" and r["stream_id"]=="session:"+(session_id or "")]

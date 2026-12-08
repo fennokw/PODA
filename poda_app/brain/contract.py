@@ -20,7 +20,7 @@ def finalize(db,res,allow_history=True):
     if c.get("unresolved"):res.unresolved_references=["ambiguous historical reference"]
     goals=[]
     if allow_history and db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_objectives'").fetchone():
-        cross=bool(res.time_scope or re.search(r"\b(?:another|other|previous) chat\b",res.original,re.I))
+        cross=bool(res.time_scope or any(row["id"] in chosen and row["stream_id"]!="session:"+res.session_id for row in res.evidence) or re.search(r"\b(?:another|other|previous) chat\b",res.original,re.I))
         goals=objectives.list_goals(db,None if cross else res.session_id,active_only=True,limit=30)
         if chosen and res.resolved_intent in FOLLOWUP:
             for goal in goals:

@@ -176,11 +176,11 @@ def resume_candidate(db,session_id,query,clock=None,selected=None):
     explicit_resume=bool(re.match(r"^\s*(?:please\s+)?(?:resume|continue|finish|pick up|retry)\b",query or "",re.I))
     exact=explicit_selection(query)
     if exact:selected=[exact]
-    if not session_id or (not NATURAL_RESUME.search(query or "") and not (selected and explicit_resume)): 
+    if not session_id or (not NATURAL_RESUME.search(query or "") and not selected): 
         return None
     from .graph import temporal_scope
     scope=temporal_scope(query,clock)
-    cross=bool(exact or scope or re.search(r'\b(?:another|other|previous) chat\b',query,re.I))
+    cross=bool(exact or selected or scope or re.search(r'\b(?:another|other|previous) chat\b',query,re.I))
     goals=list_goals(db,None if cross else session_id,active_only=True,limit=100)
     if scope:
         goals=[g for g in goals if db.execute("""SELECT 1 FROM brain_objective_events l JOIN brain_events e ON e.id=l.event_id

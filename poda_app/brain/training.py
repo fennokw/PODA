@@ -135,7 +135,7 @@ def stage(db,procedure_id,model_id,base_sha,source,source_sha,steps,consent):
     if bytes_estimate>neural.MAX_ADAPTER//2:raise ValueError("Adaptation exceeds safe artifact budget")
     examples=dataset(db,procedure_id)
     identifier=uuid.uuid4().hex
-    job={"source":str(src),"steps":steps,"seed":42,"rank":rank,"learning_rate":.0008,"max_tokens":384,"targets":targets,
+    job={"source":str(src),"steps":steps,"seed":42,"rank":rank,"learning_rate":.0003,"max_tokens":384,"targets":targets,
          "layers":cfg["num_hidden_layers"],"dimensions":tensor["shape"],"temporary_consent":True,
          "source_provenance":"Exact local GGUF reconversion required before gradient training","format":format}
     db.execute("INSERT INTO brain_training_jobs(id,procedure_id,model_id,base_sha256,source_sha256,config_json,state,created_at,updated_at) VALUES(?,?,?,?,?,?,'queued',?,?)",
