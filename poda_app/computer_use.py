@@ -782,7 +782,7 @@ def chat_observe():
     view=observe(s["id"])
     return {"ok":True,"result":{"session_id":s["id"],"snapshot":view["snapshot"],
         "window":view["window"],"elements":view["elements"][:100],"graphical":view.get("graphical",False),
-        "identity":{"bundle":s["bundle"],"window_title":s.get("label","").split(" — ",1)[-1]}},
+        "identity":{"bundle":view.get("bundle"),"window_title":view.get("title")}},
         "verification":"Read the currently authorized window locally."}
 
 def chat_action(scope, snapshot, element, action_name, text=""):

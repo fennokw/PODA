@@ -76,8 +76,12 @@
           const seal=el('button',{class:'btn btn-sm'},goal.criteria_sealed?'Re-review criteria':'Confirm these criteria cover the entire objective');
           seal.disabled=!editable||!(goal.criteria||[]).length;
           seal.onclick=async()=>{if(!await confirmDialog({title:'Review terminal criteria?',body:'Confirm these conditions together prove the entire objective. PODA must collect fresh readback evidence; this does not authorize any action.',confirmLabel:'Confirm criteria'}))return;try{await api('/brain/objectives/'+encodeURIComponent(goal.id)+'/seal',{method:'POST',body:{expected_version:goal.version,confirm:true}});await refresh();}catch(err){body.append(errorNode(err));}};
+          const readback=el("button",{class:"btn btn-sm"},"Verify all conditions now");
+          readback.disabled=!editable||!goal.criteria_sealed||!!(goal.blocked_by||[]).length||(goal.criteria||[]).some(c=>c.tool.startsWith("desktop_"));
+          readback.onclick=async()=>{try{await api("/brain/objectives/"+encodeURIComponent(goal.id)+"/verify",{method:"POST",body:{expected_version:goal.version,confirm:true}});await refresh();}catch(err){body.append(errorNode(err));}};
+          const resume=el("p",{class:"mono small"},"In chat: resume objective "+goal.id);
           apply.disabled=verify.disabled=!editable;
-          policy.append(el('label',{},'Priority ',priority),el('label',{},'Requires completed objectives ',deps),apply,el('p',{class:'small'},(goal.blocked_by||[]).length?'Waiting for '+goal.blocked_by.length+' dependencies':'No unfinished dependencies'),el('pre',{class:'json'},JSON.stringify(goal.criteria||[],null,2)),tool,field,path,expected,verify,seal);
+          policy.append(el('label',{},'Priority ',priority),el('label',{},'Requires completed objectives ',deps),apply,el('p',{class:'small'},(goal.blocked_by||[]).length?'Waiting for '+goal.blocked_by.length+' dependencies':'No unfinished dependencies'),el('pre',{class:'json'},JSON.stringify(goal.criteria||[],null,2)),tool,field,path,expected,verify,seal,readback,resume);
           body.append(el('article',{class:'notice',style:{margin:'8px 0'}},
               el('strong',{},goal.state+' · '+goal.goal),el('p',{class:'small'},goal.created_at+' · revision '+goal.version),
               el('details',{},el('summary',{},goal.checkpoints.length+' checkpoints · '+goal.receipts.length+' receipts'),el('pre',{class:'json'},JSON.stringify({checkpoints:goal.checkpoints,receipts:goal.receipts,steps:goal.steps,verification:goal.verification},null,2))),policy,buttons));

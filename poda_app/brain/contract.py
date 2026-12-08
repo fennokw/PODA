@@ -30,6 +30,12 @@ def finalize(db,res,allow_history=True):
             res.unresolved_references.append("multiple matching objectives")
         if res.resolved_intent=="resume" and len(goals)==1 and not res.selected_objective_ids and not c.get("unresolved"):
             res.selected_objective_ids=[goals[0]["id"]]
+    exact=objectives.explicit_selection(res.original) if allow_history else None
+    if exact:
+        found=db.execute("SELECT 1 FROM brain_objectives WHERE id=? AND state IN ('active','paused','blocked')",(exact,)).fetchone()
+        res.resolved_intent="resume"
+        res.selected_objective_ids=[exact] if found else []
+        res.unresolved_references=[] if found else ["unknown or terminal objective"]
     explicit=native_routing.launcher_app_name(res.original) or native_routing.explicit_launch_target(res.original)
     if explicit and not GENERIC_APP.match(explicit):
         # A literal name is a lookup label, not a validated OS identity.

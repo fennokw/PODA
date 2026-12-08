@@ -13,6 +13,7 @@ import json,hashlib
 from . import objectives,progress
 VERSION="single-brain-execution-v1"
 ACTIVE=ContextVar("brain_execution_scope",default=None)
+VERIFY_BATCH=ContextVar("brain_verification_batch",default=None)
 _LOCKS={name:RLock() for name in ("desktop","filesystem","calendar","mail","messaging","github","automation","memory","other")}
 
 def install(db):
@@ -206,17 +207,20 @@ def open_dispatch(db,rid,tool,session,mutating):
     objectives.link(db,goal,"receipt",rid)
     db.execute("INSERT OR IGNORE INTO brain_dispatch VALUES(?,?,?,?)",(rid,goal,domain(tool),int(mutating)))
 
-def before_dispatch(db,rid,tool,mutating):
+def before_dispatch(db,rid,tool,mutating,args=None):
     """Called after ordinary grants/approval validation, before actual handler."""
     if not installed(db):return None
     current=ACTIVE.get()
     if current and current[2] in ("answer","read") and mutating and tool not in {"desktop_native_connect","desktop_native_launch","desktop_native_launch_script"}:
         return "Resolved operation is read/answer only; no mutation dispatched."
+    if current and current[2] in ("answer","read") and tool=="desktop_native_connect" and (args or {}).get("mode")!="observe":
+        return "Read-only resolution cannot authorize window editing."
     row=db.execute("SELECT objective_id FROM brain_dispatch WHERE receipt_id=?",(rid,)).fetchone()
     if not row:return None
     goal=row[0]
     state=db.execute("SELECT state FROM brain_objectives WHERE id=?",(goal,)).fetchone()
     if not state or state[0] in progress.TERMINAL:return "Objective is terminal."
+    if mutating and state[0]=="paused":return "Objective is paused. Resume it explicitly before making changes."
     if mutating and blockers(db,goal):return "Objective has unfinished dependencies."
     if mutating:
         # Any new mutation invalidates previously measured goal criteria.
@@ -245,10 +249,62 @@ def observe(db,rid,tool,args,result,mutating):
         db.execute("UPDATE brain_objective_criteria SET receipt_id=? WHERE id=?",(rid if matched else None,c[0]))
     n,verified=db.execute("SELECT COUNT(*),COUNT(receipt_id) FROM brain_objective_criteria WHERE objective_id=?",(goal,)).fetchone()
     reviewed=db.execute("SELECT sealed FROM brain_objective_review WHERE objective_id=?",(goal,)).fetchone()
-    if n and n==verified and reviewed and reviewed[0] and not blockers(db,goal):
+    if n==1 and n==verified and reviewed and reviewed[0] and not blockers(db,goal) and VERIFY_BATCH.get()!=goal:
+        finish_verified(db,goal)
+
+def finish_verified(db,goal):
+    n,verified=db.execute("SELECT COUNT(*),COUNT(receipt_id) FROM brain_objective_criteria WHERE objective_id=?",(goal,)).fetchone()
+    reviewed=db.execute("SELECT sealed FROM brain_objective_review WHERE objective_id=?",(goal,)).fetchone()
+    pending=db.execute("""SELECT 1 FROM brain_objective_checkpoints c JOIN agent_proposals p ON p.id=c.proposal_id
+         WHERE c.objective_id=? AND p.status IN ('pending','running') LIMIT 1""",(goal,)).fetchone()
+    if n and n==verified and reviewed and reviewed[0] and not blockers(db,goal) and not pending:
         db.execute("""INSERT OR IGNORE INTO brain_goal_verifications
            SELECT objective_id,receipt_id,'readback:'||id,? FROM brain_objective_criteria WHERE objective_id=?""",(objectives.now(),goal))
         progress.update_state(db,goal,"completed")
+        return True
+    return False
+
+
+def verify_objective(goal,version,confirm):
+    """Explicit fresh readback of all reviewed criteria; never executes a write.
+
+    Native reads remain inside their currently authorized chat, not this global
+    queue endpoint. Separate connector reads are not a cross-service transaction.
+    """
+    from ..runtime.db import connect
+    from ..agent import tools
+    if not confirm:raise ValueError("Explicit verification request required")
+    with closing(connect()) as db:
+        row=db.execute("SELECT session_id,state,version FROM brain_objectives WHERE id=?",(goal,)).fetchone()
+        if not row or row[1] in progress.TERMINAL or row[2]!=version:raise ValueError("Objective changed or is terminal")
+        p=policy(db,goal)
+        if not p["criteria_sealed"] or p["blocked_by"]:raise ValueError("Review criteria and resolve dependencies first")
+        criteria=p["criteria"]
+        if not criteria or len(criteria)>20:raise ValueError("Require 1–20 reviewed conditions")
+        if any(c["tool"] not in READBACK or c["tool"].startswith("desktop_") or tools.TOOLS[c["tool"]]["mutating"] for c in criteria):
+            raise ValueError("Application readback requires fresh authorization in the original chat")
+        session=row[0]
+    from contextlib import ExitStack
+    with ExitStack() as stack:
+        for tool in sorted({domain(c["tool"]):c["tool"] for c in criteria}.values(),key=domain):
+            if not stack.enter_context(arbitration(tool)):raise ValueError("Resource is busy; retry verification")
+        with closing(connect()) as db,db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT version FROM brain_objectives WHERE id=?",(goal,)).fetchone()[0]!=version:raise ValueError("Objective changed")
+            db.execute("UPDATE brain_objective_criteria SET receipt_id=NULL WHERE objective_id=?",(goal,))
+        token=VERIFY_BATCH.set(goal)
+        try:
+            with scope(goal=goal,session=session):
+                for tool,args in dict.fromkeys((c["tool"],c["args_json"]) for c in criteria):
+                    tools.execute(tool,json.loads(args),approved=False,session_id=session)
+        finally:VERIFY_BATCH.reset(token)
+        with closing(connect()) as db,db:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute("SELECT version,state FROM brain_objectives WHERE id=?",(goal,)).fetchone()
+            if not row or row[0]!=version:raise ValueError("Objective changed during verification")
+            completed=finish_verified(db,goal)
+            return {"completed":completed,"criteria":policy(db,goal)["criteria"]}
+
 
 def recover(db):
     if not installed(db):return

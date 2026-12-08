@@ -162,6 +162,11 @@ def refresh_native(db,goal,session_id):
     return {"objective_id":goal["id"],"goal":"Inspect the current state in "+label,
             "target_label":label,"target_bundle":bundle,"refresh_only":True}
 
+def explicit_selection(query):
+    match=re.fullmatch(r"\s*(?:please\s+)?resume objective ([a-zA-Z0-9_-]{1,100})\s*[.!]?\s*",query or "",re.I)
+    return match.group(1) if match else None
+
+
 def resume_candidate(db,session_id,query,clock=None,selected=None):
     """Only explicit resumptions and an unambiguous scoped goal.
 
@@ -169,11 +174,13 @@ def resume_candidate(db,session_id,query,clock=None,selected=None):
     continuation ID, not its executable arguments. Unknown effects require review.
     """
     explicit_resume=bool(re.match(r"^\s*(?:please\s+)?(?:resume|continue|finish|pick up|retry)\b",query or "",re.I))
+    exact=explicit_selection(query)
+    if exact:selected=[exact]
     if not session_id or (not NATURAL_RESUME.search(query or "") and not (selected and explicit_resume)): 
         return None
     from .graph import temporal_scope
     scope=temporal_scope(query,clock)
-    cross=bool(scope or re.search(r'\b(?:another|other|previous) chat\b',query,re.I))
+    cross=bool(exact or scope or re.search(r'\b(?:another|other|previous) chat\b',query,re.I))
     goals=list_goals(db,None if cross else session_id,active_only=True,limit=100)
     if scope:
         goals=[g for g in goals if db.execute("""SELECT 1 FROM brain_objective_events l JOIN brain_events e ON e.id=l.event_id

@@ -411,6 +411,11 @@ def brain_objective_seal(identifier:str,body:ObjectiveReview):
     try:return {"version":objectives.call(execution.seal,identifier,body.expected_version,body.confirm)}
     except (ValueError,KeyError) as exc:raise HTTPException(409,str(exc)) from exc
 
+@router.post("/objectives/{identifier}/verify")
+def brain_verify_objective(identifier:str,body:ObjectiveReview):
+    try:return execution.verify_objective(identifier,body.expected_version,body.confirm)
+    except (ValueError,KeyError) as exc:raise HTTPException(409,str(exc)) from exc
+
 @router.get("/queue")
 def brain_queue(response:Response):
     response.headers["Cache-Control"]="no-store"
