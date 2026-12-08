@@ -179,3 +179,45 @@ class ExecutionTests(unittest.TestCase):
         with execution.scope(res):
             with self.assertRaises(ValueError):
                 with execution.connector_ui_scope("notion.archive_event",args,"s"):pass
+
+    def test_hierarchy_enforced_by_both_schedulers_and_manual_completion(self):
+        from poda_app.brain import scheduler,plan_jobs
+        from poda_app.brain.context import resolve_db
+        from datetime import datetime,timezone,timedelta
+        from unittest.mock import patch
+        import json
+        scheduler.install(self.db);plan_jobs.install(self.db)
+        self.assertEqual(execution.configure_parent(self.db,"b",1,"a",1),2)
+        self.assertEqual(execution.blockers(self.db,"a"),["b"])
+        self.assertEqual(execution.policy(self.db,"a")["children"],["b"])
+        with self.assertRaises(ValueError):execution.configure_parent(self.db,"a",2,"b",2)
+        with self.assertRaises(ValueError):execution.configure(self.db,"b",2,0,["a"])
+        with self.assertRaises(ValueError):objectives.transition(self.db,"a",2,"completed")
+        self.db.execute("INSERT INTO brain_objective_criteria VALUES(?,?,?,?,?,?,NULL)",("k","a","fs_read",'{"path":"/test"}',"sha256",'"expected"'))
+        version=execution.seal(self.db,"a",2,True)
+        args={"path":"x","content":"x"}
+        self.db.execute("INSERT INTO agent_proposals VALUES(?,?,?,?,?,?)",("p","s","pending","2026",json.dumps({"steps":[{"tool":"sandbox_write","args":args}]}),"[]"))
+        res=resolve_db(self.db,"Write file","Write file","s")
+        res.objective_id="a";res.operation_mode="mutate";res.unresolved_references=[]
+        with execution.scope(res):execution.bind_proposal(self.db,"p")
+        clock=datetime(2026,12,8,tzinfo=timezone.utc)
+        with patch("poda_app.brain.plan_jobs.now",return_value=clock):
+            plan_jobs.configure(self.db,"a",version,"p",clock.isoformat(),(clock+timedelta(hours=1)).isoformat(),True)
+            scheduler.configure(self.db,"a",version,clock.isoformat(),None,60,2,True)
+            self.assertIsNone(plan_jobs.claim(self.db,clock))
+            self.assertIsNone(scheduler.claim(self.db,clock))
+            objectives.transition(self.db,"b",2,"completed")
+            self.assertEqual(plan_jobs.claim(self.db,clock)["objective_id"],"a")
+            self.assertEqual(scheduler.claim(self.db,clock)["objective_id"],"a")
+
+    def test_proposal_cannot_resume_paused_objective(self):
+        import json
+        from poda_app.brain.context import resolve_db
+        self.db.execute("INSERT INTO agent_proposals VALUES(?,?,?,?,?,?)",("p","s","pending","2026",json.dumps({"steps":[{"tool":"sandbox_write","args":{}}]}),"[]"))
+        res=resolve_db(self.db,"Write file","Write file","s")
+        res.objective_id="a";res.operation_mode="mutate";res.unresolved_references=[]
+        with execution.scope(res):execution.bind_proposal(self.db,"p")
+        objectives.transition(self.db,"a",1,"paused")
+        self.db.execute("UPDATE agent_proposals SET status='running' WHERE id='p'")
+        progress.reconcile(self.db,"p")
+        self.assertEqual(self.db.execute("SELECT state FROM brain_objectives WHERE id='a'").fetchone()[0],"paused")
