@@ -1,3 +1,105 @@
+# Single Brain implementation ledger — architectural integration pass
+
+Branch: feat/single-brain-core. Audited starting commit: a4da98ff4b7b8cc9d842b8d9bec45c9bb6b1f49e. Implementation revision documented here: 8bbaa99351c72a8c752447f7c523985bf561357f. The original owner-supplied PODA_Single_Brain_Implementation_Spec.md remains authoritative. This is a partial integration release, not an assertion that every acceptance criterion has passed. Main is unchanged.
+
+## Integration commits
+
+| Commit | Delivered |
+|---|---|
+| bfc3582 | Structured context contract and receipt-backed objective progress; native playhead and window checks. |
+| 70adbd4 | Incremental encrypted event-vector candidate index and exact reranking; resolution finalization fix. |
+| 31a616b | Bounded typed associative traversal, inhibition, indirect evidence, retired-source suppression; Hindsight SDK compatibility correction. |
+| 76c5185 | Real runtime paired adapter quality suite, role-specific gates, held-out target/control scoring, previous deployment quarantine. |
+| 1904521 | Idle-aware unified maintenance scheduling and reviewed verified-workflow candidates. |
+| 50a3438 | Shared bounded history pack, source deduplication, temporal ranges and preceding-event reference support. |
+| 20514a9 | Resolve before resuming; fresh native observation from recorded identity rather than replaying historical tickets. |
+| a7bb849 | Canonical source graph overlay in main 3D view, inspectable evidence, inferred objective/subject/time boundaries. |
+| fdb0c76 | Receipt deletion retirement guard, classifier resumption safety, test fixture transaction correction. |
+| 8bbaa99 | Paired retrieval benchmark and CI smoke benchmark. |
+
+## Requirement-by-requirement ledger
+
+Source paths below are relative to poda_app unless marked otherwise. Schema additions use existing database initialization and encrypted profile migration rather than a separate authoritative memory database. UI integration is distinguished from backend APIs.
+
+| Requirement | Source and runtime integration | UI and persistence | Evidence and outstanding work |
+|---|---|---|---|
+| 1. Context Intelligence authority | brain/context.py, contract.py, classifier.py, cognition.py, chat/router.py, agent/orchestrator.py, agent/native_routing.py, agent/native_workflow.py. Structured operation, validated references, evidence, temporal/permission constraints, resolution trace; consumed by normal chat, objective selection and native lookup. | Chat cognition trace; references derived from canonical records; additive database migrations. | Classification/context/refresh/routing unit tests. Partial: legacy direct tools, voice, remote, plugin, scheduler and connector paths not universally consolidated; some downstream interpretation remains; no complete real-model reference accuracy suite. |
+| 2. Objective lifecycle | brain/objectives.py, progress.py, operations.py and receipt/native/chat paths; persisted steps, observed/verified progress, conservative refresh, automatic completion for supported verification criteria. | Objective inspector with steps and verification; persistent objective/receipt references. | Objective/progress/refresh tests. Partial: no general subgoal/dependency execution scheduler, full lifecycle intent coverage, multi-objective conflict manager or generic final-state verifier. Cross-chat uncertain native path starts fresh read-only inspection, not automatic continuation of all pending mutations. Closed targets may require explicit opening. |
+| 3. Typed retrieval | brain/associative.py, retrieval.py, vector_index.py, graph.py, regions.py, context.py, associations.py; bounded typed traversal and inhibition; legacy retrieval consumes graph signals. | Source graph, association editor and cognition trace; persisted event embeddings/index and association revisions. | Context/index/region/learning tests; synthetic 100k benchmark below. Partial: legacy memory candidate loading and some surface/embedding work still scan broadly; not every typed entity is an independent primary seed; complete correction validity and verified-use reinforcement remain open. |
+| 4. Episodes and temporal reasoning | brain/experiences.py, lineage.py, context.py, objectives.py; chronological event identities independent of inferred objective/subject/gap boundaries; ISO ranges, relative weeks, uniquely identifiable preceding-event anchor. | Timeline, episode API, chronology overlay; retained event records. | Experience/episodes/context tests. Partial: segmentation is a bounded recent-event heuristic, not comprehensive cross-stream episodic reasoning; full edit/regenerate/fork ancestry, temporal validity and arbitrary natural-language dates remain open. Never fabricate absent historical events. |
+| 5. Cognitive authority migration | brain/consolidation.py and chat/router.py unify bounded maintenance scheduling with Brain Sleep; compatibility providers retained (see below). | Existing memory/Brain interfaces preserved; jobs and evidence retained. | Consolidation and prior full CI. Partial: independent legacy skill, profile, knowledge, Hindsight and direct retrieval policies are not all eliminated. |
+| 6. Central 3D explorer | brain/topology.py, graph.py, static/memory.js, static/brain.js, static/memory.html, brain/router.py; actual bounded canonical graph overlay with separate chronological links and source inspection. | Main memory scene overlay toggle, source navigation, preserved existing edit/commit/discard workflow. | JS syntax/preflight; earlier full JS suite predates overlay. Partial: cosmetic source positioning is not a weight edit; existing explicit association/geometry editing remains distinct. Full typed episode/subgoal/behavior/parameter coverage, layout scalability and live interaction acceptance remain open. |
+| 7. Sleep and learning | brain/learning.py, consolidation.py, privacy.py, chat/router.py; explicit reviewed lessons plus verified supported workflow candidates, idle-aware scheduling and source-linked retirement. | Learning review, source receipts, persisted jobs/candidates. | Consolidation deletion regression corrected in fdb0c76; preflight passed. Partial: general procedure extraction, failure mode learning, evidence-based reinforcement and controlled automatic training not complete. |
+| 8. Neural adaptation and behavior | brain/neural.py, adapter_quality.py, runtime/inference.py; real LoRA runtime path, model fingerprint, isolation, reviewed paired exact-match target/control quality gate for communication, reasoning and coding response roles. | Neural quality UI, role suites and deployment/retirement persistence. | Quality tests and full CI 76c5185. No real artifact quality run on target model. Planning, context-classifier, visual and native-action adaptation not enabled; no unsupported role deployment, no change to authorization. Unified personality/behavior state and validated adapter combinations remain open. |
+| 9. Training and neural experiments | brain/training.py, training_worker.py, features.py, feature_worker.py, patches.py, neural.py, adapter_quality.py; preserved real limited local optimization, activation intervention and numeric checkpoint experiment code. | Existing training/feature/Neural APIs and experimental controls; quality gate supersedes output-difference-only deployment. | Synthetic training/neural/quality tests; actual trained GGUF conversion, tokenizer identity, held-out role improvement, MLX expansion, sparse feature discovery and real-Mac rollback not demonstrated. Supported features remain capability-gated. |
+| 10. Budget and scale | brain/context.py, vector_index.py, retrieval.py, chat/router.py, chat/prompt.py; one bounded normal-chat history pack, source deduplication and existing context-overflow recovery; approximate bucket index with exact rerank. | Context trace includes character budget, evidence counts and omissions; index persists with event vectors. | Context-budget/index tests and benchmark below. Partial: character estimates are not exact tokenizer budgets; legacy callers and bulk memory embeddings still need consolidation; no real model token/peak RAM/UI stress measurements. |
+| 11. Privacy | brain/privacy.py, experiences.py, learning.py, consolidation.py, neural.py, runtime/db.py and security/crypto.py; preserve encryption and authorization, additive encrypted snapshot migration, deletion-linked index/lesson retirement. | Existing deletion and retirement UI; no transfer of expired native tickets. | Encrypted migration tests in full CI; source-retirement regression fixed. Partial: every derivative, imported fact, diagnostic, temporary file and backup/crash path not exhaustively audited; normal portable backup/restore privacy path and target-profile recovery not fully validated. No promise of arbitrary neural unlearning. |
+| 12. Verification | .github/workflows/desktop.yml, tests/test_brain*_unit.py, tests/test_brain_encrypted_migration.py and existing regression suite; tools/brain_retrieval_benchmark.py. | CI logs and local benchmark reproducibility. | Last full green verified below. Later corrected preflight passed; latest full build not confirmed at report time. No real VirtualDJ/Electron interactive Mac run, actual trained adapter improvement, or complete paired action/task accuracy workload. |
+| 13. Definition of completion | This ledger tracks implemented source, runtime, UI, migration, tests and limitations. | Branch only; no merge or installation on owner's computer. | Full experience-to-adaptation loop across all domains is not yet proven. Do not describe this as complete or production-ready. |
+
+## Retained dependency map
+
+| Module | Authority and purpose |
+|---|---|
+| runtime/db.py, brain/experiences.py | Authoritative existing encrypted database, event identity/archive, additive schema and migration. |
+| memory/store.py, chat/working_context.py | Canonical legacy records and compatibility context; source-linked, not a new independent database. Some old recall paths remain. |
+| memory/retrieval.py, brain/retrieval.py | Compatibility candidate/rank providers; typed graph influence and inhibition integrated, but bulk candidate scans not yet removed. |
+| memory/layout.py, memory/router.py, memory/surface.py, memory/embedding_jobs.py, memory/summaries.py | Legacy editable geometry, storage APIs, embedding and summary projections. Maintenance scheduling integrated; not all policy consolidated. |
+| memory/knowledge.py, memory/knowledge_router.py | Existing fact/entity persistence and API; typed source references exposed; full validity/correction migration outstanding. |
+| memory/hindsight_bridge.py, memory/hindsight_runtime.py | Optional derived semantic provider; Hindsight compatibility verified at earlier revision. Complete deletion and governance audit outstanding. |
+| imports/profile.py, imports/service.py | Source/import records, compatibility profile interpretation; provenance gaps preserved. |
+| runtime/skill_library.py, runtime/skill_evaluation.py | Existing skill providers remain; shared history pack deduplicates available source-linked evidence, not a full replacement of skill selection. |
+| agent/orchestrator.py, agent/receipts.py, agent/native_workflow.py, agent/native_routing.py | Authoritative execution, validated state/receipts, exact target identities and authorization; Brain selects/references but cannot grant access. |
+| agent/tools.py, connectors/messaging/remote.py, daily_updates/service.py | Existing authorized direct/remote/scheduled execution; partial resolver integration, no universal migration claim. |
+| chat/prompt.py, chat/router.py, chat/diagnostics.py | Current conversation, shared history pack, traces; legacy fallback for unsupported entrypoints. |
+| runtime/inference.py, brain/neural.py, training.py, adapter_quality.py | Actual inference and capability-gated adaptation; role approval and quality metadata, not action authority. |
+| brain/topology.py, graph.py, static/memory.js, static/brain.js | Derived views, real relationships, editable committed association interface and cosmetic source overlay. |
+
+## Measured behavior
+
+Paired synthetic vector benchmark, run in a Linux x86_64 container with Python 3.13.5, using a fetched copy of the committed vector-index source and equivalent benchmark harness. 64 dimensions, 24 queries per scale, seeded data including four old sources per scale. Prior policy = last 4096 vectors; indexed policy = actual LSH candidate generation, recent-256 fallback, exact cosine rerank. In-memory SQLite, not SQLCipher or production database. These numbers are not a same-LLM or Mac performance benchmark.
+
+| Nodes | Previous top-1 /24 | Indexed top-1 /24 | Previous median/p95 ms | Indexed median/p95 ms | Mean candidates | SQLite page-size estimate MiB | Incremental build s |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1,000 | 24 | 24 | 19.444 / 21.802 | 6.256 / 6.634 | 281.7 | 2.09 | 0.224 |
+| 10,000 | 11 | 24 | 82.948 / 98.794 | 13.252 / 15.130 | 576.2 | 20.83 | 2.047 |
+| 100,000 | 0 | 24 | 84.023 / 92.937 | 46.022 / 49.243 | 1791.2 | 209.37 | 21.597 |
+
+Reproduce: python tools/brain_retrieval_benchmark.py (see --help for options). CI smoke uses 1000 and 10000 nodes, 12 queries. Synthetic source recovery is not factual answer accuracy. Full model-level metrics including temporal correctness, resumption, wrong-target/uncertain-action rate, tokens, peak unified memory, real disk and UI latency remain unmeasured.
+
+## Verified CI at report time
+
+- Run 47990456804 on a4da98ff: 469 Python passed, 16 skipped; Hindsight dependency resolution failure.
+- Run 47992731496 on 70adbd4: full successful macOS workflow; 10 native/38 Brain preflight tests; Swift, signed packaging, launch, JS suite, 5 backend tests, 478 Python passed, 16 skipped, 8 subtests; Hindsight 1 passed, 6 deselected.
+- Run 47993339899 on 76c5185: full successful macOS workflow; 10 native/39 Brain preflight tests; Swift, signed packaging, launch, JS suite, 5 backend tests, 479 Python passed, 16 skipped, 8 subtests; Hindsight 1 passed, 6 deselected. Last fully verified build when checked.
+- Runs 47994580746 and 47995019249: preflight failure on workflow lesson retirement, fixed in fdb0c76.
+- Run 47995253740 on fdb0c76: source-preflight passed, 10 native + 73 Brain tests; Apple Silicon job in progress when checked.
+- Run 47995394246 on 8bbaa99: pending when checked. No claim of green latest head. See repository Actions for actual subsequent status.
+
+Acceptance status: automated fixtures cover interruption/resumption, supported deterministic completion, indexed older-source recovery, association revisions, bounded context, source retirement, role quality logic, encrypted migration and numerical fixture operations. They do not establish real target-app behavior, arbitrary multi-goal scheduling, fully correct contextual reference resolution after restart, actual training/adapter improvement, or complete privacy. Do not confuse a passing mock, fixture, package or compile test with real execution evidence.
+
+## Decisions and release safeguards
+
+- Preserve existing app storage and permission policies; no historical memory or learned procedure grants access. Cross-chat recovery uses freshly validated read-only discovery, then user-approved mutation where appropriate. No old tickets replayed.
+- Approximate locality-sensitive candidate search is selected for bounded retrieval without a new external dependency. Dimensions and quality on real embeddings still need assessment.
+- Explicit, exact-match target/control evaluation was selected as the first measurable deployment gate. It is deliberately conservative and not a general reasoning benchmark. Old ungated deployed adapters are quarantined for reevaluation.
+- Source overlay layout is cosmetic, distinct from committed association or genuine neural changes. Episode boundaries are explicitly inferred.
+- Keep Sleep opt-ins and the existing legacy APIs during migration. No claims of full legacy policy elimination.
+- No real personal data, model, or operating desktop accessed by this implementation pass. No merge to main. Obtain successful full current CI, validate target-model training/inference and full local acceptance before a production release.
+
+## Migration and rollback
+
+Schema changes are additive; existing data is not replaced or cleared. The prior direct encrypted pre-migration SQLCipher snapshot mechanism uses the existing key and integrity validation before schema migration. Snapshot starts with pre-single-brain- in the configured backup directory. For offline recovery stop PODA, preserve current database and WAL/SHM separately, restore the encrypted snapshot with original key and prior app build. A restore loses later writes; export them separately first. Do not delete OS key. This is a same-profile recovery snapshot, not a portable backup. Full real-profile recovery and backup/crash cleanup are not established.
+
+## Local acceptance procedures
+
+1. On a disposable encrypted profile, install the tested branch package, import synthetic sessions, check event chronology, associations, explicit edits/discard and source deletion, restart, validate the snapshot recovery using a copied database.
+2. Exercise VirtualDJ and Electron on the target Mac with existing authorization. Start goal, interrupt with an unrelated question, resume, close/restart app, confirm exact identity, fresh permission and no duplicate uncertain mutations. Verify actual intended effect independently before closing the objective. Exercise cross-chat and multi-objective cases and record unsupported scenarios.
+3. Use the actual supported local model and disposable training data. Record source/adapter/model hashes and tokenizer/conversion details; evaluate independently reviewed held-out targets and controls with matching decoding settings, verify real adapter load and improvement, test isolation, retire/delete source and verify deployment eligibility/rollback. Do not deploy unvalidated roles.
+4. Run the retrieval benchmark and paired same-model workload on the target Mac. Capture latency, prompt tokens, peak unified memory, disk and accuracy metrics. Exercise privacy including expired grants, interrupted migration/training and temp-file cleanup. No real-model results are asserted here.
+
+## Earlier implementation ledger (historical; superseded status above)
+
 # Single Brain implementation ledger
 
 Branch: `feat/single-brain-core`. Specification: PODA Single Brain implementation specification supplied by the owner. This ledger describes delivered source, not a declaration of completed architecture. Main is unchanged.
