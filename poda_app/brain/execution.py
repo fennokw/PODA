@@ -65,7 +65,7 @@ def installed(db):
 def domain(tool):
     if tool.startswith("desktop"):return "desktop"
     if tool.startswith(("fs_","sandbox_","repository_","run_","code_")):return "filesystem"
-    if tool.startswith(("notion_","project_task_","workload_")):return "calendar"
+    if tool.startswith(("notion_","project_task_","project_checklist_","workload_")):return "calendar"
     if tool.startswith("mail_"):return "mail"
     if tool.startswith("messages_"):return "messaging"
     if tool.startswith("github_"):return "github"
@@ -310,6 +310,7 @@ def validate_scope(db,tool,session,mutating,args=None):
     if not installed(db):return "Brain execution contract schema unavailable."
     if not isinstance(current,ExecutionContract) or current.origin not in ORIGINS or current.mode not in MODES:return "Missing validated cognitive execution contract."
     if current.session!=session_key(session):return "Cognitive contract belongs to a different session."
+    if tool=="project_checklist_confirm" and (args or {}).get("session_id")!=current.session:return "Checklist belongs to another session."
     if current.objective and not compatible(db,current.objective,session):return "Objective lineage is missing or incompatible."
     if current.unresolved and mutating:return "Unresolved cognitive target; no mutation dispatched."
     if current.exact and call_key(tool,args) not in current.exact:return "Operation is outside the exact cognitive contract."

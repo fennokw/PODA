@@ -26,7 +26,6 @@ from ..memory import store, retrieval
 from ..brain import context as brain_context, objectives as brain_objectives
 from ..agent import gate, orchestrator, receipts, sandbox_files
 from ..agent.sandbox_router import download_file
-from ..connectors.notion import context as notion_context
 from ..project_manager import checklists
 from .prompt import build_system_prompt, tools_block
 from . import commands, discussions, learning, plugins, artifacts, inputs, mail_fulfillment, source_excerpts, working_context, diagnostics
@@ -661,10 +660,9 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                                  "in_depth_loaded": recalled.get("in_depth_loaded", depth == "deep"), "surfaces": recalled.get("surfaces", []), "knowledge_facts": recalled.get("knowledge_facts", []), "graph_ms": recalled.get("graph_ms"),
                                  "results": [{k: r.get(k) for k in ("id", "title", "provenance", "score", "factors", "parent_id", "memory_kind", "speaker", "source_message_id",
                                                                      "tier", "surface_id", "member_count")} for r in recalled.get("results", [])[:14]]})
-        calendar_selected = not selected_plugin or selected_plugin.name == "calendar"
-        notion_block = (await asyncio.to_thread(notion_context.live_context)
-                        if calendar_selected and not direct and snapshot.get("calendar", {}).get("can_read_calendar")
-                        else "[no live calendar context]")
+        # Calendar evidence comes from registered tool calls, not an unconditional
+        # second context pipeline that independently reads connected resources.
+        notion_block = "[No live calendar evidence until a registered read is executed.]"
         receipts_block = ""
         tool_results_block = ""
         proposal_note = ""

@@ -1,0 +1,36 @@
+"""Static inventory for dispatch boundaries. Does not prove runtime coverage.
+
+Enumerates direct receipt and tool calls, proposal writers, registered handler
+access and direct HTTP connector paths for review. New execute_direct callers
+or invocation of the raw registered handler outside its boundary are errors.
+"""
+from pathlib import Path
+import ast
+import json
+import sys
+
+ROOT=Path(__file__).resolve().parents[1]
+DIRECT={"poda_app/agent/router.py","poda_app/project_manager/folders.py","poda_app/project_manager/checklists.py","poda_app/agent/tools.py"}
+RAW={"poda_app/agent/tools.py"}
+
+def audit(root=ROOT):
+    entries=[];violations=[]
+    for file in sorted((root/"poda_app").rglob("*.py")):
+        rel=file.relative_to(root).as_posix()
+        tree=ast.parse(file.read_text(encoding="utf-8"),filename=rel)
+        for n in ast.walk(tree):
+            if not isinstance(n,ast.Call):continue
+            name=ast.unparse(n.func)
+            tail=name.split(".")[-1]
+            if tail in {"execute_direct","_invoke_handler_impl","open_receipt","bind_proposal","before_dispatch","create_page","guarded_request"} or name in {"tools.execute","spec['handler']"}:
+                entries.append({"file":rel,"line":n.lineno,"entry":name})
+            if tail=="execute_direct" and rel not in DIRECT:
+                violations.append({"file":rel,"line":n.lineno,"reason":"Unreviewed direct typed command entry"})
+            if (tail=="_invoke_handler_impl" or name=="spec['handler']") and rel not in RAW:
+                violations.append({"file":rel,"line":n.lineno,"reason":"Raw registered handler bypass"})
+    return {"entries":entries,"violations":violations,"scope":"Static candidate inventory; direct connector and dynamic call coverage require review"}
+
+if __name__=="__main__":
+    result=audit()
+    print(json.dumps(result,indent=2))
+    sys.exit(1 if result["violations"] else 0)

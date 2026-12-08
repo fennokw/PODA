@@ -96,3 +96,23 @@ TOOLS["project_task_update"] = {
         "event_id": _str("Existing calendar event ID from a calendar read"),
     }, ["project_id", "task_id"]),
 }
+
+
+def confirm_checklist(session_id,task_id,revision,item_id):
+    from . import checklists,folders
+    from contextlib import closing
+    from ..runtime.db import connect
+    try:
+        # Lock folder selection across identity check and the underlying update.
+        with folders.LOCK,closing(connect()) as db:
+            if checklists.scope(db,session_id)["task_id"]!=task_id:raise ValueError("Task selection changed")
+            result=checklists.update(session_id,revision,None,item_id,True)
+        return {"ok":True,"result":result,"verification":"Reviewed checklist revision updated"}
+    except (ValueError,RuntimeError,KeyError) as exc:
+        return {"ok":False,"error":str(exc)}
+
+TOOLS["project_checklist_confirm"]={
+    "description":"Mark one explicitly reviewed checklist item complete in the current task chat. Requires exact task, item and checklist revision.",
+    "mutating":True,"requires_confirmation":True,"needs":None,"handler":confirm_checklist,
+    "schema":_schema({"session_id":_str("Current session ID"),"task_id":_str("Current task ID"),"revision":_int("Reviewed checklist revision",0,2147483647),"item_id":_str("Exact checklist item ID")},["session_id","task_id","revision","item_id"])
+}

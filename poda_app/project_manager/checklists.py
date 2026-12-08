@@ -88,7 +88,10 @@ def confirm_from_chat(session_id: str, message: str) -> str:
     if item["done"]:
         return f'{item["label"]} is already marked complete.'
     try:
-        result = update(session_id, state["revision"], None, item["id"], True)
+        from ..agent.tools import execute_direct
+        run=execute_direct("project_checklist_confirm",{"session_id":session_id,"task_id":current["task_id"],"revision":state["revision"],"item_id":item["id"]},approved=True,session_id=session_id)["result"]
+        if not run.get("ok"):return run.get("error") or "Checklist update blocked"
+        result=run["result"]
     except RuntimeError as exc:
         return str(exc)
     text = f'Marked {item["label"]} complete. The task is {result["progress"]}% complete.'

@@ -90,13 +90,19 @@ def command(session_id, message):
                 message, re.I)):
             if not current or not current["task_id"]:
                 return "", "Choose a task in the chat header first.", current
-            task = update_task(current["project_id"], current["task_id"], {"progress": 100})
+            from ..agent.tools import execute_direct
+            run=execute_direct("project_task_update",{"project_id":current["project_id"],"task_id":current["task_id"],"progress":100},approved=True,session_id=session_id)["result"]
+            if not run.get("ok"):raise ValueError(run.get("error") or "Task update blocked")
+            task=run["result"]
             return "", completion_reply(task), context(db, session_id)
 
         if count := re.fullmatch(r"/taskprogress\s+(\d{1,7})", message, re.I):
             if not current or not current["task_id"]:
                 return "", "Open a task chat before reporting a goal count.", current
-            task = update_task(current["project_id"], current["task_id"], {"goal_current": int(count[1])})
+            from ..agent.tools import execute_direct
+            run=execute_direct("project_task_update",{"project_id":current["project_id"],"task_id":current["task_id"],"goal_current":int(count[1])},approved=True,session_id=session_id)["result"]
+            if not run.get("ok"):raise ValueError(run.get("error") or "Task update blocked")
+            task=run["result"]
             reply = completion_reply(task) if task["progress"] == 100 else f'Updated {task["title"]} to {task["progress"]}%.'
             return "", reply, context(db, session_id)
         if re.match(r"^/(?:project|task)(?=\s|$)", message, re.I):
