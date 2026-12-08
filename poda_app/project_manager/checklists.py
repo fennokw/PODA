@@ -25,7 +25,7 @@ def scope(db, session_id: str):
 
 
 def update(session_id: str, revision: int, labels: list[str] | None,
-           item_id: str | None, completed: bool | None):
+           item_id: str | None, completed: bool | None, *, direct=False):
     with folders.LOCK, closing(connect()) as db:
         db.execute("BEGIN IMMEDIATE")
         current = scope(db, session_id)
@@ -63,7 +63,7 @@ def update(session_id: str, revision: int, labels: list[str] | None,
                        (target if status == "done" else min(target - 1, target * progress // 100), task_id))
         db.commit()
         if tracking.get("scheduled") and (task["status"] != status or tracking.get("calendar_error")):
-            schedule.sync(db, task_id)
+            schedule.sync(db, task_id, direct=direct)
         return {**read(db, task_id), "progress": progress, "status": status,
                 "calendar_error": folders.details(db, task_id).get("calendar_error")}
 

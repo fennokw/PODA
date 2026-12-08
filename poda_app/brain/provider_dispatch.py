@@ -12,7 +12,7 @@ import uuid
 from . import execution
 
 HANDLER=ContextVar("brain_registered_handler",default=None)
-OPERATIONS={"mail.action","mail.draft","mail.send","software.run"}
+OPERATIONS={"mail.action","mail.draft","mail.send","software.run","notion.task_mirror"}
 
 def install(db):
     db.execute("""CREATE TABLE IF NOT EXISTS brain_provider_dispatches(
@@ -47,6 +47,9 @@ def software_request(name,args,timeout_s=60,want_json=True,enforce_read_only=Fal
 
 def _expected(db,parent,operation,request):
     name=parent["tool"];p=parent["args"]
+    if operation=="notion.task_mirror":
+        from ..connectors.calendar import service as calendar
+        return name in {"project_task_update","project_checklist_confirm"} and request.get("task_id")==p.get("task_id") and request.get("source")==calendar.binding() and (calendar._expected.get() is None or request["source"]==calendar._expected.get())
     if operation=="software.run":
         return name in {"software_query","software_cli"} and request==software_request(p["name"],p["args"],p.get("timeout_s",60),True,name=="software_query")
     if operation=="mail.bulk":
@@ -69,6 +72,7 @@ def _expected(db,parent,operation,request):
     return False
 
 def _tool_for(operation,request):
+    if operation=="notion.task_mirror":return "notion.task_mirror"
     if operation=="software.run":return "software_cli"
     if operation=="mail.action":
         action=request.get("action")

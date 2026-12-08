@@ -1356,7 +1356,7 @@ def get_checklist(session_id: str):
 @router.put("/chat/session/{session_id}/checklist")
 def edit_checklist(session_id: str, req: ChecklistEdit):
     try:
-        return checklists.update(session_id, req.revision, req.items, req.item_id, req.completed)
+        return checklists.update(session_id, req.revision, req.items, req.item_id, req.completed, direct=True)
     except KeyError as exc:
         raise HTTPException(404, str(exc.args[0])) from exc
     except RuntimeError as exc:

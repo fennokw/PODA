@@ -46,7 +46,7 @@ def get_event(event_id, expected_scope=None):
         return event, scope
 
 
-def sync(db, task_id):
+def sync(db, task_id, *, direct=False):
     """Local state is durable before any write, and a failed mirror is visible and retryable."""
     from . import folders
 
@@ -69,14 +69,14 @@ def sync(db, task_id):
         try:
             canvas = one(db, "SELECT * FROM pm_canvas_links WHERE task_id=?", (task_id,))
             if canvas:
-                _sync_canvas(db, task, canvas, scope)
+                _sync_canvas(db, task, canvas, scope, direct=direct)
             else:
-                _mirror_notion(db, task, info, scope)
+                _mirror_notion(db, task, info, scope, direct=direct)
         except Exception as exc:
             folders.save_details(db, task_id, {"calendar_error": str(exc)})
 
 
-def _mirror_notion(db, task, info, scope):
+def _mirror_notion(db, task, info, scope, *, direct=False):
     from . import folders
     from ..connectors.notion import mapping
     from ..connectors.notion.client import NotionClient
@@ -118,24 +118,29 @@ def _mirror_notion(db, task, info, scope):
     })
     if not task["deadline"]:
         props[names["date"]] = {"date": None}
-    if page_id:
-        calendar._require(True, "can_update_content")
-        client.update_page(page_id, {"properties": props})
-    elif task["deadline"]:
-        saved = client.create_page({"parent": {"type": "data_source_id", "data_source_id": source}, "properties": props})
-        page_id = saved["id"]
-    else:
-        return
-    folders.save_details(db, task["id"], {"calendar_page": page_id, "calendar_source": source})
-    actual = normalize_page(mapping.page_in_source(client, page_id, source))
-    expected = dict(props)
-    if not task["deadline"]:
-        expected.pop(names["date"])
-        if actual["properties"].get(names["date"]):
-            raise ValueError("Notion still has a deadline for this task.")
-    if not mapping.event_matches(actual, expected):
-        raise ValueError("Notion returned different task properties. Review or retry the sync.")
-    folders.save_details(db, task["id"], {"calendar_error": None})
+    if not page_id and not task["deadline"]:return
+    from ..brain import provider_dispatch
+    from ..agent import receipts
+    request={"task_id":task["id"],"source":scope}
+    effect={"page_id":page_id,"source":source,"external_id":key,"properties":props}
+    with provider_dispatch.dispatch("notion.task_mirror",task["id"],request,effect,direct=direct) as rid:
+        if page_id:
+            calendar._require(True, "can_update_content")
+            client.update_page(page_id, {"properties": props})
+        else:
+            saved = client.create_page({"parent": {"type": "data_source_id", "data_source_id": source}, "properties": props})
+            page_id = saved["id"]
+        folders.save_details(db, task["id"], {"calendar_page": page_id, "calendar_source": source})
+        actual = normalize_page(mapping.page_in_source(client, page_id, source))
+        expected = dict(props)
+        if not task["deadline"]:
+            expected.pop(names["date"])
+            if actual["properties"].get(names["date"]):
+                raise ValueError("Notion still has a deadline for this task.")
+        if not mapping.event_matches(actual, expected):
+            raise ValueError("Notion returned different task properties. Review or retry the sync.")
+        receipts.close_receipt(rid,"succeeded","Read back exact Notion task identity and properties")
+        folders.save_details(db, task["id"], {"calendar_error": None})
 
 
 def overlay(start, end, scope, existing=()):
@@ -220,7 +225,7 @@ def link_canvas(db, task_id, assignment_id):
         return {"assignment_id": assignment_id, "page_id": page_id, "url": page.get("url")}
 
 
-def _sync_canvas(db, task, link, scope):
+def _sync_canvas(db, task, link, scope, *, direct=False):
     from . import folders
     from ..connectors.notion import mapping
     from ..connectors.notion.service import normalize_page
@@ -235,8 +240,15 @@ def _sync_canvas(db, task, link, scope):
         raise ValueError("The linked Canvas assignment no longer matches the approved Notion task.")
     completed = task["status"] == "done" or task["progress"] == 100
     if values.get(names["completed"]) != completed:
-        client.update_page(page_id, {"properties": {names["completed"]: {"checkbox": completed}}})
-        page = normalize_page(mapping.page_in_source(client, page_id, source))
-    if page["properties"].get(names["completed"]) != completed:
-        raise ValueError("Notion did not verify the assignment completion state.")
+        from ..brain import provider_dispatch
+        from ..agent import receipts
+        props={names["completed"]:{"checkbox":completed}}
+        request={"task_id":task["id"],"source":scope}
+        effect={"page_id":page_id,"source":source,"assignment_id":link["assignment_id"],"properties":props}
+        with provider_dispatch.dispatch("notion.task_mirror",task["id"],request,effect,direct=direct) as rid:
+            client.update_page(page_id, {"properties": props})
+            page = normalize_page(mapping.page_in_source(client, page_id, source))
+            if page["properties"].get(names["completed"]) != completed or page["properties"].get(field)!=link["assignment_id"]:
+                raise ValueError("Notion did not verify the assignment identity and completion state.")
+            receipts.close_receipt(rid,"succeeded","Read back exact Canvas assignment identity and completion")
     folders.save_details(db, task["id"], {"calendar_error": None})

@@ -262,7 +262,7 @@ def patch_task(project_id: str, task_id: str, body: TaskPatch):
                 raise ValueError(f"{field} cannot be empty.")
         if data.get("goal") is None and "goal" in data:
             data["goal"] = ""
-        return folders.update_task(project_id, task_id, data)
+        return folders.update_task(project_id, task_id, data, direct=True)
     except KeyError as exc:
         raise HTTPException(404, str(exc)) from exc
     except (ValueError, NotionError) as exc:
@@ -272,7 +272,7 @@ def patch_task(project_id: str, task_id: str, body: TaskPatch):
 @router.post("/projects/{project_id}/tasks/{task_id}/retry-calendar")
 def retry_task_calendar(project_id: str, task_id: str):
     try:
-        return folders.refresh_task(project_id, task_id, retry=True)
+        return folders.refresh_task(project_id, task_id, retry=True, direct=True)
     except KeyError as exc:
         raise HTTPException(404, str(exc)) from exc
 

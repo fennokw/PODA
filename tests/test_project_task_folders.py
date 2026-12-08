@@ -176,6 +176,9 @@ def test_notion_deadline_retry_reuses_native_task(client, monkeypatch):
         retry = _post(client, path + "/retry-calendar", {})
         assert not retry["tracking"]["calendar_error"]
         assert len(creates) == 1
+        from poda_app.agent import receipts
+        mirrors=[x for x in receipts.list_receipts(100) if x["tool"]=="notion.task_mirror" and x["target"]==task["id"]]
+        assert {x["outcome"] for x in mirrors}=={"unverified","succeeded"}
         updated = _patch(client, path, {"deadline": "2027-03-02", "progress": 100})
         page = notion_service.normalize_page(pages["fake-page"])["properties"]
         assert updated["tracking"]["calendar_page"] == "fake-page"

@@ -148,7 +148,7 @@ def completion_reply(task):
     return result
 
 
-def update_task(project_id, task_id, changes):
+def update_task(project_id, task_id, changes, *, direct=False):
     from . import schedule
 
     with LOCK:
@@ -190,13 +190,13 @@ def update_task(project_id, task_id, changes):
             save_details(db, task_id, tracked)
             schedule_changed = dirty.keys() & {"deadline", "title", "status"} or "scheduled" in tracked
             if (tracked.get("scheduled") or tracking.get("scheduled")) and (schedule_changed or tracking.get("calendar_error")):
-                schedule.sync(db, task_id)
+                schedule.sync(db, task_id, direct=direct)
             return task_view(db, project_id, task_id)
         finally:
             db.close()
 
 
-def refresh_task(project_id, task_id, retry=False):
+def refresh_task(project_id, task_id, retry=False, *, direct=False):
     from . import schedule
 
     with LOCK:
@@ -213,11 +213,12 @@ def refresh_task(project_id, task_id, retry=False):
                     return {**task_view(db, project_id, task_id), "link_warning": str(exc)}
                 if event["start"] != task["deadline"]:
                     workload.save_item({"deadline": event["start"]}, task_id)
-                    retry = True
+                    if not retry and tracking.get("calendar_page"):
+                        save_details(db,task_id,{"calendar_error":"Linked event changed; review and retry calendar mirror."})
                 if event["title"] != tracking["event_title"]:
                     save_details(db, task_id, {"event_title": event["title"]})
             if retry and tracking.get("scheduled"):
-                schedule.sync(db, task_id)
+                schedule.sync(db, task_id, direct=direct)
             return task_view(db, project_id, task_id)
         finally:
             db.close()
