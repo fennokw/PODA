@@ -67,7 +67,7 @@ def claim(db,clock=None):
     row=db.execute("""SELECT j.* FROM brain_verification_jobs j
       LEFT JOIN brain_objective_policy p ON p.objective_id=j.objective_id
       WHERE j.state='queued' AND j.due_at<=? AND NOT EXISTS(
-      SELECT 1 FROM brain_objective_dependencies d JOIN brain_objectives o ON o.id=d.requires_id
+      SELECT 1 FROM brain_objective_requirements d JOIN brain_objectives o ON o.id=d.requires_id
       WHERE d.objective_id=j.objective_id AND o.state!='completed')
       ORDER BY (j.deadline IS NULL),j.deadline,COALESCE(p.priority,0) DESC,j.due_at,j.objective_id LIMIT 1""",(current,)).fetchone()
     if not row:return None
