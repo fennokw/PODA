@@ -275,3 +275,26 @@ def brain_training_start(body:TrainingStart):
 def brain_training_cancel(identifier:str):
     with closing(connect()) as db,db:training.cancel(db,identifier)
     return {"cancel_requested":True}
+
+from . import lineage,privacy
+
+@router.get("/episodes")
+def brain_episodes(response:Response,session_id:str=Query(...,min_length=1,max_length=256)):
+    response.headers["Cache-Control"]="no-store"
+    with closing(connect()) as db:return {"episodes":lineage.episodes(db,session_id),"boundary_rule":"90-minute gap; inferred"}
+
+@router.get("/events/{identifier}/revisions")
+def brain_event_revisions(identifier:str,response:Response):
+    response.headers["Cache-Control"]="no-store"
+    with closing(connect()) as db:return {"revisions":lineage.revisions(db,identifier)}
+
+class ForgetExperience(BaseModel):
+    confirm:bool=False
+
+@router.post("/events/{identifier}/forget")
+def brain_event_forget(identifier:str,body:ForgetExperience):
+    if not body.confirm:raise HTTPException(409,"Explicit confirmation required")
+    try:
+        with closing(connect()) as db,db:return privacy.forget_event(db,identifier)
+    except KeyError as exc:raise HTTPException(404,str(exc)) from exc
+    except ValueError as exc:raise HTTPException(409,str(exc)) from exc

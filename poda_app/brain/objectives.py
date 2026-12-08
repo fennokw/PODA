@@ -25,6 +25,9 @@ SCHEMA=(
        objective_id TEXT NOT NULL REFERENCES brain_objectives(id) ON DELETE CASCADE,
        receipt_id TEXT NOT NULL UNIQUE REFERENCES action_receipts(id) ON DELETE CASCADE,
        PRIMARY KEY(objective_id,receipt_id))""",
+    """CREATE TABLE IF NOT EXISTS brain_objective_streams (
+       objective_id TEXT NOT NULL REFERENCES brain_objectives(id) ON DELETE CASCADE,
+       session_id TEXT NOT NULL, PRIMARY KEY(objective_id,session_id))""",
     "CREATE INDEX IF NOT EXISTS brain_objective_session ON brain_objectives(session_id,state,updated_at)",
     """CREATE TRIGGER IF NOT EXISTS brain_objective_forget AFTER UPDATE OF state ON brain_events
        WHEN NEW.state='deleted' BEGIN
@@ -59,6 +62,7 @@ def begin(db, event_id, session_id):
     if not event or event[0]!="user" or event[1]=="deleted" or event[2]!="session:"+session_id:
         return None
     db.execute("INSERT OR IGNORE INTO brain_objectives(id,session_id,state,updated_at) VALUES (?,?,'active',?)",(event_id,session_id,now()))
+    db.execute("INSERT OR IGNORE INTO brain_objective_streams VALUES (?,?)",(event_id,session_id))
     attach(db,event_id,event_id)
     return event_id
 
@@ -68,7 +72,7 @@ def attach(db, objective_id,event_id):
         return
     db.execute("""INSERT OR IGNORE INTO brain_objective_events
         SELECT o.id,e.id FROM brain_objectives o JOIN brain_events e ON e.id=?
-        WHERE o.id=? AND e.stream_id='session:'||o.session_id AND e.state!='deleted'""",(event_id,objective_id))
+        WHERE o.id=? AND (e.stream_id='session:'||o.session_id OR EXISTS(SELECT 1 FROM brain_objective_streams s WHERE s.objective_id=o.id AND e.stream_id='session:'||s.session_id)) AND e.state!='deleted'""",(event_id,objective_id))
 
 
 def link(db, objective_id, kind, source_id):
@@ -77,11 +81,11 @@ def link(db, objective_id, kind, source_id):
     if kind=="proposal":
         db.execute("""INSERT OR IGNORE INTO brain_objective_checkpoints
              SELECT o.id,p.id FROM brain_objectives o JOIN agent_proposals p ON p.id=?
-             WHERE o.id=? AND o.session_id=p.session_id""",(source_id,objective_id))
+             WHERE o.id=? AND (o.session_id=p.session_id OR EXISTS(SELECT 1 FROM brain_objective_streams s WHERE s.objective_id=o.id AND s.session_id=p.session_id))""",(source_id,objective_id))
     elif kind=="receipt":
         db.execute("""INSERT OR IGNORE INTO brain_objective_receipts
              SELECT o.id,r.id FROM brain_objectives o JOIN action_receipts r ON r.id=?
-             WHERE o.id=? AND o.session_id=r.session_id""",(source_id,objective_id))
+             WHERE o.id=? AND (o.session_id=r.session_id OR EXISTS(SELECT 1 FROM brain_objective_streams s WHERE s.objective_id=o.id AND s.session_id=r.session_id))""",(source_id,objective_id))
     else:
         raise ValueError("Unsupported evidence type")
 
@@ -95,9 +99,9 @@ def list_goals(db,session_id=None,active_only=False,limit=30):
     from .graph import query_rows
     result=query_rows(db,"""SELECT o.*,e.content AS goal,e.occurred_at AS created_at
         FROM brain_objectives o JOIN brain_experience_view e ON e.id=o.id
-        WHERE e.state!='deleted' AND (? IS NULL OR o.session_id=?)
+        WHERE e.state!='deleted' AND (? IS NULL OR o.session_id=? OR EXISTS(SELECT 1 FROM brain_objective_streams s WHERE s.objective_id=o.id AND s.session_id=?))
         AND (?=0 OR o.state IN ('active','paused','blocked'))
-        ORDER BY o.updated_at DESC LIMIT ?""",(session_id,session_id,int(active_only),max(1,min(100,limit))))
+        ORDER BY o.updated_at DESC LIMIT ?""",(session_id,session_id,session_id,int(active_only),max(1,min(100,limit))))
     for o in result:
         o["checkpoints"]=query_rows(db,"""SELECT p.id,p.status,p.created_at
             FROM brain_objective_checkpoints l JOIN agent_proposals p ON p.id=l.proposal_id
@@ -127,7 +131,7 @@ def transition(db,objective_id,expected,state):
 
 
 def resume_candidate(db,session_id,query,clock=None):
-    """Only explicit resumptions and an unambiguous same-chat goal.
+    """Only explicit resumptions and an unambiguous scoped goal.
 
     Never replay an old mutation. For a verified checkpoint return the existing
     continuation ID, not its executable arguments. Unknown effects require review.
@@ -135,8 +139,9 @@ def resume_candidate(db,session_id,query,clock=None):
     if not session_id or not NATURAL_RESUME.search(query or ""):
         return None
     from .graph import temporal_scope
-    goals=list_goals(db,session_id,active_only=True,limit=100)
     scope=temporal_scope(query,clock)
+    cross=bool(scope or re.search(r'\b(?:another|other|previous) chat\b',query,re.I))
+    goals=list_goals(db,None if cross else session_id,active_only=True,limit=100)
     if scope:
         goals=[g for g in goals if db.execute("""SELECT 1 FROM brain_objective_events l JOIN brain_events e ON e.id=l.event_id
              WHERE l.objective_id=? AND e.state!='deleted' AND julianday(e.occurred_at)>=julianday(?) AND julianday(e.occurred_at)<julianday(?) LIMIT 1""",
@@ -147,6 +152,8 @@ def resume_candidate(db,session_id,query,clock=None):
     if goal["state"]=="blocked":
         return {"block":"This objective is blocked. Review its evidence in Brain before resuming."}
     if goal["checkpoints"]:
+        if goal["session_id"]!=session_id:
+            return {"block":"Open the original objective's chat to review and resume its execution checkpoint; no action was repeated."}
         latest=goal["checkpoints"][0]
         pid=latest["id"]
         if latest["status"]!="executed" or db.execute("""SELECT 1 FROM agent_proposals
@@ -159,10 +166,11 @@ def resume_candidate(db,session_id,query,clock=None):
     # A crash could have occurred before linking evidence: check the underlying
     # canonical execution records as well, conservatively refusing uncertain replay.
     for table,col in (("action_receipts","started_at"),("agent_proposals","created_at")):
-        if db.execute(f"SELECT 1 FROM {table} WHERE session_id=? AND {col}>=? LIMIT 1",(session_id,goal["created_at"])).fetchone():
+        if db.execute(f"SELECT 1 FROM {table} WHERE session_id=? AND {col}>=? LIMIT 1",(goal["session_id"],goal["created_at"])).fetchone():
             return {"block":"Prior execution records exist. Review them before resuming this objective."}
     if not goal["goal"]:
         return {"block":"The original objective text is unavailable."}
+    db.execute("INSERT OR IGNORE INTO brain_objective_streams VALUES (?,?)",(goal["id"],session_id))
     return {"objective_id":goal["id"],"goal":goal["goal"]}
 
 

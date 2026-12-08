@@ -244,6 +244,8 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
     # Resolve history before plugin/folder routing or any project mutation.
     cognition = await asyncio.to_thread(brain_context.resolve, req.message, task_message, session_id,
         use_memory=req.use_memory, ephemeral=ephemeral, zone=unattended_timezone, classify=not bool(req.practice or previous_proposal))
+    if not ephemeral and not previous_proposal and not resume_hint and (cognition.classification or {}).get("unresolved") and gate.requested_action_intents(task_message):
+        resume_hint={"block":"I could not resolve the action target from the retained experience. Specify the exact target before I make changes."}
     if not ephemeral and not previous_proposal and not (resume_hint or {}).get("block"):
         task_message, selected_plugin = await asyncio.to_thread(plugins.resolve, task_message)
     folder_reply = ""

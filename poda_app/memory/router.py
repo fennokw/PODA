@@ -251,7 +251,7 @@ def commit_transaction(req: MemoryCommitRequest) -> dict[str, Any]:
                 conn.execute("DELETE FROM messages WHERE id=?", (before["source_message_id"],))
             if before and before.get("response_message_id"):
                 conn.execute("DELETE FROM messages WHERE id=?", (before["response_message_id"],))
-            record(node_id, "delete", before, None)
+            record(node_id, "delete", None, None)  # explicit deletion must not preserve private text
 
         order_rank = {"domain": 0, "surface": 1, "memory": 2}
         ordered = sorted(req.nodes, key=lambda n: order_rank.get(n.node_type, 3))
