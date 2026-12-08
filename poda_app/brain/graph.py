@@ -91,6 +91,22 @@ def temporal_scope(text, now=None, zone=None):
         local = now
     day=local.date()
     low=text.casefold()
+    def interval(first,last):
+        start=datetime.combine(first,datetime.min.time(),tzinfo=local.tzinfo)
+        end=datetime.combine(last,datetime.min.time(),tzinfo=local.tzinfo)
+        return [start.astimezone(timezone.utc).isoformat(),end.astimezone(timezone.utc).isoformat()]
+    if match:=re.search(r"\b(?:from|between)\s+(\d{4}-\d{2}-\d{2})\s+(?:to|through|and)\s+(\d{4}-\d{2}-\d{2})\b",low):
+        try:
+            first,last=(datetime.strptime(x,"%Y-%m-%d").date() for x in match.groups())
+            if first>last or (last-first).days>366:return None
+            return interval(first,last+timedelta(days=1))
+        except ValueError:return None
+    if match:=re.search(r"\b(\d{1,2}|one|two|three|four) weeks? ago\b",low):
+        words={"one":1,"two":2,"three":3,"four":4}
+        count=words.get(match[1],int(match[1]) if match[1].isdigit() else 0)
+        if not 1<=count<=52:return None
+        first=day-timedelta(days=day.weekday()+7*count)
+        return interval(first,first+timedelta(days=7))
     if re.search(r"\blast week\b",low):
         day-=timedelta(days=day.weekday()+7)
         start=datetime.combine(day,datetime.min.time(),tzinfo=local.tzinfo)
@@ -111,6 +127,25 @@ def temporal_scope(text, now=None, zone=None):
     start=datetime.combine(day,datetime.min.time(),tzinfo=local.tzinfo)
     end=datetime.combine(day+timedelta(days=1),datetime.min.time(),tzinfo=local.tzinfo)
     return [start.astimezone(timezone.utc).isoformat(),end.astimezone(timezone.utc).isoformat()]
+
+
+def anchor_scope(db,text,session_id,exclude=None):
+    """Resolve a unique earlier user event. Ambiguous matches are not guessed."""
+    match=re.search(r"\bbefore i asked (?:you )?about\s+(.+?)[?.!]*$",text,re.I)
+    if not match or not session_id:return None
+    tokens=list(dict.fromkeys(re.findall(r"[A-Za-z0-9_]{3,}",match[1].casefold())))[:12]
+    if not tokens:return None
+    expr=" AND ".join('"'+t+'"' for t in tokens)
+    anchors=query_rows(db,"""SELECT e.* FROM brain_experience_fts f
+      JOIN brain_experience_view e ON e.id=f.event_id
+      WHERE brain_experience_fts MATCH ? AND e.role='user' AND e.stream_id=?
+      AND e.state!='deleted' AND (? IS NULL OR e.id!=?) LIMIT 2""",(expr,"session:"+session_id,exclude,exclude))
+    anchors=[a for a in anchors if a["content"].strip()!=text.strip()]
+    if len(anchors)!=1:return None
+    try:end=datetime.fromisoformat(anchors[0]["occurred_at"].replace("Z","+00:00"))
+    except (TypeError,ValueError):return None
+    if end.tzinfo is None:end=end.replace(tzinfo=timezone.utc)
+    return [(end-timedelta(hours=24)).astimezone(timezone.utc).isoformat(),end.astimezone(timezone.utc).isoformat()]
 
 
 def lexical(db,text,session_id,exclude=None,scope=None,global_history=False,limit=40):
