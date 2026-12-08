@@ -23,6 +23,7 @@ from . import neural, checkpoint_identity
 VERSION="single-brain-training-v1"
 _LOCK=Lock()
 MAX_SOURCE=4*1024**3
+SUPPORTED_ARCHITECTURES={"llama","qwen2","qwen3"}
 
 def now():return datetime.now(timezone.utc).isoformat()
 
@@ -65,10 +66,15 @@ def available():
     try:
         checkpoint_identity.converter();identity_ready=True
     except (ValueError,OSError):identity_ready=False
+    try:
+        checkpoint_identity.quantizer();quantizer_ready=True
+    except (ValueError,OSError):quantizer_ready=False
     return {"supported":neural.capability()["supported"] and not missing and identity_ready and Path("/usr/bin/sandbox-exec").is_file(),
-            "identity_ready":identity_ready,"identity_requirement":"Operator-configured llama.cpp converter; exact F32/F16 reconversion required",
-            "missing":missing,"architecture":"llama","max_source_bytes":MAX_SOURCE,
-            "description":"Optional bounded multi-layer LoRA on small standard Llama text checkpoints"}
+            "identity_ready":identity_ready,"quantizer_ready":quantizer_ready,
+            "identity_requirement":"Reviewed converter; exact reconversion and optional exact quantization required",
+            "quantization_formats":sorted(checkpoint_identity.QUANTIZED) if quantizer_ready else [],
+            "missing":missing,"architecture":"llama","architectures":sorted(SUPPORTED_ARCHITECTURES),"max_source_bytes":MAX_SOURCE,
+            "description":"Optional bounded multi-layer LoRA on verified small standard text checkpoints"}
 
 def source_hash(path):
     path=Path(path).expanduser()
@@ -113,12 +119,13 @@ def stage(db,procedure_id,model_id,base_sha,source,source_sha,steps,consent):
     item=neural.model_item(model_id)
     if neural.fingerprint(item["path"])!=base_sha or source_hash(source)!=source_sha:raise ValueError("Checkpoint fingerprint mismatch")
     metadata=neural.inspect_gguf(item["path"])
-    if metadata["metadata"].get("general.architecture")!="llama":raise ValueError("Only standard Llama GGUF is supported")
-    format={0:"f32",1:"f16"}.get(metadata["metadata"].get("general.file_type"))
-    if not format:raise ValueError("Exact training identity requires a reproducible F32/F16 GGUF; quantized bases are not yet supported")
+    architecture=metadata["metadata"].get("general.architecture")
+    if architecture not in SUPPORTED_ARCHITECTURES:raise ValueError("Unsupported text model architecture")
+    format=checkpoint_identity.format_for_file_type(metadata["metadata"].get("general.file_type"))
+    if format in checkpoint_identity.QUANTIZED:checkpoint_identity.quantizer()
     src=Path(source).expanduser().resolve()
     cfg=json.loads((src/"config.json").read_text())
-    if cfg.get("model_type")!="llama" or cfg.get("auto_map") or cfg.get("num_hidden_layers",0)<1:raise ValueError("Unsupported source architecture")
+    if cfg.get("model_type")!=architecture or cfg.get("auto_map") or cfg.get("num_hidden_layers",0)<1:raise ValueError("Unsupported or mismatched source architecture")
     layer=cfg["num_hidden_layers"]-1
     tensor=next((t for t in metadata["tensors"] if t["name"]==f"blk.{layer}.attn_output.weight"),None)
     if not tensor or len(tensor["shape"])!=2:raise ValueError("Expected projection is unavailable in installed GGUF")
@@ -137,7 +144,7 @@ def stage(db,procedure_id,model_id,base_sha,source,source_sha,steps,consent):
     identifier=uuid.uuid4().hex
     job={"source":str(src),"steps":steps,"seed":42,"rank":rank,"learning_rate":.0003,"max_tokens":384,"targets":targets,
          "layers":cfg["num_hidden_layers"],"dimensions":tensor["shape"],"temporary_consent":True,
-         "source_provenance":"Exact local GGUF reconversion required before gradient training","format":format}
+         "source_provenance":"Exact local GGUF reconstruction required before gradient training","format":format,"architecture":architecture}
     db.execute("INSERT INTO brain_training_jobs(id,procedure_id,model_id,base_sha256,source_sha256,config_json,state,created_at,updated_at) VALUES(?,?,?,?,?,?,'queued',?,?)",
                (identifier,procedure_id,model_id,base_sha,source_sha,json.dumps(job),now(),now()))
     db.executemany("INSERT INTO brain_training_lineage VALUES(?,?)",[(identifier,e["id"]) for e in examples])
