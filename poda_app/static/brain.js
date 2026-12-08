@@ -62,7 +62,7 @@
           }
           body.append(el('article',{class:'notice',style:{margin:'8px 0'}},
               el('strong',{},goal.state+' · '+goal.goal),el('p',{class:'small'},goal.created_at+' · revision '+goal.version),
-              el('details',{},el('summary',{},goal.checkpoints.length+' checkpoints · '+goal.receipts.length+' receipts'),el('pre',{class:'json'},JSON.stringify({checkpoints:goal.checkpoints,receipts:goal.receipts},null,2))),buttons));
+              el('details',{},el('summary',{},goal.checkpoints.length+' checkpoints · '+goal.receipts.length+' receipts'),el('pre',{class:'json'},JSON.stringify({checkpoints:goal.checkpoints,receipts:goal.receipts,steps:goal.steps,verification:goal.verification},null,2))),buttons));
         }
       }catch(err){body.replaceChildren(errorNode(err));}
     }await refresh();
@@ -76,7 +76,7 @@
         const toggle=el('button',{class:'btn'},data.scheduled?'Disable scheduled Sleep':'Enable scheduled Sleep');
         run.onclick=async()=>{run.disabled=true;try{await api('/brain/learning/run',{method:'POST'});await refresh();}catch(e){body.append(errorNode(e));run.disabled=false;}};
         toggle.onclick=async()=>{try{await api('/brain/learning/settings',{method:'POST',body:{enabled:!data.scheduled}});await refresh();}catch(e){body.append(errorNode(e));}};
-        body.replaceChildren(el('p',{class:'muted small'},'Local, incremental extraction of explicit user lessons. Approval is required before recall; no model training occurs here.'),el('div',{class:'row'},run,toggle));
+        body.replaceChildren(el('p',{class:'muted small'},'Local, incremental extraction of explicit user lessons and supported verified workflows. Approval is required before recall; no model training occurs here.'),el('div',{class:'row'},run,toggle));
         for(const p of data.procedures){
           const buttons=el('div',{class:'row'});
           for(const state of p.state==='candidate'?['approved','retired']:p.state==='approved'?['retired']:[]){
@@ -90,7 +90,26 @@
       }catch(e){body.replaceChildren(errorNode(e));}
     }await refresh();
   };
-  window.PODABrain={associations:async(nodeId)=>{
+  window.PODABrain={inspect:async(nodeId)=>{
+    const body=modal('Canonical source graph');
+    let generation=0;
+    async function load(id){
+      const current=++generation;body.replaceChildren(el('p',{},'Loading source…'));
+      try{
+        const data=await api('/brain/neighborhood?node_id='+encodeURIComponent(id));
+        if(current!==generation)return;
+        const selected=data.nodes.find(n=>n.node_id===id);
+        body.replaceChildren(el('h3',{},selected?.kind+' · '+selected?.label),el('div',{class:'mono small'},id),el('pre',{class:'json'},JSON.stringify(data.detail||selected,null,2)));
+        for(const edge of data.edges){
+          const next=edge.src===id?edge.dst:edge.src,n=data.nodes.find(x=>x.node_id===next);
+          if(!n)continue;
+          const btn=el('button',{class:'btn btn-sm'},edge.kind+' · '+n.kind+' · '+n.label);
+          btn.onclick=()=>load(next);body.append(el('div',{class:'row'},btn));
+        }
+      }catch(e){if(current===generation)body.replaceChildren(errorNode(e));}
+    }
+    await load(nodeId);
+  },associations:async(nodeId)=>{
     const body=modal('Committed association weights');
     async function refresh(){
       try{

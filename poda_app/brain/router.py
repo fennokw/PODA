@@ -281,7 +281,7 @@ from . import lineage,privacy
 @router.get("/episodes")
 def brain_episodes(response:Response,session_id:str=Query(...,min_length=1,max_length=256)):
     response.headers["Cache-Control"]="no-store"
-    with closing(connect()) as db:return {"episodes":lineage.episodes(db,session_id),"boundary_rule":"90-minute gap; inferred"}
+    with closing(connect()) as db:return {"episodes":lineage.episodes(db,session_id),"boundary_rule":"objective transitions, time gaps and possible subject shifts; bounded inferred projection"}
 
 @router.get("/events/{identifier}/revisions")
 def brain_event_revisions(identifier:str,response:Response):
@@ -325,7 +325,8 @@ def brain_feature_run(body:FeatureExperiment):
 def brain_neighborhood(response:Response,node_id:str=Query(...,max_length=512),limit:int=Query(64,ge=1,le=100)):
     response.headers["Cache-Control"]="no-store"
     try:
-        with closing(connect()) as db:return topology.neighborhood(db,node_id,limit)
+        with closing(connect()) as db:
+            return {**topology.neighborhood(db,node_id,limit),"detail":topology.detail(db,node_id)}
     except KeyError as exc:raise HTTPException(404,str(exc)) from exc
 
 from . import patches

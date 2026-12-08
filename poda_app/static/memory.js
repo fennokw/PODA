@@ -55,6 +55,8 @@
       this.nodeMap = new Map(this.nodes.map((n) => [n.id, n]));
       this.cloudVolume = sceneData.cloud_volume || null;
       this.brainRegions = sceneData.brain_regions || [];
+      this.brainOverlay = sceneData.brain_overlay || {nodes:[],edges:[]};
+      this.brainOverlayShown = true;
       this.bounds = sceneData.bounds || { center: [0, 0, 0], diagonal: 400 };
       this.onSelect = onSelect; this.onDirty = onDirty || (() => {});
       this.selectedId = null; this.hoverId = null; this.focusedCloudId = null; this.pointer = null; this.destroyed = false; this.projected = [];
@@ -384,6 +386,29 @@
       const overlaps = (x, y, w, h) => drawn.some((r) => x < r.x + r.w && x + w > r.x && y < r.y + r.h && y + h > r.y);
       const rank = (n) => (n.id === this.selectedId || n.id === this.hoverId) ? 0 : n.node_type === 'domain' ? 1 : n.node_type === 'surface' ? 2 : 3;
       const ordered = this.visibleNodes().sort((a, b) => rank(a) - rank(b));
+      if(this.brainOverlayShown){
+        const positions=new Map();
+        for(const n of this.nodes)positions.set('memory:'+n.id,posOf(n));
+        for(const n of this.brainRegions)positions.set('region:'+n.id,posOf(n));
+        for(const n of this.brainOverlay.nodes)positions.set(n.id,posOf(n));
+        const screen=new Map();
+        for(const [id,pos] of positions){const p=projectWorld(vp,pos,this.cssW,this.cssH);if(p&&p.depth<=1)screen.set(id,p);}
+        for(const edge of this.brainOverlay.edges){
+          const a=screen.get(edge.src),b=screen.get(edge.dst);
+          if(!a||!b)continue;
+          ctx.strokeStyle=edge.kind==='NEXT'?'rgba(255,189,97,.68)':'rgba(121,224,210,.19)';
+          ctx.lineWidth=edge.kind==='NEXT'?1.4:.7;
+          ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();
+        }
+        for(const n of this.brainOverlay.nodes){
+          const p=screen.get(n.id);if(!p)continue;
+          const hot=n.id===this.selectedId||n.id===this.hoverId;
+          ctx.fillStyle=n.kind==='experience'?'#ffc47e':'#8ce8d9';
+          ctx.beginPath();ctx.arc(p.x,p.y,hot?5:2.8,0,Math.PI*2);ctx.fill();
+          this.projected.push({node:n,x:p.x,y:p.y,r:6,priority:3});
+          if(hot){ctx.font='11px Menlo, monospace';ctx.textAlign='center';ctx.fillText(n.title.slice(0,64),p.x,p.y-8);}
+        }
+      }
       for(const region of this.brainRegions){const p=projectWorld(vp,posOf(region),this.cssW,this.cssH);if(!p||p.depth>1)continue;ctx.font='10px "SF Mono", Menlo, monospace';ctx.fillStyle='rgba(135,230,210,.86)';ctx.textAlign='center';ctx.fillText(String(region.title).slice(0,48),p.x,p.y-10);this.projected.push({node:region,x:p.x,y:p.y,r:12,priority:2});}
       for (const n of ordered) {
         const p = projectWorld(vp, posOf(n), this.cssW, this.cssH); if (!p || p.depth > 1) continue;
@@ -675,6 +700,11 @@
   function showNode(node) {
     const panel = $('#nodePanel');
     if (!node) { panel.innerHTML = ''; panel.appendChild(el('p', { class: 'muted small' }, 'Select a surface memory to edit its distilled meaning, an in-depth point to read the question and answer behind it, or a cloud to move a whole region.')); return; }
+    if (node.node_type === 'brain_source') {
+      panel.replaceChildren(el('div',{class:'node-kind'},node.kind+' · source projection'),el('h3',{},node.title),el('p',{class:'small'},node.created_at||''),el('p',{class:'muted small'},'Position is cosmetic. Amber links show retained chronology; teal links are source associations.'));
+      const inspect=el('button',{class:'btn btn-sm'},'Inspect source and navigate relationships');
+      inspect.onclick=()=>window.PODABrain?.inspect(node.id);panel.append(inspect);return;
+    }
     if (node.node_type === 'brain_region') {
       panel.replaceChildren(el('div',{class:'node-kind'},'Semantic region · read-only projection'),el('h3',{},node.title),
         el('p',{class:'small'},node.members+' members · '+(node.level?'subregion':'region')),
@@ -770,6 +800,7 @@
     $('#commitMemoryChanges').disabled = true; setStatus('NO PENDING CHANGES', 'clean');
     memoryScene = new Open3DMemoryWeb($('#memoryGL'), $('#memoryLabels'), data, showNode, markDirty);
     window.__podaScene = memoryScene;
+    const overlayToggle=$('#brainOverlay');if(overlayToggle){overlayToggle.setAttribute('aria-pressed','true');overlayToggle.onclick=()=>{if(!memoryScene)return;memoryScene.brainOverlayShown=!memoryScene.brainOverlayShown;overlayToggle.setAttribute('aria-pressed',String(memoryScene.brainOverlayShown));};}
     $$('.density-seg button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.density === memoryScene.density ? 'true' : 'false'));
     $$('.surface-seg button').forEach((b) => b.setAttribute('aria-pressed', (b.dataset.surfaces === 'shown') === memoryScene.surfacesShown ? 'true' : 'false'));
     const cloudSel = $('#memorySearchCloud'); cloudSel.replaceChildren(el('option', { value: '' }, 'any cloud'), ...memoryScene.domainNodes().map((d) => el('option', { value: d.id }, d.title)));
@@ -823,7 +854,7 @@
     if(!e.persisted)return;
     if(memoryScene) {
       const old=memoryScene;
-      memoryScene=new Open3DMemoryWeb($('#memoryGL'),$('#memoryLabels'),{nodes:old.nodes,bounds:old.bounds,cloud_volume:old.cloudVolume,brain_regions:old.brainRegions},showNode,markDirty);
+      memoryScene=new Open3DMemoryWeb($('#memoryGL'),$('#memoryLabels'),{nodes:old.nodes,bounds:old.bounds,cloud_volume:old.cloudVolume,brain_regions:old.brainRegions,brain_overlay:old.brainOverlay},showNode,markDirty);
       window.__podaScene=memoryScene;
     }else loadMemoryViewer().catch(showFatal);
   });

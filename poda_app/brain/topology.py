@@ -53,3 +53,56 @@ def neighborhood(db,node_id,limit=64):
     nodes=query_rows(db,"SELECT * FROM brain_node_view WHERE node_id IN ("+",".join("?" for _ in ids)+")",tuple(ids))
     valid={n["node_id"] for n in nodes}
     return {"nodes":nodes,"edges":[e for e in edges if e["src"] in valid and e["dst"] in valid]}
+
+
+def detail(db,node_id):
+    """Fetch source evidence on selection, not in the whole scene."""
+    kind,_,key=node_id.partition(":")
+    from .graph import query_rows
+    sql={
+        "event":"SELECT * FROM brain_experience_view WHERE id=? AND state!='deleted'",
+        "objective":"SELECT o.*,e.content FROM brain_objectives o JOIN brain_experience_view e ON e.id=o.id WHERE o.id=?",
+        "procedure":"SELECT p.*,e.content FROM brain_procedures p JOIN brain_experience_view e ON e.id=p.id WHERE p.id=?",
+        "receipt":"SELECT id,tool,outcome,verification,started_at FROM action_receipts WHERE id=?",
+    }.get(kind)
+    if not sql:return None
+    records=query_rows(db,sql,(key,))
+    if records and kind=="procedure":
+        from . import consolidation
+        records[0]["workflow_evidence"]=consolidation.evidence(db,key)
+    if records and kind=="objective":
+        from . import progress
+        records[0].update(progress.details(db,key))
+    return records[0] if records else None
+
+def overlay(db,legacy,regions):
+    """Bounded read-only rendering projection. Placement is cosmetic."""
+    from .graph import query_rows
+    import hashlib,json
+    nodes=query_rows(db,"""SELECT 'event:'||id AS node_id,'experience' AS kind,role AS label,occurred_at AS created_at,state AS trust
+       FROM brain_events WHERE state!='deleted' ORDER BY rowid DESC LIMIT 60""")
+    for kind,n in (("objective",20),("procedure",15),("observation",15),("objective_checkpoint",10),("entity",15),("fact",15),("adapter",8),("feature_experiment",5)):
+        nodes.extend(query_rows(db,"SELECT * FROM brain_node_view WHERE kind=? ORDER BY created_at DESC LIMIT ?",(kind,n)))
+    coords={"memory:"+n["id"]:[float(n.get(k) or 0) for k in ("x","y","z")] for n in legacy}
+    coords.update({"region:"+n["id"]:[float(n[k]) for k in ("x","y","z")] for n in regions})
+    selected={n["node_id"] for n in nodes}
+    ids=json.dumps(sorted(selected))
+    edges=query_rows(db,"""SELECT * FROM brain_edge_view
+       WHERE src IN (SELECT value FROM json_each(?)) OR dst IN (SELECT value FROM json_each(?))
+       LIMIT 1600""",(ids,ids)) if selected else []
+    allowed=selected|set(coords)
+    edges=[e for e in edges if e["src"] in allowed and e["dst"] in allowed]
+    chrono=query_rows(db,"""SELECT 'event:'||previous_event_id AS src,'event:'||id AS dst,'NEXT' AS kind,1.0 AS weight
+       FROM brain_events WHERE id IN (SELECT substr(value,7) FROM json_each(?) WHERE value LIKE 'event:%')
+       AND previous_event_id IN (SELECT substr(value,7) FROM json_each(?) WHERE value LIKE 'event:%')""",(ids,ids))
+    edges=list({(e["src"],e["dst"],e["kind"]):e for e in edges+chrono}.values())
+    for n in nodes:
+        key=n["node_id"]
+        linked=[coords[e["dst"] if e["src"]==key else e["src"]] for e in edges if key in (e["src"],e["dst"]) and (e["dst"] if e["src"]==key else e["src"]) in coords]
+        center=[sum(p[i] for p in linked)/len(linked) for i in range(3)] if linked else [0.,0.,0.]
+        h=hashlib.sha256(key.encode()).digest()
+        scale=26. if linked else 100.
+        p=[center[i]+(h[i]/255.-.5)*2*scale for i in range(3)]
+        coords[key]=p
+        n.update({"id":key,"node_type":"brain_source","title":n["kind"]+" · "+str(n["label"] or key),"x":p[0],"y":p[1],"z":p[2]})
+    return {"nodes":nodes,"edges":edges,"position_rule":"cosmetic source projection; only committed memory/association edits affect recall"}
