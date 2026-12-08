@@ -65,7 +65,7 @@ def installed(db):
 def domain(tool):
     if tool.startswith("desktop"):return "desktop"
     if tool.startswith(("fs_","sandbox_","repository_","run_","code_")):return "filesystem"
-    if tool.startswith(("notion_","project_task_","project_checklist_","workload_")):return "calendar"
+    if tool.startswith(("notion_","notion.","project_task_","project_checklist_","workload_")):return "calendar"
     if tool.startswith("mail_"):return "mail"
     if tool.startswith("messages_"):return "messaging"
     if tool.startswith("github_"):return "github"
@@ -247,6 +247,74 @@ def direct_scope(tool,args,session=None,goal=None,*,artifact=False):
         "mutate" if tools.TOOLS[tool]["mutating"] else "read","artifact" if artifact else "direct",
         parent.request if artifact else None,False,(call_key(tool,clean),))
     with _activate(value):yield value
+
+# Legacy structured Notion UI operations are not exposed as model-callable tools.
+# They use the same durable dispatch contract and locks as registered tools.
+CONNECTOR_UI_WRITES=frozenset({"notion.create_event","notion.update_event","notion.archive_event",
+    "notion.create_page","notion.update_page","notion.change_commitment"})
+
+@contextmanager
+def connector_ui_scope(tool,args,session=None):
+    if tool not in CONNECTOR_UI_WRITES or not isinstance(args,dict):
+        raise ValueError("Unknown structured connector operation")
+    if ACTIVE.get() is not None:
+        raise ValueError("Structured UI operations cannot replace an existing cognitive scope")
+    value=ExecutionContract(uuid.uuid4().hex,session_key(session),None,"mutate","direct",
+                            None,False,(call_key(tool,args),))
+    with _activate(value):yield value
+
+def bind_connector_proposal(db,pid,tool,args,session=None):
+    if tool!="notion.create_event":
+        raise ValueError("Unsupported mapped proposal")
+    with connector_ui_scope(tool,args,session):
+        bind_proposal(db,pid)
+
+def claim_connector_proposal(db,pid,plan,session):
+    """Called inside an immediate transaction, after live connector validation."""
+    current=ACTIVE.get()
+    row=db.execute("""SELECT p.session_id,p.plan_json,p.status,c.contract_id,c.plan_hash
+      FROM agent_proposals p JOIN brain_proposal_contracts c ON c.proposal_id=p.id
+      WHERE p.id=?""",(pid,)).fetchone()
+    if (not current or current.origin!="approved" or not row or row[2]!="proposed"
+        or session_key(row[0])!=session_key(session) or current.session!=session_key(session)
+        or row[3]!=current.id or hashlib.sha256(row[1].encode()).hexdigest()!=row[4]
+        or canonical(json.loads(row[1]))!=canonical(plan)):
+        raise ValueError("Mapped proposal changed, closed or lacks a reviewed cognitive contract")
+    if db.execute("UPDATE agent_proposals SET status='running' WHERE id=? AND status='proposed'",(pid,)).rowcount!=1:
+        raise ValueError("Mapped proposal already claimed")
+
+@contextmanager
+def connector_ui_dispatch(tool,target,args,session=None):
+    """Exact interactive operation, retaining connector-side permission checks.
+    
+    Call only after independent destination/permission validation. An approved
+    proposal may reuse its immutable contract; a model scope cannot be replaced.
+    """
+    from ..agent import receipts
+    from ..runtime.db import connect
+    from contextlib import nullcontext
+    if tool not in CONNECTOR_UI_WRITES:raise ValueError("Unknown structured connector operation")
+    current=ACTIVE.get()
+    if current and (current.origin!="approved" or tool!="notion.create_event"):
+        raise ValueError("Connector UI execution cannot bypass an active cognitive scope")
+    with (nullcontext() if current else connector_ui_scope(tool,args,session)):
+        with arbitration(tool) as acquired:
+            if not acquired:raise ValueError("Calendar resource busy")
+            rid=receipts.open_receipt(tool,target,args,approved=True,session_id=session,mutating=True)
+            with closing(connect()) as db,db:
+                reason=before_dispatch(db,rid,tool,True,args)
+            if reason:
+                receipts.close_receipt(rid,"blocked","No handler dispatched",error=reason)
+                raise ValueError(reason)
+            try:
+                yield rid
+            finally:
+                # Unexpected errors leave an uncertain effect, never a replayable write.
+                receipt=receipts.get_receipt(rid)
+                if receipt and receipt.get("outcome")=="running":
+                    receipts.close_receipt(rid,"unverified",None,"Connector effect uncertain; inspect before retrying")
+                with closing(connect()) as db,db:
+                    observe(db,rid,tool,args,{},True)
 
 def resolved_plan(fn):
     """Common entry for standalone, remote, scheduled and chat planners."""
