@@ -65,7 +65,7 @@ def measure(cases,baseline,candidate):
                       and result["control"]["candidate_correct"]>=MIN_CONTROL)
     return result
 
-def evaluate(identifier,model_id,role,cases,consent):
+def evaluate(identifier,model_id,role,cases,consent,*,public_fixture_diagnostics=None):
     if role not in ROLES or not consent:raise ValueError("Supported role and explicit review required")
     from contextlib import closing
     from ..runtime import inference
@@ -77,6 +77,10 @@ def evaluate(identifier,model_id,role,cases,consent):
     cases=validate_cases(cases,training)
     actual=inference.compare_brain_adapter_suite(model_id,record,[c["prompt"] for c in cases])
     metrics=measure(cases,actual["baseline"],actual["candidate"])
+    # Only the explicitly synthetic acceptance harness requests raw output.
+    # Never persist it in the production quality registry or expose via UI API.
+    if public_fixture_diagnostics is not None:
+        public_fixture_diagnostics.extend({"case":c,"baseline":b,"candidate":a} for c,b,a in zip(cases,actual["baseline"],actual["candidate"]))
     digest=hashlib.sha256(json.dumps(cases,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
     metrics.update({"suite_hash":digest,"role":role,"method":"reviewed exact-answer test; narrow role validation, not universal competence",
                     "elapsed_ms":actual["elapsed_ms"],"base_sha256":record["base_sha256"],"adapter_sha256":record["adapter_sha256"]})

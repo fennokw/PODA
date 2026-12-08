@@ -68,7 +68,8 @@ def main():
             row=dict(conn.execute("SELECT state,metrics_json,adapter_id,error FROM brain_training_jobs WHERE id=?",(job,)).fetchone())
         report["training"]={"state":row["state"],"metrics":json.loads(row["metrics_json"]) if row["metrics_json"] else None,"error":row["error"]}
         if row["state"]!="succeeded":raise RuntimeError("Training failed or rejected by identity/loss gate")
-        result=adapter_quality.evaluate(row["adapter_id"],model,"communication",cases,True)
+        report["public_fixture_outputs"]=[]
+        result=adapter_quality.evaluate(row["adapter_id"],model,"communication",cases,True,public_fixture_diagnostics=report["public_fixture_outputs"])
         report["runtime_quality"]=result
         if not result["passed"]:raise RuntimeError("Actual llama.cpp role quality did not improve with all controls passing")
         report["passed"]=True

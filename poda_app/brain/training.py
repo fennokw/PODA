@@ -68,7 +68,7 @@ def available():
     return {"supported":neural.capability()["supported"] and not missing and identity_ready and Path("/usr/bin/sandbox-exec").is_file(),
             "identity_ready":identity_ready,"identity_requirement":"Operator-configured llama.cpp converter; exact F32/F16 reconversion required",
             "missing":missing,"architecture":"llama","max_source_bytes":MAX_SOURCE,
-            "description":"Optional PyTorch local gradient training on final attention output projection; small Llama text model only"}
+            "description":"Optional bounded multi-layer LoRA on small standard Llama text checkpoints"}
 
 def source_hash(path):
     path=Path(path).expanduser()
@@ -122,9 +122,20 @@ def stage(db,procedure_id,model_id,base_sha,source,source_sha,steps,consent):
     layer=cfg["num_hidden_layers"]-1
     tensor=next((t for t in metadata["tensors"] if t["name"]==f"blk.{layer}.attn_output.weight"),None)
     if not tensor or len(tensor["shape"])!=2:raise ValueError("Expected projection is unavailable in installed GGUF")
+    targets=[]
+    descriptors={t["name"]:t for t in metadata["tensors"]}
+    for index in range(max(0,layer-3),layer+1):
+        for module,stem in (("self_attn.o_proj","attn_output"),("mlp.down_proj","ffn_down")):
+            name=f"blk.{index}.{stem}.weight"
+            desc=descriptors.get(name)
+            if not desc or len(desc["shape"])!=2:raise ValueError("Missing supported adaptation projection: "+name)
+            targets.append({"layer":index,"module":module,"tensor":name,"dimensions":desc["shape"]})
+    rank=8
+    bytes_estimate=sum(4*rank*sum(t["dimensions"]) for t in targets)
+    if bytes_estimate>neural.MAX_ADAPTER//2:raise ValueError("Adaptation exceeds safe artifact budget")
     examples=dataset(db,procedure_id)
     identifier=uuid.uuid4().hex
-    job={"source":str(src),"steps":steps,"seed":42,"rank":4,"learning_rate":.0003,"max_tokens":384,
+    job={"source":str(src),"steps":steps,"seed":42,"rank":rank,"learning_rate":.0008,"max_tokens":384,"targets":targets,
          "layers":cfg["num_hidden_layers"],"dimensions":tensor["shape"],"temporary_consent":True,
          "source_provenance":"Exact local GGUF reconversion required before gradient training","format":format}
     db.execute("INSERT INTO brain_training_jobs(id,procedure_id,model_id,base_sha256,source_sha256,config_json,state,created_at,updated_at) VALUES(?,?,?,?,?,?,'queued',?,?)",

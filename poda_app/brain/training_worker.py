@@ -1,7 +1,7 @@
 """Optional offline trainer for small, standard Llama text checkpoints.
 
-Actual gradient descent on low-rank factors of the final attention output
-projection. Narrow target avoids architecture-specific Q/K permutations.
+Actual gradient descent on bounded attention-output and MLP-down projections.
+These targets avoid architecture-specific Q/K permutations.
 The base checkpoint is frozen and never written. No remote model code.
 """
 from pathlib import Path
@@ -14,11 +14,9 @@ import sys
 def string(s):
     b=s.encode("utf-8");return struct.pack("<Q",len(b))+b
 
-def export_gguf(path,layer,a,b,alpha):
-    """GGUF v3, F32, standard llama attention-output matrix only.
-    a shape [rank,input], b shape [output,rank], row-major data."""
-    tensors=[(f"blk.{layer}.attn_output.weight.lora_a",a),
-             (f"blk.{layer}.attn_output.weight.lora_b",b)]
+def export_gguf(path,adapters,alpha):
+    """GGUF v3 F32 LoRA. A [rank,input], B [output,rank], row-major."""
+    tensors=[(name+suffix,factor) for name,adapter in adapters for suffix,factor in ((".lora_a",adapter.a),(".lora_b",adapter.b))]
     meta=[("general.architecture","llama"),("general.type","adapter"),("adapter.type","lora")]
     header=b"GGUF"+struct.pack("<IQQ",3,len(tensors),len(meta)+1)
     for key,val in meta:header+=string(key)+struct.pack("<I",8)+string(val)
@@ -50,9 +48,6 @@ def run(job_path):
     model.requires_grad_(False);model.eval();model.to(device)
     model.config.use_cache=False
     layer=cfg["layers"]-1
-    projection=model.model.layers[layer].self_attn.o_proj
-    if not isinstance(projection,torch.nn.Linear):raise ValueError("Unsupported projection type")
-    if [projection.in_features,projection.out_features]!=cfg["dimensions"]:raise ValueError("Checkpoint tensor shape mismatch")
     rank=cfg["rank"];alpha=float(rank)
     class LowRank(torch.nn.Module):
         def __init__(self,base):
@@ -65,8 +60,17 @@ def run(job_path):
             if not self.enabled:return value
             delta=torch.nn.functional.linear(torch.nn.functional.linear(x.float(),self.a),self.b)
             return value+delta.to(value.dtype)*(alpha/rank)
-    adapted=LowRank(projection)
-    model.model.layers[layer].self_attn.o_proj=adapted
+    adapters=[]
+    targets=cfg.get("targets") or [{"layer":layer,"module":"self_attn.o_proj","tensor":f"blk.{layer}.attn_output.weight","dimensions":cfg["dimensions"]}]
+    for target in targets:
+        if target["module"] not in {"self_attn.o_proj","mlp.down_proj"} or not 0<=target["layer"]<cfg["layers"]:raise ValueError("Unsupported target")
+        group,attribute=target["module"].split(".")
+        parent=getattr(model.model.layers[target["layer"]],group)
+        projection=getattr(parent,attribute)
+        if not isinstance(projection,torch.nn.Linear) or [projection.in_features,projection.out_features]!=target["dimensions"]:raise ValueError("Checkpoint tensor shape mismatch")
+        adapted=LowRank(projection);setattr(parent,attribute,adapted)
+        adapters.append((target["tensor"],adapted))
+    params=[p for _,a in adapters for p in (a.a,a.b)]
     def encode(e):
         prompt=[{"role":"user","content":e["input"]}]
         if tokenizer.chat_template:
@@ -85,31 +89,31 @@ def run(job_path):
         x,y=pair
         return model(input_ids=x,labels=y,use_cache=False).loss.float()
     def score(enabled):
-        adapted.enabled=enabled
+        for _,adapted in adapters:adapted.enabled=enabled
         with torch.no_grad():
             return {k:sum(float(loss(p)) for p in groups[k])/len(groups[k]) for k in ("eval","control")}
     baseline=score(False)
-    adapted.enabled=True
-    optimizer=torch.optim.AdamW([adapted.a,adapted.b],lr=cfg["learning_rate"])
-    before_a=adapted.a.detach().clone()
+    for _,adapted in adapters:adapted.enabled=True
+    optimizer=torch.optim.AdamW(params,lr=cfg["learning_rate"])
+    before_a=[a.a.detach().clone() for _,a in adapters]
     losses=[]
     for i in range(cfg["steps"]):
         optimizer.zero_grad(set_to_none=True)
         l=loss(groups["train"][i%len(groups["train"])])
         if not torch.isfinite(l):raise ValueError("Non-finite training loss")
         l.backward()
-        torch.nn.utils.clip_grad_norm_([adapted.a,adapted.b],1.)
+        torch.nn.utils.clip_grad_norm_(params,1.)
         optimizer.step()
         losses.append(float(l.detach()))
         Path(cfg["progress"]).write_text(json.dumps({"step":i+1,"steps":cfg["steps"],"loss":losses[-1]}))
     candidate=score(True)
-    change=float(torch.linalg.vector_norm(adapted.b.detach()).cpu())
-    a_change=float(torch.linalg.vector_norm(adapted.a.detach()-before_a).cpu())
+    change=math.sqrt(sum(float(torch.linalg.vector_norm(a.b.detach()).cpu())**2 for _,a in adapters))
+    a_change=math.sqrt(sum(float(torch.linalg.vector_norm(a.a.detach()-b).cpu())**2 for (_,a),b in zip(adapters,before_a)))
     if not math.isfinite(change) or change<=0:raise ValueError("No finite learned LoRA update")
-    export_gguf(cfg["output"],layer,adapted.a,adapted.b,alpha)
+    export_gguf(cfg["output"],adapters,alpha)
     import resource
     metrics={"baseline":baseline,"candidate":candidate,"initial_loss":losses[0],"final_loss":losses[-1],
-             "a_delta_norm":a_change,"b_norm":change,"rank":rank,"alpha":alpha,"layer":layer,"device":device,
+             "a_delta_norm":a_change,"b_norm":change,"rank":rank,"alpha":alpha,"layer":layer,"targets":[n for n,_ in adapters],"device":device,
              "steps":cfg["steps"],"samples":{k:len(v) for k,v in groups.items()},
              "peak_rss_raw":resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
              "gate_passed":candidate["eval"]<baseline["eval"] and candidate["control"]<=baseline["control"]+.05}
