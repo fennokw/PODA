@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from uuid import uuid4
+import pytest
 from poda_app.connectors.email import bulk
 from poda_app.agent import tools
 
@@ -34,19 +35,26 @@ def test_bulk_apply_is_only_allowed_with_approved_proposal(monkeypatch,client):
     operations=[]
     monkeypatch.setattr(bulk.service,"act",lambda aid,mid,act,mailbox=None:
                         operations.append((mid,act,mailbox)) or {"ok":True})
-    preview=bulk.preview("Undergraduate Admissions","UA emails")
+    monkeypatch.setattr(bulk.service,"read_message",lambda aid,mid:{"id":mid,"account_id":aid,"mailbox":"INBOX","subject":"General letter","from_name":"MIT Undergraduate Admissions"})
+    monkeypatch.setitem(tools.EXTENSION_NEEDS,"email_read",(lambda _:True,"fixture"))
+    monkeypatch.setitem(tools.EXTENSION_NEEDS,"email_modify",(lambda _:True,"fixture"))
+    owner="mail-bulk-fixture"
+    preview=tools.execute_direct("mail_bulk_preview",{"sender":"Undergraduate Admissions","target_mailbox":"UA emails"},session_id=owner)["result"]["result"]
+    pid=preview["preview_id"]
     assert operations==[]
-    # Mutating tool cannot run outside explicit approval.
-    blocked=tools.execute_direct("mail_bulk_apply",{"preview_id":preview["preview_id"]},approved=False)
+    blocked=tools.execute_direct("mail_bulk_apply",{"preview_id":pid},approved=False,session_id=owner)
     assert blocked["receipt"]["outcome"]=="blocked"
+    with pytest.raises(PermissionError):
+        bulk.apply(pid)
+    wrong=tools.execute_direct("mail_bulk_apply",{"preview_id":pid},approved=True,session_id="other-chat")
+    assert not wrong["result"]["ok"]
     assert operations==[]
-    # The service apply path carries a single-use token.
-    result=bulk.apply(preview["preview_id"])
-    assert result["completed"]==1
+    result=tools.execute_direct("mail_bulk_apply",{"preview_id":pid},approved=True,session_id=owner)
+    assert result["result"]["result"]["completed"]==1
     assert operations==[("fakeA","mark_read",None),("fakeA","move","UA emails")]
-    try:bulk.apply(preview["preview_id"])
-    except ValueError:pass
-    else:raise AssertionError("replayed mail operation")
+    replay=tools.execute_direct("mail_bulk_apply",{"preview_id":pid},approved=True,session_id=owner)
+    assert not replay["result"]["ok"]
+    assert operations==[("fakeA","mark_read",None),("fakeA","move","UA emails")]
 
 
 def test_bulk_sender_ambiguity_fails_without_mutating():

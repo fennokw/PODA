@@ -43,17 +43,19 @@ def mail_message_request(account_id,to,subject,body,cc,reply,confirm=False):
 
 def _expected(db,parent,operation,request):
     name=parent["tool"];p=parent["args"]
+    if operation=="mail.bulk":
+        return name=="mail_bulk_apply" and request=={"preview_id":p.get("preview_id")}
     if operation=="mail.action":
         if name=="mail_mark":
             return request==mail_action_request(p.get("account_id"),p["message_id"],p["action"])
         if name=="mail_move":
             return request==mail_action_request(p.get("account_id"),p["message_id"],"move",p["mailbox"])
         if name=="mail_bulk_apply":
-            row=db.execute("SELECT items_json,target_mailbox,status FROM mail_bulk_previews WHERE id=?",
-                           (p["preview_id"],)).fetchone()
-            if not row or row[2]!="started":return False
-            for item in json.loads(row[0]):
-                if (not item.get("read") and request==mail_action_request(item["account_id"],item["id"],"mark_read")) or request==mail_action_request(item["account_id"],item["id"],"move",row[1]):
+            from ..connectors.email.bulk import bound_preview
+            row=bound_preview(db,p["preview_id"],parent["session"],parent=parent["receipt_id"])
+            if row["status"]!="started":return False
+            for item in json.loads(row["items_json"]):
+                if (not item.get("read") and request==mail_action_request(item["account_id"],item["id"],"mark_read")) or request==mail_action_request(item["account_id"],item["id"],"move",row["target_mailbox"]):
                     return True
             return False
     if operation in {"mail.draft","mail.send"} and name==operation.replace(".","_"):

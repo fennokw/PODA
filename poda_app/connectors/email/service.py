@@ -506,6 +506,15 @@ def search(query: str = "", account_id: str | None = None, limit: int = 50,
 ACTIONS = {"mark_read", "mark_unread", "flag", "unflag", "archive", "move", "trash"}
 
 
+def _write_account(account_id, direct):
+    # Agent proposals must contain a stable account ID, not a default that
+    # could silently change between proposal and approval.
+    acct=get_account(account_id)
+    if not direct and account_id!=acct["id"]:
+        raise MailError("validation","Choose the exact connected account ID before reviewing a mail mutation.",status=400)
+    return acct
+
+
 def _require_modify(acct: dict[str, Any]) -> None:
     if not acct.get("allow_modify"):
         raise MailError("not_allowed", f"Account {acct['account_name']} is connected read-only.", "Enable 'modify' for this account in the Mail screen.", status=403)
@@ -514,7 +523,7 @@ def _require_modify(acct: dict[str, Any]) -> None:
 def act(account_id: str | None, message_id: str, action: str, mailbox: str | None = None, confirm: bool = False, session_id: str | None = None, *, direct: bool = False) -> dict[str, Any]:
     if action not in ACTIONS:
         raise MailError("validation", f"Unknown action {action}", status=400)
-    acct = get_account(account_id)
+    acct = _write_account(account_id,direct)
     _require_read(acct)
     _require_modify(acct)
     if action == "trash" and not confirm:
@@ -623,7 +632,7 @@ def _gmail_raw_sender(address: str, mailbox: str, uid: str) -> str:
 def create_draft(account_id: str | None, to: list[str], subject: str, body: str, cc: list[str] | None = None, reply_to_message_id: str | None = None,
                  session_id: str | None = None, *, direct: bool = False) -> dict[str, Any]:
     request=provider_dispatch.mail_message_request(account_id,to,subject,body,cc,reply_to_message_id)
-    acct = get_account(account_id)
+    acct = _write_account(account_id,direct)
     _require_read(acct)
     _require_modify(acct)
     rto, rsubject, quoted, rfc = _quote_reply(acct, reply_to_message_id)
@@ -668,7 +677,7 @@ def create_draft(account_id: str | None, to: list[str], subject: str, body: str,
 def send(account_id: str | None, to: list[str], subject: str, body: str, cc: list[str] | None = None, reply_to_message_id: str | None = None,
          confirm: bool = False, session_id: str | None = None, *, direct: bool = False) -> dict[str, Any]:
     request=provider_dispatch.mail_message_request(account_id,to,subject,body,cc,reply_to_message_id,confirm)
-    acct = get_account(account_id)
+    acct = _write_account(account_id,direct)
     _require_read(acct)
     if not acct.get("allow_send"):
         raise MailError("not_allowed", f"Sending is disabled for {acct['account_name']}.", "Enable 'send' for this account in the Mail screen (off by default).", status=403)
