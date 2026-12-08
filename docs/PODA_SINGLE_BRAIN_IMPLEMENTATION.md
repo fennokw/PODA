@@ -158,3 +158,34 @@ Offline, `python tools/brain_tensor_experiment.py SOURCE.gguf NEW.gguf --tensor 
 ## Release gate
 
 Do not merge or label this architecture complete based solely on this ledger. Complete the outstanding work, pass the full current CI, run paired local model benchmarks and hardware acceptance on the target Mac, verify existing encrypted profiles and recovery, and obtain explicit user approval before activating any experimental model adaptation.
+
+
+## Final integration pass — December 8, 2026
+
+This addendum supersedes earlier status statements only where supported by the changes and evidence below. It is not a declaration that every specification acceptance criterion has passed.
+
+| Commit | Change |
+|---|---|
+| fcefe91 | Generic native planning and optional visual refinement; discover hosted accessibility capabilities rather than special-case Electron; remove automatic VirtualDJ-specific playback branch. Explicit optional VirtualDJ integration remains separate. |
+| 6cff688 | Shared execution scope, predispatch receipt links, persistent objective dependency and priority policy, domain conflict locks and restart recovery. |
+| 90f9ed9 | Sealed reviewed verification conditions, exact file/mail/native element readback and direct-tool objective scope. |
+| 933e9a2 | Preserve stalled-input recovery and require explicit vision refinement. |
+| 285d6eb | Shared bounded evidence selector for enabled uploaded skills, imported personalization, and coding receipts; remove independent planner/profile injections. |
+| 7ed9b29 | Exact offline HF-to-GGUF reproduction, source/converter/base hashes and loss/quality gates for locally trained adapters. |
+| ddde308 | Explicit persistent objective selection and multi-condition readback, with no replay of mutations. |
+| d752f16, 1e452f0 | Dedicated Apple Silicon real-pretrained-model acceptance workflow using pinned public SmolLM2-135M-Instruct, disposable encrypted profile and actual llama.cpp scoring. |
+| ba541b7 | Indexed large-memory candidates across retained semantic projections, bounded graph expansion, incremental backfill, and suppression of quadratic background link refresh for large profiles. |
+| a6e6080 | Retain GGUF file-type metadata needed by exact checkpoint gate; persist failed loss-gate metrics; trigger model acceptance on training changes. |
+
+### Verified and unresolved
+
+- [Full desktop CI 47998630473](https://github.com/fennokw/PODA/actions/runs/47998630473), revision 933e9a2: native Swift build/smoke, signed application launch (5 tests), Python regressions (524 passed, 16 skipped, 8 subtests), JavaScript tests (zero failures), managed Hindsight (1 passed), artifact upload all succeeded.
+- [Desktop CI 47999837368](https://github.com/fennokw/PODA/actions/runs/47999837368), revision 1e452f0: source preflight and native driver succeeded; frozen-supervisor relaunch smoke failed on an HTTP read timeout. It is not proven flaky and cannot be ignored.
+- [Desktop CI 48000201267](https://github.com/fennokw/PODA/actions/runs/48000201267), revision ba541b7: source preflight, native driver and signed app build/launch passed; subsequent regression/Hindsight stages were still running when recorded.
+- [Actual model CI 47999837458](https://github.com/fennokw/PODA/actions/runs/47999837458), revision 1e452f0: dependencies, pinned model download, local conversion and runtime preparation succeeded; acceptance failed before gradient training because GGUF file-type metadata was not retained by the inspector. Corrected in a6e6080; a successful real training/evaluation rerun has not been established. No adapter was automatically deployed. A failed evaluation is not a successful learning result.
+- Current limits: local training identity proof supports reproducible F32/F16 standard Llama-architecture single-file GGUFs with a configured trusted converter. Quantized and other architecture training remains unsupported. A passing tiny public-model test would not establish quality on the user's actual installed models.
+- Persistent scheduling policy orders ready objectives, blocks unresolved dependencies and conflicts, and supports explicit resumption. It is not proof of universal autonomous goal decomposition or scheduling across every domain. Typed verification conditions require reviewed scope; unsupported observations remain unverified.
+- Common planner and tool boundaries now share cognitive resolution and objective scope. Full independent audit of every remote, voice, connector, plugin, import, deletion, and administrative API remains outstanding. Retained compatibility providers and legacy UI/layout operations are not all eliminated. Large-memory indexes are approximate and incremental, not a measured large-profile quality or latency guarantee.
+- No live interaction with VirtualDJ, third-party Electron applications, the user's physical Mac or production data occurred. Existing native regression fixtures and generic capability discovery are useful but not substitutes for application/hardware acceptance. The optional direct application API is not a prerequisite for generic computer use.
+
+Release remains gated on successful current-revision desktop and real-model CI, real hardware/application testing, full domain/legacy-policy coverage and recovery/privacy acceptance. No merge to main, production release, automatic adapter activation, or 100% completion is claimed.
