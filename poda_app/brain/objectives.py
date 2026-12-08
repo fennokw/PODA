@@ -166,7 +166,8 @@ def resume_candidate(db,session_id,query,clock=None,selected=None):
     Never replay an old mutation. For a verified checkpoint return the existing
     continuation ID, not its executable arguments. Unknown effects require review.
     """
-    if not session_id or (not NATURAL_RESUME.search(query or "") and not selected):
+    explicit_resume=bool(re.match(r"^\s*(?:please\s+)?(?:resume|continue|finish|pick up|retry)\b",query or "",re.I))
+    if not session_id or (not NATURAL_RESUME.search(query or "") and not (selected and explicit_resume)): 
         return None
     from .graph import temporal_scope
     scope=temporal_scope(query,clock)

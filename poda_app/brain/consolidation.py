@@ -12,6 +12,10 @@ def install(db):
     db.execute("""CREATE TRIGGER IF NOT EXISTS brain_workflow_lesson_invalid AFTER DELETE ON brain_workflow_lessons BEGIN
        UPDATE brain_procedures SET state='retired',version=version+1
        WHERE id=OLD.procedure_id AND state!='retired'; END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS brain_workflow_lesson_receipt_delete BEFORE DELETE ON action_receipts BEGIN
+       UPDATE brain_procedures SET state='retired',version=version+1
+       WHERE state!='retired' AND id IN (SELECT procedure_id FROM brain_workflow_lessons WHERE verification_receipt_id=OLD.id);
+       DELETE FROM brain_workflow_lessons WHERE verification_receipt_id=OLD.id; END""")
     db.execute("""CREATE TRIGGER IF NOT EXISTS brain_workflow_lesson_source_edit AFTER UPDATE OF content ON messages
        WHEN NEW.content!=OLD.content BEGIN
        DELETE FROM brain_workflow_lessons WHERE procedure_id=NEW.id;

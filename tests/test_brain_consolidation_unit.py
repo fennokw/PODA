@@ -7,6 +7,7 @@ class ConsolidationTests(unittest.TestCase):
         fixture=ContextTests();fixture.setUp()
         self.addCleanup(fixture.tearDown)
         db=fixture.db
+        db.commit()
         db.execute("PRAGMA foreign_keys=ON")
         objectives.install(db);progress.install(db);learning.install(db);consolidation.install(db)
         fixture.msg("g","Play a selected song")

@@ -217,6 +217,8 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
         cognition=await asyncio.to_thread(brain_context.resolve,req.message,commands.parse(req.message).message,req.session_id,use_memory=True,ephemeral=False,zone=unattended_timezone)
         selected=cognition.selected_objective_ids if cognition.resolved_intent=="resume" and not cognition.unresolved_references else None
         resume_hint = await asyncio.to_thread(brain_objectives.call, brain_objectives.resume_candidate, req.session_id, req.message,selected=selected)
+        if resume_hint and cognition.unresolved_references:
+            resume_hint={"block":"The historical objective is ambiguous. Choose the exact unfinished goal; no action was repeated."}
         if resume_hint and resume_hint.get("proposal_id"):
             req = req.model_copy(update={"continuation_of":resume_hint["proposal_id"],"resume_workflow":True})
     previous_proposal = None
