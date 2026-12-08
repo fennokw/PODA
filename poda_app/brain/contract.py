@@ -79,7 +79,7 @@ def native_requested(res,message,session,*,plugin=None,previous=None,ephemeral=F
         return True
     if res.operation_mode=="answer":
         return False
-    if res.routing_hint=="native_lookup" and res.target_label:
+    if res.routing_hint=="native_lookup" and res.target_label and res.referents:
         return True
     from ..agent import native_routing
     if native_routing.launcher_request(message) or native_routing.project_launcher_name(message):
