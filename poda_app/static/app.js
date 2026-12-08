@@ -81,7 +81,7 @@
 
   const screens = [['ask', 'Chat', '1'], ['personalize', 'Personalize', '9'], ['projects', 'Projects', '3'], ['notion', 'Calendar', '4'], ['mail', 'Mail', '5'], ['messages', 'Messages', ''], ['files', 'Files & access', '6'], ['addons', 'Add-ons', ''], ['privacy', 'Privacy', '7'], ['daily', 'Daily Automation', '0'], ['system', 'System', '8']];
   for (const [name, label, key] of screens) registerCommand({ label: `Go to ${label}`, kind: 'Screen', key, keywords: name === 'mail' ? 'email inbox gmail apple mail' : '', run: () => navigate(name) });
-  registerCommand({ label: 'Open memory viewer', kind: 'Screen', key: '2', keywords: 'open3d 3d second brain', run: () => window.location.assign('/memory-viewer') });
+  registerCommand({ label: 'Open Brain', kind: 'Screen', key: '2', keywords: 'open3d 3d Brain', run: () => window.location.assign('/memory-viewer') });
   registerCommand({ label: 'Check capabilities', kind: 'Action', keywords: 'ledger status', run: async () => { const c = await api('/capabilities'); toast(`llama.cpp ${c.inference?.reachable ? 'reachable' : 'unreachable'} · Notion ${c.notion?.status || 'DISCONNECTED'} · ${c.filesystem?.granted_roots?.length || 0} path grants`); navigate('system'); } });
   registerCommand({ label: 'Create encrypted backup', kind: 'Action', keywords: 'privacy export', run: async () => { const r = await api('/privacy/backup', { method: 'POST' }); toast(`Backup written: ${r.path.split('/').pop()}`, 'ok'); } });
   registerCommand({ label: 'Toggle offline mode', kind: 'Action', keywords: 'network egress', run: async () => { const s = await api('/privacy/status'); const next = !s.egress?.offline_mode; await api('/privacy/offline', { method: 'POST', body: { enabled: next } }); toast(`Offline mode ${next ? 'enabled' : 'disabled'}`, 'ok'); } });
@@ -938,6 +938,10 @@
                 wrap.insertBefore(el('p', { class: 'notice small chat-input-warning', role: 'status' }, data.message), bubble);
                 break;
               case 'recall': addActivity(recallActivity(data.knowledge_facts?.length || 0, data.results?.length || 0, data.graph_ms)); renderRecall(data); badges.appendChild(pill(`${(data.surfaces || (data.results || []).filter((r) => r.tier === 'surface')).length ? `${(data.surfaces || (data.results || []).filter((r) => r.tier === 'surface')).length} surface · ` : ''}${(data.results || []).filter((r) => r.tier !== 'surface').length} memories recalled`, 'lav')); if (data.depth_used === 'deep') badges.appendChild(pill('deep dive', 'lav')); break;
+              case 'brain_context': {
+                const details = el('details', {class:'thought-panel'}, el('summary',{},`Brain context · ${data.event_ids?.length || 0} experiences`), el('pre',{class:'json'},JSON.stringify(data,null,2)));
+                wrap.append(details); break;
+              }
               case 'thought': thoughtText += data.token || ''; thoughts.hidden = false; $('pre', thoughts).textContent = thoughtText.slice(-6000); break;
               case 'token': full += data.token || ''; schedule(); break;
               case 'tool': {
@@ -1208,8 +1212,8 @@
           resultBox.appendChild(el('div', { class: 'notice notice-warn' }, `This exact archive was already imported. Existing import: ${data.conversations || 0} conversations, ${data.memories || 0} memories.`));
         } else {
           resultBox.appendChild(el('div', { class: 'notice notice-ok' }, `Imported ${data.conversations || 0} conversations / ${data.messages || 0} messages into ${data.memories || 0} visible memories and ${(data.clouds || []).length} topic clouds.`));
-          if (data.profile?.summary) resultBox.appendChild(section('Personalization learned', data.profile.source || '', el('p', {}, data.profile.summary), el('p', { class: 'faint small' }, 'This derived profile is visible in the second brain and is supplied to PODA as fallible personalization context.')));
-          resultBox.appendChild(el('div', { class: 'row' }, el('button', { class: 'btn', onclick: () => window.location.assign('/memory-viewer') }, 'Open second brain')));
+          if (data.profile?.summary) resultBox.appendChild(section('Personalization learned', data.profile.source || '', el('p', {}, data.profile.summary), el('p', { class: 'faint small' }, 'This derived profile is visible in the Brain and is supplied to PODA as fallible personalization context.')));
+          resultBox.appendChild(el('div', { class: 'row' }, el('button', { class: 'btn', onclick: () => window.location.assign('/memory-viewer') }, 'Open Brain')));
           toast('LLM history imported locally', 'ok');
         }
         await refreshHistory();
@@ -1220,7 +1224,7 @@
     view.appendChild(el('div', { class: 'screen stack' },
       section('Import your main AI data export', 'ChatGPT · Claude',
         el('div', { class: 'import-hero' },
-          el('div', {}, el('h3', {}, 'Turn old AI conversations into your PODA second brain'), el('p', { class: 'muted' }, 'Upload the ZIP from the provider’s official data export. PODA parses it on this Mac, preserves user/assistant provenance, creates visible memory points, groups conversations into high-level semantic clouds, and can derive a bounded workflow/response profile from user-authored text.')),
+          el('div', {}, el('h3', {}, 'Turn old AI conversations into your PODA Brain'), el('p', { class: 'muted' }, 'Upload the ZIP from the provider’s official data export. PODA parses it on this Mac, preserves user/assistant provenance, creates visible memory points, groups conversations into high-level semantic clouds, and can derive a bounded workflow/response profile from user-authored text.')),
           el('div', { class: 'field' }, el('label', { class: 'label' }, 'Data export ZIP'), fileInput),
           el('label', { class: 'check' }, profileToggle, 'Use user-authored history to personalize workflow and response style'),
           el('div', { class: 'row' }, importBtn))),
@@ -1235,7 +1239,7 @@
         el('p', { class: 'small muted' }, 'Official ChatGPT exports with conversations.json and Claude exports containing conversations/chat_messages. Nested JSON exports are detected heuristically. Attachments are ignored.')));
     await refreshHistory();
     const maintenanceBox = el('div',{class:'stack-sm'});
-    view.querySelector('.screen')?.append(section('Memory freshness','Second Brain maintenance',maintenanceBox));
+    view.querySelector('.screen')?.append(section('Memory freshness','Brain maintenance',maintenanceBox));
     async function refreshMaintenance(){
       await load(maintenanceBox,async()=>{
         const state=await api('/memory/surfaces/status');

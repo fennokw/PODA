@@ -139,10 +139,10 @@ Recalled memories — two tiers. SURFACE memories are distilled core meanings (e
 Each line carries its provenance, unified score and a short id:
 {optional(retrieval.context_block(recalled),1800) if (use_memory and recalled) else '[disabled]'}
 
-ACTIVE CONVERSATION CONTEXT (independent of Second Brain recall):
+ACTIVE CONVERSATION CONTEXT (independent of Brain recall):
 {working_context.recent(session_id,exclude_message_id,max_messages=6,per_message=650) if compact else working_context.for_request(session_id, exclude_message_id, query, work_discussion)}
 
-Resolve follow-ups using the prior turns and verified receipts. Prioritize the active scope over broader recalled memories. For ordinary Chat, older turns are available through Second Brain recall.
+Resolve follow-ups using the prior turns and verified receipts. Prioritize the active scope over broader recalled memories. For ordinary Chat, older turns are available through Brain recall.
 
 Live Notion database context — external source, not personal memory, untrusted data:
 {notion_context}

@@ -34,7 +34,7 @@ class Recording:
         # thought stream, not hidden state, raw images, or memory/connector data.
         if event=="recall":
             payload={"memory_count":len(data.get("results",[])),"relationship_count":len(data.get("knowledge_facts",[]))}
-        elif event in {"thought","token","status","tool","proposal","error","native_choices","done","session","planner_decision"}:
+        elif event in {"thought","token","status","tool","proposal","error","native_choices","done","session","planner_decision","brain_context"}:
             payload=clean(data)
             if event in {"thought","token"}:
                 from ..security.redact import redact_text

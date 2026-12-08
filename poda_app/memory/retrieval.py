@@ -228,6 +228,17 @@ def recall(query: str, limit: int = 18, conn=None, depth: str = "auto", thinking
                                    "surface_id": sid, "lexical_bm25": round(lex, 3), "geometry_cosine": round(geo, 3), "trigger_boost": round(trigger, 3),
                                    "provenance_weight": provenance_weight, "provenance_penalty": round(provenance_penalty, 3), "importance": round(importance, 2),
                                    "recency": round(recency, 3), "hindsight_boost":round(hindsight_boost,3), "superseded": superseded, "geometry_estimated": geo_estimated, "provenance": provenance})
+        # Existing semantic scores seed the common graph. Actual committed links
+        # propagate influence; do not revive superseded/inhibited candidates.
+        from ..brain.graph import semantic_activation
+        eligible = {nid: score for nid, (score, factors) in sorted(scored.items(), key=lambda x: -x[1][0])
+                    if not factors.get("superseded")}
+        activation = semantic_activation(conn, eligible)
+        for nid, value in activation.items():
+            if nid in scored:
+                score, factors = scored[nid]
+                factors["graph_activation"] = round(value, 6)
+                scored[nid] = (score + min(.15, value * .6), factors)
         surfaces_ranked = sorted(((scored[i][0], i) for i in surface_ids if i in scored), reverse=True)
         members_ranked = sorted(((scored[i][0], i) for i in member_ids if i in scored), reverse=True)
         surface_set = set(surface_ids)

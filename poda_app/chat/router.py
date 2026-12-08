@@ -23,6 +23,7 @@ from ..runtime import config, inference, models, capability, skill_library
 from ..scheduling import evidence as scheduling
 from ..runtime.db import connect, one, rows
 from ..memory import store, retrieval
+from ..brain import context as brain_context
 from ..agent import gate, orchestrator, receipts, sandbox_files
 from ..agent.sandbox_router import download_file
 from ..connectors.notion import context as notion_context
@@ -291,16 +292,6 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
         if (prior and artifacts.requested_name(prior) and not gate.is_capability_query(prior)
                 and not gate.requested_action_intents(prior)):
             task_message = prior
-    # Resolve explicit native retries/launcher clarifications before saving this
-    # turn and before generic planning. Only previous user turns in this chat
-    # can supply the objective; assistant-generated commands cannot grant access.
-    if not ephemeral and not previous_proposal and not selected_plugin and not req.practice and req.session_id:
-        from ..agent.native_routing import resolve_followup
-        from .. import computer_use as native_context
-        prior_turns=await asyncio.to_thread(working_context.recent_user_requests,session_id)
-        resolved=resolve_followup(task_message,prior_turns)
-        if resolved!=task_message and await asyncio.to_thread(native_context.intent,resolved,session_id):
-            task_message=resolved
     lineage = await asyncio.to_thread(orchestrator.workflow_lineage, previous_proposal) if req.resume_workflow else []
     previous_steps = [step for checkpoint in lineage
                       for step in (checkpoint["plan"].get("previous_steps") or []) +
@@ -309,6 +300,15 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
         store.save_message, "user", req.message, None, session_id, provenance,
         {"attachments": [file.name for file in new_files], "discussion_mode": discussion_mode,
          "practice": req.practice.model_dump() if req.practice else None}, True)
+    cognition = await asyncio.to_thread(brain_context.resolve, req.message, task_message, session_id,
+        request_id=user_message_id, use_memory=req.use_memory, ephemeral=ephemeral, zone=unattended_timezone)
+    # PR49 resolution uses only same-chat user-authored evidence from the Brain.
+    if not ephemeral and not previous_proposal and not selected_plugin and not req.practice and req.session_id:
+        from ..agent.native_routing import resolve_followup
+        from .. import computer_use as native_context
+        resolved = resolve_followup(task_message, cognition.user_turns)
+        if resolved != task_message and await asyncio.to_thread(native_context.intent, resolved, session_id):
+            task_message = resolved
     schedule_review = bool(ephemeral and unattended_timezone and
                            mail_fulfillment.MAIL_TOPIC.search(task_message) and
                            re.search(r"(?:^|[,.]\s*|\band\s+)(?:please\s+)?(?:add|create|insert|put|record)\s+(?:any|all|new)\b"
@@ -407,7 +407,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                 if sandbox_file:
                     break
         filename = sandbox_file or "poda-response.md"
-        metadata = {"workflow_activity": activity, "download_name": "poda-response.md", "trace_id": trace.id,
+        metadata = {"workflow_activity": activity, "brain_context": cognition.trace(), "download_name": "poda-response.md", "trace_id": trace.id,
                     "completed": completed}
         if widgets:
             metadata["learning_widgets"] = widgets
@@ -423,6 +423,8 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
 
     async def generate() -> AsyncIterator[str]:
         yield frame("session", {"session_id": session_id, "user_message_id": user_message_id, "build_id": config.BUILD_ID, "work_discussion": is_work, "discussion_mode": discussion_mode})
+        if not ephemeral:
+            yield frame("brain_context", cognition.trace())
         if exact_reexport and attachment:
             def previous_full_reply():
                 with closing(connect()) as db:
@@ -582,7 +584,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
             yield frame("done", {"model": "mail-report", "profile": "verified-tools", "download": download})
             return
         recalled = None
-        if not direct and should_recall_memory(task_message, req.use_memory):
+        if not direct and cognition.semantic_enabled:
             yield frame("status", {"message": "recalling", "model": model})
             depth = "deep" if req.thinking_level == "deep" else "auto"
             recalled = await asyncio.to_thread(lambda: retrieval.recall(task_message, 12, depth=depth, thinking_level=req.thinking_level))
@@ -613,6 +615,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                                         or (folder_context and folder_context["task_id"] and re.search(r"\b(finished|completed|progress|check off|mark done|mark complete|out of)\b", task_message, re.I)))):
             yield frame("status", {"message": "planning_tools", "model": model})
             recalled_ctx = retrieval.context_block(recalled) if recalled else ""
+            recalled_ctx += "\n" + cognition.prompt()
             recent_dialogue = "" if ephemeral else await asyncio.to_thread(
                 working_context.for_request, session_id, user_message_id, task_message, is_work)
             # Collect actual mail evidence for read-then-write workflows before
@@ -802,9 +805,11 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                       "PODA Sandbox and do not need external folder access. Never claim you ran or tested code. "
                       "Treat prior messages as context for the current request. Recent messages:\n" + recent)
         else:
-            system = build_system_prompt(should_recall_memory(task_message, req.use_memory), task_message, snapshot, recalled, notion_block,
+            system = build_system_prompt(cognition.semantic_enabled, task_message, snapshot, recalled, notion_block,
                                          receipts_block=receipts_block + tool_results_block + proposal_note, tools_block=tools_block(snapshot), session_id=None if ephemeral else session_id, exclude_message_id=user_message_id,
                                          work_discussion=is_work, compact=inference.settings()["context_limit"]<=8192)
+        if not ephemeral:
+            system += "\n" + cognition.prompt(max_chars=1800 if inference.settings()["context_limit"]<=8192 else 3500)
         if not direct or not archive_export:
             skill_notes = await asyncio.to_thread(skill_library.hint_for_task, task_message,
                                                   categories=orchestrator.workflow_categories(task_message))
@@ -1071,7 +1076,7 @@ def session_messages(session_id: str, limit: int = 100, before: int | None = Non
         except ValueError:
             metadata = {}
         if isinstance(metadata, dict):
-            for key in ("learning_widgets", "source_excerpts", "practice", "trace_id"):
+            for key in ("learning_widgets", "source_excerpts", "practice", "trace_id", "brain_context"):
                 if metadata.get(key):
                     record[key] = metadata[key]
         if isinstance(metadata, dict) and "workflow_activity" in metadata:
