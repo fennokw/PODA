@@ -55,5 +55,37 @@ class NativeRoutingTests(unittest.TestCase):
         self.assertIsNone(preflight_failure("First click sent; second click cancelled."))
         self.assertIsNone(preflight_failure("Native helper timed out."))
 
+    def test_contextual_app_targets(self):
+        from poda_app.agent.native_routing import contextual_app_matches, explicit_launch_target
+        vdj={"name":"VirtualDJ","bundle":"com.atomixproductions.virtualdj","pid":47559}
+        phrase={"name":"PHRASE","bundle":"com.example.phrase","pid":47735}
+        apps=[vdj,phrase]
+        follow="Perfect. Now quickly find another song at the same bpm and then cue it up and drop it in to mix the two songs into a different track. Then press play when the current track is on one of the ends of a phrase (on the beat grid)"
+        self.assertEqual(contextual_app_matches(follow,apps),[])
+        self.assertEqual(contextual_app_matches(follow+" in VirtualDJ",apps),[vdj])
+        self.assertEqual(contextual_app_matches(follow+" in VirtualDJ 47559",apps),[vdj])
+        self.assertEqual(contextual_app_matches("Open PHRASE and inspect it",apps),[phrase])
+        self.assertEqual(explicit_launch_target("Ok open up VJ Studio and navigate to the Delts Venue"),"VJ Studio")
+        self.assertEqual(contextual_app_matches("Open VJ Studio and press play",apps),[])
+
+    def test_launcher_clarification_keeps_original_objective(self):
+        from poda_app.agent.native_routing import resolve_followup
+        original="Open up VJ Studio and go into the Delts Venue. After doing so, navigate to the lighting automation page and turn simulation mode on."
+        clarification="You can open it up via a command file in the VJ Studio File. Then press play."
+        next_turn="Just look in the VJ Studio folder and there is only one .command file that I need you to execute that clearly starts the program. Then follow my instructions."
+        for request,prior in ((clarification,[original]),(next_turn,[clarification,original]),("Try again",["Yes you ARE ALLOWED TO RUN IT. NOW RUN IT AND DO WHAT I SAID",next_turn,clarification,original])):
+            resolved=resolve_followup(request,prior)
+            self.assertEqual(project_launcher_name(resolved),"VJ Studio")
+            self.assertIn("Delts Venue",resolved)
+            self.assertIn("simulation mode",resolved)
+        self.assertEqual(resolve_followup("Open VirtualDJ and play a song",[original]),"Open VirtualDJ and play a song")
+
+    def test_visual_proposal_validation(self):
+        from poda_app.agent.native_routing import parse_visual_proposal
+        self.assertEqual(parse_visual_proposal('{"action":"done","reason":"visible"}')["action"],"done")
+        self.assertEqual(parse_visual_proposal('```json\n{"action":"click","x":0.5,"y":0.5}\n```')["action"],"click")
+        for bad in ('not JSON','[]','{"action":"run_python"}','prefix {"action":"click"}'):
+            with self.assertRaises(ValueError): parse_visual_proposal(bad)
+
 if __name__=="__main__":
     unittest.main()

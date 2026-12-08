@@ -16,7 +16,7 @@ def _norm(value):
     return re.sub(r"[^\w]","",str(value).casefold())
 
 def _named_apps(message,apps):
-    return [a for a in apps if native.app_name_matches(message,a)]
+    return native.contextual_app_matches(message,apps)
 
 # The knowledge lookup is deliberately separate from the task/vision input.
 from . import app_knowledge, approval_policy
@@ -122,8 +122,9 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
             return propose("desktop_native_launch_script",args,"Open the exact launcher "+args["path"]+" in Terminal. This runs your script with normal OS permissions outside the code-testing sandbox. Approve only if you trust it; PODA will then look for the requested app.")
         status("Finding the requested local application (names only)")
         apps=run("desktop_native_discover",{})["apps"]
-        app_request=native.launcher_app_name(message) if (script or project) else message
-        matches=_named_apps(app_request,apps)
+        explicit_target=native.launcher_app_name(message) or native.explicit_launch_target(message)
+        app_request=explicit_target or ""
+        matches=_named_apps(message,apps)
         lookup={"label":app_request}
         if launched_script:
             from pathlib import Path
@@ -157,7 +158,7 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                 # the planner with repeated app discovery receipts.
                 if int(deadline-time.monotonic()) % 10 < 2:
                     apps=run("desktop_native_discover",{})["apps"]
-                    matches=_named_apps(app_request,apps)
+                    matches=_named_apps(message,apps)
                     if matches: break
             if not matches:
                 return blocked("The launcher was submitted, but the requested app could not be identified. It may run in a browser or have a different process name. Name the actual window or app in a follow-up; no unrelated window was inspected.")
@@ -170,13 +171,13 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                        not re.search(r"\b(?:play|edit|click|change|modify|adjust|type|control|load|select|drag|scroll|write)\b",message,re.I))
         if len(matches)>1:
             return blocked("More than one application or window matches. Specify the exact target: "+", ".join(a.get("matched_window",{}).get("title",a["name"])+" ["+str(a.get("pid",""))+"]" for a in matches))
-        if s and not matches:
-            installed=run("desktop_native_installed",{}).get("apps",[])
-            installed_matches=_named_apps(message,installed)
-            if installed_matches and all(a["bundle"]!=s["bundle"] for a in installed_matches):
-                s=None
-            elif not installed_matches and re.search(r"\b(?:launch|switch to|open (?:the |my )?(?:application|app|program))\b",message,re.I):
-                return blocked("The newly named application was not found. Specify its exact name rather than operating the previous app.")
+        if s and not matches and explicit_target:
+            # Explicitly requested a different named app. Never inspect the old window.
+            s=None
+        if s and not matches and not explicit_target:
+            # In-place follow-up. Ordinary words such as phrase, cue, or track
+            # are not names of applications to launch.
+            matches=[a for a in apps if a["bundle"]==s["bundle"] and a["pid"]==s["pid"]]
         if s and matches and (matches[0]["bundle"]!=s["bundle"] or matches[0]["pid"]!=s["pid"]):
             # A new app needs separate authorization.
             s=None
@@ -196,7 +197,22 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                     return propose("desktop_native_launch",args,"PODA will open "+app["name"]+" locally. Approve to launch this application.")
                 if len(candidates)>1:
                     return blocked("More than one installed application matches: "+", ".join(a["name"] for a in candidates)+"; specify which to open.")
-                return blocked("No matching installed application found. PODA checked running applications, standard application folders and available local Spotlight metadata. Specify the app name or its exact .command launcher path.")
+                if explicit_target and not candidates:
+                    # A dev Electron window may have a generic process name.
+                    matches=run("desktop_native_find_window",{"label":explicit_target}).get("apps",[])
+                    if len(matches)>1:
+                        return blocked("Multiple windows match "+explicit_target+"; specify the exact window.")
+                    if not matches and not launched_script:
+                        status("Searching permitted local project folders for "+explicit_target+" launchers.")
+                        choices=native.discover_project_launchers(explicit_target)
+                        if len(choices)>1:
+                            return blocked("Multiple launchers match "+explicit_target+": "+", ".join(x["path"] for x in choices[:8])+". Specify the exact launcher.")
+                        if len(choices)==1:
+                            args=choices[0]
+                            args["ticket"]=native.issue_ticket(session_id,"launch_script",args,epoch)
+                            return propose("desktop_native_launch_script",args,"Open the discovered launcher "+args["path"]+" in Terminal, then verify the named application window.")
+                if not matches:
+                    return blocked("No matching running window, installed application or permitted project launcher found. Specify the app name or its exact .command launcher path.")
             app=matches[0]
             status("Locating "+app["name"]+" windows (metadata only)")
             data=run("desktop_native_windows",{"bundle":app["bundle"],"pid":app["pid"]})
@@ -219,7 +235,7 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                 target_id=explicit_id.group(1)
             named=[w for w in windows if (target_id and w["id"]==target_id) or (not target_id and (w["title"].casefold() in message.casefold() or w["id"] in message))]
             if target_id and len(named)!=1:
-                refreshed=run("desktop_native_find_window",lookup).get("apps",[]) if (script or project) and not explicit_id else []
+                refreshed=run("desktop_native_find_window",lookup).get("apps",[]) if explicit_target and not explicit_id else []
                 if len(refreshed)==1 and refreshed[0]["pid"]==app["pid"]:
                     target_id=refreshed[0].get("matched_window",{}).get("id")
                     windows=run("desktop_native_windows",{"bundle":app["bundle"],"pid":app["pid"]}).get("windows",[])
@@ -244,10 +260,13 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
         status("Accessing "+s["label"]+" locally without activating the application")
         # A new user instruction is not a continuation of an obsolete failed
         # foreground preflight. Keep observed effects, clear only stale failure.
-        if not continuation_of:
+        if not continuation_of and not previous_steps:
             with native._LOCK:
                 s.pop("preflight_failure",None)
                 s.pop("semantic_preflight",None)
+                s.pop("progress",None)
+                s.pop("pending_observation",None)
+                s["objective"]=message[:2000]
         # Prefer a configured, verified application API for simple playback;
         # never translate an arbitrary user string into executable VDJScript.
         from . import virtualdj_local

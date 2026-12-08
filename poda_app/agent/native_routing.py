@@ -4,7 +4,7 @@ import re
 TCC_BUNDLES = ("com.fennokw.poda", "com.fennokw.poda.native")
 
 def launch_text(message):
-    return re.sub(r"^\s*(?:(?:ok(?:ay)?|sure|yes|alright|now)[,.!]?\s+)+","",message or "",flags=re.I)
+    return re.sub(r"^\s*(?:(?:ok(?:ay)?|sure|yes|alright|now|perfect|great|thanks)[,.!]?\s+)+","",message or "",flags=re.I)
 
 def project_launcher_name(message):
     """Explicit request to run a named app via a .command file, not source text."""
@@ -71,3 +71,80 @@ def project_folder_matches(name,folder):
     wanted=norm(name)
     actual=norm(folder)
     return len(wanted)>=3 and actual in {wanted,wanted+"main",wanted+"master",wanted+"develop",wanted+"dev",wanted+"source"}
+
+
+def explicit_launch_target(message):
+    """Identify the object of a launch verb, not names elsewhere in the task."""
+    text=launch_text(message)
+    m=re.match(r"^\s*(?:please\s+)?(?:open|launch|start|switch to)\s+(?:up\s+)?(?:the\s+)?([^/\n]{1,100}?)(?=\s+(?:and\b|then\b|using\b|via\b|with\b|from\b|in\b)|[.!?,;]|$)",text,re.I)
+    if not m: return ""
+    name=re.sub(r"\s+(?:app|application|program|software)$","",m.group(1).strip(),flags=re.I).strip("\"“”' ")
+    if re.search(r"\b(?:file|folder|document|website|browser tab|link|email|calendar|settings|menu|page|track|song|deck|it|this|that)\b",name,re.I): return ""
+    return name
+
+def exact_app_name(name,app):
+    if app.get("bundle") in TCC_BUNDLES: return False
+    norm=lambda x: re.sub(r"[\W_]","",x.casefold())
+    return any(norm(name)==norm(n) for n in _app_names(app))
+
+def contextual_app_matches(message,apps):
+    """An explicit launch object or named 'in APP' suffix outranks incidental terms."""
+    target=launcher_app_name(message) or explicit_launch_target(message)
+    if target: return [a for a in apps if exact_app_name(target,a)]
+    text=launch_text(message).rstrip(" .!?")
+    found=[]
+    for app in apps:
+        if app.get("bundle") in TCC_BUNDLES: continue
+        for name in _app_names(app):
+            pattern=r"[\s._-]*".join(re.escape(t) for t in re.findall(r"[^\W_]",name))
+            if not pattern: continue
+            m=re.search(r"\b(?:in|using|on|with)\s+(?:the\s+)?"+pattern+r"(?:\s+(?:app|application))?(?:\s+(?:\[)?(\d+)(?:\])?)?(?=\s*(?:[,.!?;]|$|\band\b|\bthen\b))",text,re.I)
+            if m and (not m.group(1) or str(app.get("pid"))==m.group(1)):
+                found.append(app); break
+    return found
+
+def launcher_clarification(message):
+    """User-authored folder reference, not assistant-generated shell code."""
+    text=launch_text(message)
+    if not re.search(r"\b(?:open|launch|start|run|execute|look)\b",text,re.I) or not re.search(r"(?:\.command\b|\bcommand\s+file\b|\bstart\s+command\b)",text,re.I): return ""
+    m=re.search(r"\b(?:in|inside)\s+(?:the\s+)?([A-Za-z0-9][A-Za-z0-9 _.-]{1,80}?)\s+(?:folder|file|directory|project)\b",text,re.I)
+    return m.group(1).strip() if m else ""
+
+def retry_request(message):
+    return bool(re.fullmatch(r"\s*(?:please\s+)?(?:try again|retry(?: it)?|continue(?: the (?:original )?(?:task|workflow|request))?|(?:yes[,.!]?\s+)?(?:you are allowed to run it[.!]?\s*)?(?:now\s+)?run it(?: and do what i said)?|do what i said)[.!]?\s*",message,re.I))
+
+def resolve_followup(message,prior_user_turns):
+    """Resolve only explicit retries/launcher clarifications from same-chat user turns."""
+    if not (retry_request(message) or launcher_clarification(message) or project_launcher_name(message)):
+        return message
+    project=launcher_clarification(message) or project_launcher_name(message)
+    if retry_request(message):
+        for prior in prior_user_turns:
+            if retry_request(prior): continue
+            if launcher_clarification(prior) or project_launcher_name(prior) or launcher_request(prior):
+                return resolve_followup(prior,prior_user_turns[prior_user_turns.index(prior)+1:])
+            return prior
+        return message
+    if launcher_request(message): return message
+    if not project: return message
+    # Preserve the original requested venue/operations on a launcher correction.
+    for prior in prior_user_turns:
+        name=explicit_launch_target(prior)
+        if name and re.sub(r"[\W_]","",name.casefold())==re.sub(r"[\W_]","",project.casefold()) and not (project_launcher_name(prior) or launcher_request(prior)):
+            tail=re.search(r"\b(?:and|then)\b.*",prior,re.I|re.S)
+            return "Open "+project+" using the command file"+(" "+tail.group(0) if tail else "")+"\nLatest user clarification: "+message
+    if project_launcher_name(message): return message
+    return "Open "+project+" using the command file.\nLatest user clarification: "+message
+
+def parse_visual_proposal(raw):
+    """Strict JSON, optionally fenced. Never extract arbitrary embedded commands."""
+    import json
+    if not isinstance(raw,str): raise ValueError("Missing vision response")
+    value=raw.strip()
+    if value.startswith("```"):
+        value=re.sub(r"^```(?:json)?\s*","",value,flags=re.I)
+        value=re.sub(r"\s*```$","",value)
+    obj=json.loads(value)
+    if not isinstance(obj,dict) or obj.get("action") not in {"click","double_click","drag","scroll","key","type","done","blocked"}:
+        raise ValueError("Unsupported vision action")
+    return obj

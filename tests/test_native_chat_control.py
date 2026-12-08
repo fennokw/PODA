@@ -29,7 +29,7 @@ def get_event(data,name):
 def driver(monkeypatch):
     native.stop_all()
     from poda_app.connectors import research
-    monkeypatch.setattr(research,"permits_web",lambda message:False)
+    monkeypatch.setattr(research,"permits_web",lambda message, *, explicit_plugin=False:False)
     calls=[]
     monkeypatch.setattr(native,"binary",lambda:True)
     def call(payload,**kw):
@@ -289,7 +289,7 @@ def test_native_public_recovery_search_never_sends_private_task(monkeypatch):
     app_knowledge._CACHE.clear()
     queries=[]
     reads=[]
-    monkeypatch.setattr(research,"permits_web",lambda message:True)
+    monkeypatch.setattr(research,"permits_web",lambda message, *, explicit_plugin=False:True)
     def search(query,limit):
         queries.append(query)
         return {"result":{"results":[{"url":"https://en.wikipedia.org/wiki/Logic_Pro"},{"url":"https://virtualdj.com/manuals/virtualdj/test.html"}]}}
@@ -839,3 +839,73 @@ def test_zoom_control_coordinates_are_relative_to_original_window():
     assert left+width*.5==pytest.approx(.33,abs=.002)
     assert top+height*.5==pytest.approx(.45,abs=.003)
     assert max(Image.open(BytesIO(base64.b64decode(image))).size)>=1000
+
+
+def test_followup_with_incidental_phrase_stays_in_virtualdj(client,driver,monkeypatch):
+    phrase={"name":"PHRASE","bundle":"com.phrase.desktop","pid":47735}
+    original=native.guarded
+    def call(payload,**kw):
+        if payload["op"]=="apps":return {"apps":[APP,phrase]}
+        if payload["op"]=="installed":return {"apps":[APP,phrase]}
+        return original(payload,**kw)
+    monkeypatch.setattr(native,"guarded",call)
+    sid=work(client)
+    client.put("/agent/master-approval",json={"enabled":True}).raise_for_status()
+    events(client.post("/chat/stream",json={"session_id":sid,"message":PROMPT}))
+    scope=native.active_session(sid)["id"]
+    driver.clear()
+    response=events(client.post("/chat/stream",json={"session_id":sid,"message":"Perfect. Now find another song at the same bpm and press play at the end of a phrase (on the beat grid)."}))
+    assert native.active_session(sid)["id"]==scope
+    assert not any(x["op"]=="launch" for x in driver)
+    assert any(x["op"]=="capture" and x["bundle"]==APP["bundle"] for x in driver)
+    assert not any(e=="proposal" for e,_ in response)
+
+
+def test_unknown_electron_project_uses_native_launcher_not_generic_planner(client,driver,monkeypatch,tmp_path):
+    from poda_app.agent import grants
+    from types import SimpleNamespace
+    root=tmp_path/"VJ-Studio-main"
+    root.mkdir()
+    script=root/"Start-Mac.command"
+    script.write_text("#!/bin/bash\nexit 0\n")
+    script.chmod(0o700)
+    monkeypatch.setattr(grants,"resolve",lambda path,need:(__import__("pathlib").Path(path).resolve(),{}))
+    monkeypatch.setattr(native,"discover_project_launchers",lambda name:[native.launcher_metadata(str(script))] if name=="VJ Studio" else [])
+    launches=[]
+    monkeypatch.setattr(native.subprocess,"run",lambda args,**kw:(launches.append(args) or SimpleNamespace(returncode=0,stderr="")))
+    original=native.guarded
+    electron={"name":"Electron","bundle":"com.github.Electron","pid":8765}
+    venue={**WINDOW,"title":"VJ Studio"}
+    def call(payload,**kw):
+        if payload["op"]=="apps":return {"apps":[APP]+([electron] if launches else [])}
+        if payload["op"]=="find_window":
+            assert payload["label"]=="VJ Studio"
+            return {"apps":[{**electron,"matched_window":venue}]} if launches else {"apps":[]}
+        if payload["op"]=="windows" and payload["bundle"]==electron["bundle"]:
+            return {"windows":[venue],"screen_recording":True}
+        return original(payload,**kw)
+    monkeypatch.setattr(native,"guarded",call)
+    sid=work(client)
+    client.put("/agent/master-approval",json={"enabled":True}).raise_for_status()
+    response=events(client.post("/chat/stream",json={"session_id":sid,"message":"Open up VJ Studio and navigate to the Delts Venue and press play"}))
+    assert launches==[["/usr/bin/open","-g","-a","Terminal",str(script)]]
+    assert native.active_session(sid)["bundle"]==electron["bundle"]
+    assert not any(e=="proposal" for e,_ in response)
+    assert any(x["op"]=="point" and x["bundle"]==electron["bundle"] for x in driver)
+
+
+def test_malformed_vision_response_reobserves_without_blind_input(client,driver,monkeypatch):
+    attempts=[]
+    original=inference.chat
+    def infer(messages,model,**kw):
+        attempts.append(1)
+        if len(attempts)==1:
+            return {"message":{"content":"Invalid JSON response"}}
+        return original(messages,model,**kw)
+    monkeypatch.setattr(inference,"chat",infer)
+    sid=work(client)
+    client.put("/agent/master-approval",json={"enabled":True}).raise_for_status()
+    response=events(client.post("/chat/stream",json={"session_id":sid,"message":PROMPT}))
+    assert len(attempts)>=3
+    assert len([x for x in driver if x["op"]=="point"])==1
+    assert "playing" in get_event(response,"done")["answer"]
