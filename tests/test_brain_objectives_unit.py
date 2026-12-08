@@ -46,6 +46,16 @@ class GoalTests(unittest.TestCase):
         self.assertIn("block",objectives.resume_candidate(self.db,"s","Finish what we were working on earlier."))
         self.assertEqual(objectives.list_goals(self.db,"s")[0]["state"],"active")
 
+    def test_explicit_resume_reactivates_paused_goal_only_when_safe(self):
+        self.goal()
+        objectives.transition(self.db,"g",1,"paused")
+        self.assertEqual(objectives.resume_candidate(self.db,"s","Resume objective g")["objective_id"],"g")
+        self.assertEqual(objectives.list_goals(self.db,"s")[0]["state"],"active")
+        objectives.transition(self.db,"g",3,"paused")
+        self.db.execute("INSERT INTO action_receipts VALUES(?,?,?,?,?,?)",("r","s","native","running",None,"2026-12-06T16:00:00+00:00"))
+        self.assertIn("block",objectives.resume_candidate(self.db,"s","Resume objective g"))
+        self.assertEqual(objectives.list_goals(self.db,"s")[0]["state"],"paused")
+
     def test_scope_and_forgetting(self):
         self.goal()
         self.fixture.msg("other","not relevant",session="other")
