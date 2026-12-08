@@ -480,3 +480,18 @@ def cancel_plan(identifier:str,proposal_id:str):
         db.execute("BEGIN IMMEDIATE")
         plan_jobs.cancel(db,identifier,proposal_id)
         return {"scheduled_plans":plan_jobs.status(db,identifier)}
+
+
+class ObjectiveParent(BaseModel):
+    expected_version:int=Field(ge=1)
+    parent_id:str|None=Field(default=None,max_length=128)
+    parent_version:int|None=Field(default=None,ge=1)
+
+@router.post("/objectives/{identifier}/parent")
+def brain_objective_parent(identifier:str,body:ObjectiveParent):
+    try:
+        with closing(connect()) as db,db:
+            db.execute("BEGIN IMMEDIATE")
+            version=execution.configure_parent(db,identifier,body.expected_version,body.parent_id,body.parent_version)
+            return {"version":version,**execution.policy(db,identifier)}
+    except (ValueError,KeyError) as exc:raise HTTPException(409,str(exc)) from exc
