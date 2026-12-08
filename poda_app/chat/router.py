@@ -341,13 +341,11 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
     cognition.query = task_message
     if resume_hint and resume_hint.get("block"):
         folder_reply, task_message = resume_hint["block"], ""
-    # PR49 resolution uses only same-chat user-authored evidence from the Brain.
+    # Retry and launcher clarification are decisions of the resolved Brain.
+    from ..brain import contract as brain_contract
     if task_message and not ephemeral and not previous_proposal and not selected_plugin and not req.practice and req.session_id and not resume_hint:
-        from ..agent.native_routing import resolve_followup
-        from .. import computer_use as native_context
-        resolved = resolve_followup(task_message, cognition.user_turns) if not (cognition.classification or {}).get("unresolved") else task_message
-        if resolved != task_message and await asyncio.to_thread(native_context.intent, resolved, session_id):
-            task_message = resolved
+        task_message=await asyncio.to_thread(brain_contract.native_followup,cognition,task_message,session_id)
+        cognition.query=task_message
     schedule_review = bool(ephemeral and unattended_timezone and
                            mail_fulfillment.MAIL_TOPIC.search(task_message) and
                            re.search(r"(?:^|[,.]\s*|\band\s+)(?:please\s+)?(?:add|create|insert|put|record)\s+(?:any|all|new)\b"
@@ -355,11 +353,9 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                                      task_message, re.I | re.S))
     schedule_now = datetime.now(ZoneInfo(unattended_timezone)) if unattended_timezone else None
     from .. import computer_use
-    native_requested = bool(not ephemeral and not req.practice and
-        (cognition.refresh_only or (not selected_plugin and cognition.routing_hint=="native_lookup" and cognition.target_label and cognition.referents) or (selected_plugin and selected_plugin.name=="desktop") or
-         (previous_proposal and previous_proposal["plan"].get("native")) or
-         (not previous_proposal and (computer_use.launcher_request(task_message) or computer_use.project_launcher_name(task_message))) or
-         (not selected_plugin and not previous_proposal and await asyncio.to_thread(computer_use.intent,task_message,session_id))))
+    native_requested=await asyncio.to_thread(brain_contract.native_requested,cognition,task_message,session_id,
+        plugin=selected_plugin.name if selected_plugin else None,previous=previous_proposal,
+        ephemeral=ephemeral,practice=req.practice)
     objective_id = (resume_hint or {}).get("objective_id")
     if not ephemeral and not previous_proposal and not objective_id and len(cognition.selected_objective_ids)==1 and cognition.resolved_intent in {"resume","clarification","correction","change_target","cancel"} and not cognition.unresolved_references:
         objective_id=cognition.selected_objective_ids[0]
