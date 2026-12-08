@@ -91,6 +91,7 @@ class Resolution:
     refresh_only: bool = False
     activated_nodes: list = field(default_factory=list)
     prompt_budget: dict = field(default_factory=dict)
+    goal_policy: dict = field(default_factory=dict)
 
     def recall(self, provider, limit=12, **options):
         """Use this resolution's exact evidence as semantic activation seeds.
@@ -115,7 +116,7 @@ class Resolution:
                 "referents":self.referents,"selected_objective_ids":self.selected_objective_ids,"constraints":self.constraints,
                 "unresolved_references":self.unresolved_references,"routing_hint":self.routing_hint,"target_label":self.target_label,"target_bundle":self.target_bundle,"refresh_only":self.refresh_only,
                 "procedure_ids":[p["id"] for p in self.procedures or []],"activated_nodes":self.activated_nodes,
-                "active_adapter":self.active_adapter,"prompt_budget":self.prompt_budget,
+                "active_adapter":self.active_adapter,"prompt_budget":self.prompt_budget,"goal_policy":self.goal_policy,
                 "semantic_nodes":[{"id":r.get("id"),"score":r.get("score"),"source_message_id":r.get("source_message_id"),"response_message_id":r.get("response_message_id"),"factors":r.get("factors",{})} for r in (self.semantic or {}).get("results",[])[:14]],
                 "receipt_ids":[r["id"] for p in self.objectives for r in p["receipts"]],
                 "requires_state_refresh":self.required_state_refresh or self.intent=="resume",
@@ -128,6 +129,8 @@ class Resolution:
         entries=[]
         if self.referents or self.selected_objective_ids or self.target_label or self.unresolved_references:
             entries.append(json.dumps({"resolved_intent":self.resolved_intent,"mode":self.operation_mode,"referents":self.referents,"objectives":self.selected_objective_ids,"constraints":self.constraints,"lookup_label":self.target_label,"unresolved":self.unresolved_references,"refresh":self.required_state_refresh},ensure_ascii=False))
+        if self.goal_policy:
+            entries.append(json.dumps({"objective_policy":self.goal_policy,"rule":"Verify all sealed criteria using fresh authorized reads; do not repeat uncertain mutations."},ensure_ascii=False))
         if self.time_scope:
             entries.append(json.dumps({"utc_interval":self.time_scope,"coverage":"bounded retained events, not proof of exhaustive history"}))
         for lesson in self.procedures or []:
@@ -262,7 +265,6 @@ def resolve(original,query,session_id,*, classify=True, **kwargs):
             if selected and not result.classification["unresolved"]:
                 result.user_turns=list(dict.fromkeys(selected+result.user_turns))
             result.evidence.sort(key=lambda r:r["id"] not in ids)
-    if kwargs.get('use_memory',True) and not kwargs.get('ephemeral'):
-        from .contract import finalize
-        with closing(connect()) as db:finalize(db,result)
+    from .contract import finalize
+    with closing(connect()) as db:finalize(db,result,allow_history=kwargs.get('use_memory',True) and not kwargs.get('ephemeral'))
     return result

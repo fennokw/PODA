@@ -21,6 +21,7 @@ class ExecutionTests(unittest.TestCase):
         self.assertEqual(execution.ready(self.db)[0]["id"],"b")
     def test_receipt_linked_before_dispatch_and_exact_readback(self):
         self.db.execute("INSERT INTO brain_objective_criteria VALUES(?,?,?,?,?,?,NULL)",("k","a","fs_read",'{"path":"/test"}',"sha256",'"expected"'))
+        execution.seal(self.db,"a",1,True)
         for rid,tool in (("w","fs_write"),("r","fs_read"),("other","fs_read")):
             self.db.execute("INSERT INTO action_receipts VALUES(?,?,?,?,?,?)",(rid,"s",tool,"succeeded","observed","2026-12-06"))
         with execution.scope(goal="a",session="s"):
@@ -36,3 +37,11 @@ class ExecutionTests(unittest.TestCase):
             self.assertEqual(self.db.execute("SELECT state FROM brain_objectives WHERE id='a'").fetchone()[0],"completed")
         self.db.execute("DELETE FROM action_receipts WHERE id='other'")
         self.assertEqual(self.db.execute("SELECT state FROM brain_objectives WHERE id='a'").fetchone()[0],"blocked")
+
+    def test_generic_element_and_email_identity(self):
+        expected={"bundle":"org.example.host","window":"Mixer","role":"AXCheckBox","title":"Active","value":"1"}
+        payload={"identity":{"bundle":"org.example.host","window_title":"Mixer"},"elements":[{"role":"AXCheckBox","title":"Active","value":"1"}]}
+        self.assertTrue(execution.check_value("desktop_native_observe","element",expected,{},payload))
+        self.assertFalse(execution.check_value("desktop_native_observe","element",expected,{},dict(payload,identity={"bundle":"other","window_title":"Mixer"})))
+        self.assertFalse(execution.check_value("desktop_native_observe","element",expected,{},dict(payload,elements=payload["elements"]*2)))
+        self.assertFalse(execution.check_value("mail_read","read",True,{"message_id":"m","account_id":"a"},{"id":"m","account_id":"b","read":True}))

@@ -198,7 +198,10 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
             matches=matches or [a for a in apps if a["bundle"]==s["bundle"] and a["pid"]==s["pid"]]
             s=None
         if refresh_only and not matches:
-            return blocked("The previous application identity is not currently running. No launch or input was replayed. Open it explicitly before requesting verification.")
+            found=run("desktop_native_find_window",{"label":explicit_target}).get("apps",[])
+            matches=[a for a in found if a.get("bundle")==brain_resolution.target_bundle]
+            if len(matches)!=1:return blocked("The previous exact application/window identity is not uniquely running. No launch or input was replayed. Open it explicitly before requesting verification.")
+            apps=apps+matches
         if not s:
             if not matches:
                 installed=run("desktop_native_installed",{}).get("apps",[])

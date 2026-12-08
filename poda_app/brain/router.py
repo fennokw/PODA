@@ -400,7 +400,16 @@ class ObjectiveCriterion(BaseModel):
     tool:str
     args:dict
     field:str
-    expected:str
+    expected:object
+
+class ObjectiveReview(BaseModel):
+    expected_version:int=Field(ge=1)
+    confirm:bool=False
+
+@router.post("/objectives/{identifier}/seal")
+def brain_objective_seal(identifier:str,body:ObjectiveReview):
+    try:return {"version":objectives.call(execution.seal,identifier,body.expected_version,body.confirm)}
+    except (ValueError,KeyError) as exc:raise HTTPException(409,str(exc)) from exc
 
 @router.get("/queue")
 def brain_queue(response:Response):

@@ -62,6 +62,7 @@ class ToolRunRequest(BaseModel):
     args: dict[str, Any] = {}
     approve: bool = False
     session_id: str | None = None
+    objective_id: str | None = None
 
 
 @router.get("/agent/tools")
@@ -73,7 +74,13 @@ def list_tools() -> dict[str, Any]:
 def run_tool(req: ToolRunRequest) -> dict[str, Any]:
     if req.tool not in tools.TOOLS:
         raise HTTPException(status_code=404, detail=f"Unknown tool: {req.tool}")
-    out = tools.execute(req.tool, req.args, approved=req.approve, session_id=req.session_id)
+    from ..brain import execution,objectives
+    if req.objective_id and not objectives.call(execution.compatible,req.objective_id,req.session_id):
+        raise HTTPException(409,"Objective is not attached to this chat")
+    # Structured direct requests already specify the exact tool and arguments.
+    # They do not inherit another chat\'s memories or permissions.
+    with execution.scope(goal=req.objective_id,session=req.session_id):
+        out = tools.execute(req.tool, req.args, approved=req.approve, session_id=req.session_id)
     capability.sync_ledger()
     return out
 

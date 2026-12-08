@@ -357,6 +357,8 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
         objective_id = await asyncio.to_thread(brain_objectives.call, brain_objectives.begin, user_message_id, session_id)
     if objective_id:
         cognition.objective_id = objective_id
+        from ..brain.execution import policy as objective_policy
+        cognition.goal_policy=await asyncio.to_thread(brain_objectives.call,objective_policy,objective_id)
         if cognition.resolved_intent=="cancel" and re.match(r"^\s*(?:please\s+)?(?:cancel|stop|abandon)\b",req.message,re.I) and not previous_proposal and not re.search(r"\bcomputer use\b|\bglobal stop\b",req.message,re.I):
             from ..brain.progress import update_state
             await asyncio.to_thread(brain_objectives.call,update_state,objective_id,"cancelled")

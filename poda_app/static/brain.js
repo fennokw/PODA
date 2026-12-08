@@ -48,7 +48,8 @@
     const body=modal('Persistent objectives');
     async function refresh(){
       try{
-        const data=await api('/brain/queue');
+        const [queue,all]=await Promise.all([api('/brain/queue'),api('/brain/objectives')]);
+        const data={objectives:[...queue.objectives,...all.objectives.filter(g=>!queue.objectives.some(q=>q.id===g.id))]};
         body.replaceChildren(el('p',{class:'muted small'},'Execution receipts are evidence, not confirmation that a goal is complete. Objective changes do not grant tool access or stop a running operation.'));
         for(const goal of data.objectives){
           const buttons=el('div',{class:'row'});
@@ -65,13 +66,18 @@
           const deps=el('select',{multiple:true,size:Math.min(5,data.objectives.length)},...data.objectives.filter(g=>g.id!==goal.id).map(g=>{const o=el('option',{value:g.id},g.goal.slice(0,100));o.selected=(goal.dependencies||[]).includes(g.id);return o;}));
           const apply=el('button',{class:'btn btn-sm'},'Save dependencies & priority');
           apply.onclick=async()=>{try{await api('/brain/objectives/'+encodeURIComponent(goal.id)+'/policy',{method:'POST',body:{expected_version:goal.version,priority:Number(priority.value),dependencies:[...deps.selectedOptions].map(o=>o.value)}});await refresh();}catch(err){body.append(errorNode(err));}};
-          const tool=el('select',{},el('option',{value:'fs_read'},'Granted file SHA-256'),el('option',{value:'sandbox_read'},'Sandbox file SHA-256'));
-          const path=el('input',{placeholder:'Exact absolute path or sandbox filename',class:'input'}),expected=el('input',{placeholder:'Expected SHA-256',class:'input'});
+          const tool=el('select',{},el('option',{value:'fs_read'},'Granted file SHA-256'),el('option',{value:'sandbox_read'},'Sandbox file SHA-256'),el('option',{value:'mail_read'},'Exact email state'),el('option',{value:'desktop_native_observe'},'Exact application control value'));
+          const path=el('input',{placeholder:'Exact path, or JSON arguments for email / application',class:'input'}),expected=el('input',{placeholder:'Expected SHA-256 or JSON value',class:'input'});
+          const field=el('select',{},...['sha256','read','flagged','mailbox','element'].map(f=>el('option',{value:f},f)));
+          tool.onchange=()=>{field.value=tool.value==='mail_read'?'read':tool.value==='desktop_native_observe'?'element':'sha256';};
           const verify=el('button',{class:'btn btn-sm'},'Add required readback');
-          verify.onclick=async()=>{try{await api('/brain/objectives/'+encodeURIComponent(goal.id)+'/criteria',{method:'POST',body:{expected_version:goal.version,tool:tool.value,args:{[tool.value==='fs_read'?'path':'filename']:path.value},field:'sha256',expected:expected.value}});await refresh();}catch(err){body.append(errorNode(err));}};
+          verify.onclick=async()=>{try{await api('/brain/objectives/'+encodeURIComponent(goal.id)+'/criteria',{method:'POST',body:{expected_version:goal.version,tool:tool.value,args:['fs_read','sandbox_read'].includes(tool.value)?{path:path.value}:JSON.parse(path.value||'{}'),field:field.value,expected:['read','flagged','element'].includes(field.value)?JSON.parse(expected.value):expected.value}});await refresh();}catch(err){body.append(errorNode(err));}};
           const editable=['active','paused','blocked'].includes(goal.state);
+          const seal=el('button',{class:'btn btn-sm'},goal.criteria_sealed?'Re-review criteria':'Confirm these criteria cover the entire objective');
+          seal.disabled=!editable||!(goal.criteria||[]).length;
+          seal.onclick=async()=>{if(!await confirmDialog({title:'Review terminal criteria?',body:'Confirm these conditions together prove the entire objective. PODA must collect fresh readback evidence; this does not authorize any action.',confirmLabel:'Confirm criteria'}))return;try{await api('/brain/objectives/'+encodeURIComponent(goal.id)+'/seal',{method:'POST',body:{expected_version:goal.version,confirm:true}});await refresh();}catch(err){body.append(errorNode(err));}};
           apply.disabled=verify.disabled=!editable;
-          policy.append(el('label',{},'Priority ',priority),el('label',{},'Requires completed objectives ',deps),apply,el('p',{class:'small'},(goal.blocked_by||[]).length?'Waiting for '+goal.blocked_by.length+' dependencies':'No unfinished dependencies'),el('pre',{class:'json'},JSON.stringify(goal.criteria||[],null,2)),tool,path,expected,verify);
+          policy.append(el('label',{},'Priority ',priority),el('label',{},'Requires completed objectives ',deps),apply,el('p',{class:'small'},(goal.blocked_by||[]).length?'Waiting for '+goal.blocked_by.length+' dependencies':'No unfinished dependencies'),el('pre',{class:'json'},JSON.stringify(goal.criteria||[],null,2)),tool,field,path,expected,verify,seal);
           body.append(el('article',{class:'notice',style:{margin:'8px 0'}},
               el('strong',{},goal.state+' · '+goal.goal),el('p',{class:'small'},goal.created_at+' · revision '+goal.version),
               el('details',{},el('summary',{},goal.checkpoints.length+' checkpoints · '+goal.receipts.length+' receipts'),el('pre',{class:'json'},JSON.stringify({checkpoints:goal.checkpoints,receipts:goal.receipts,steps:goal.steps,verification:goal.verification},null,2))),policy,buttons));

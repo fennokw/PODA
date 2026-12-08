@@ -23,6 +23,9 @@ def install(db):
     db.execute("""CREATE TABLE IF NOT EXISTS brain_objective_policy(
         objective_id TEXT PRIMARY KEY REFERENCES brain_objectives(id) ON DELETE CASCADE,
         priority INTEGER NOT NULL DEFAULT 0 CHECK(priority BETWEEN -10 AND 10))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS brain_objective_review(
+        objective_id TEXT PRIMARY KEY REFERENCES brain_objectives(id) ON DELETE CASCADE,
+        sealed INTEGER NOT NULL CHECK(sealed IN (0,1)))""")
     db.execute("""CREATE TABLE IF NOT EXISTS brain_objective_criteria(
         id TEXT PRIMARY KEY,objective_id TEXT NOT NULL REFERENCES brain_objectives(id) ON DELETE CASCADE,
         tool TEXT NOT NULL,args_json TEXT NOT NULL,field TEXT NOT NULL,expected_json TEXT NOT NULL,
@@ -90,7 +93,8 @@ def policy(db,goal):
     if not installed(db):return {}
     from .graph import query_rows
     p=db.execute("SELECT priority FROM brain_objective_policy WHERE objective_id=?",(goal,)).fetchone()
-    return {"priority":p[0] if p else 0,"dependencies":[r[0] for r in db.execute("SELECT requires_id FROM brain_objective_dependencies WHERE objective_id=?",(goal,))],
+    sealed=db.execute("SELECT sealed FROM brain_objective_review WHERE objective_id=?",(goal,)).fetchone()
+    return {"criteria_sealed":bool(sealed and sealed[0]),"priority":p[0] if p else 0,"dependencies":[r[0] for r in db.execute("SELECT requires_id FROM brain_objective_dependencies WHERE objective_id=?",(goal,))],
             "blocked_by":blockers(db,goal),"criteria":query_rows(db,"SELECT * FROM brain_objective_criteria WHERE objective_id=? ORDER BY rowid",(goal,))}
 
 def ready(db,session=None):
@@ -101,7 +105,40 @@ def ready(db,session=None):
 # Avoid implicit calendar destination/account selectors, external content and
 # arbitrary model-defined code. Add further typed readbacks as connectors expose
 # stable resource IDs.
-READBACK={"fs_read":("path",{"sha256"}),"sandbox_read":("filename",{"sha256"})}
+READBACK={"fs_read":("path",{"sha256"}),"sandbox_read":("path",{"sha256"}),
+          "mail_read":("message_id",{"read","flagged","mailbox"}),
+          "desktop_native_observe":(None,{"element"})}
+
+def validate_expected(tool,clean,field,expected):
+    import re
+    if field=="sha256":
+        if not isinstance(expected,str) or not re.fullmatch(r"[0-9a-f]{64}",expected):raise ValueError("Expected SHA-256 must be lowercase hexadecimal")
+    elif tool=="mail_read":
+        if not isinstance(clean.get("account_id"),str) or not clean["account_id"]:raise ValueError("Explicit email account required")
+        if field in {"read","flagged"} and type(expected) is not bool:raise ValueError("Expected boolean")
+        if field=="mailbox" and (not isinstance(expected,str) or not expected or len(expected)>200):raise ValueError("Expected exact mailbox")
+    elif tool=="desktop_native_observe":
+        if not isinstance(expected,dict) or set(expected)!={"bundle","window","role","title","value"}:raise ValueError("Require exact bundle, window title, element role, title and value")
+        if any(not isinstance(v,str) or len(v)>500 for v in expected.values()) or not all(expected[k] for k in ("bundle","window","role","title")):raise ValueError("Invalid exact element criterion")
+        if any(k in expected["title"].casefold() for k in ("password","secret","token","credential")):raise ValueError("Sensitive UI criterion not supported")
+
+def check_value(tool,field,expected,args,payload):
+    if tool=="mail_read":
+        return payload.get("id")==args.get("message_id") and payload.get("account_id")==args.get("account_id") and field in payload and type(payload[field]) is type(expected) and payload[field]==expected
+    if tool=="desktop_native_observe":
+        identity=payload.get("identity") or {}
+        if identity.get("bundle")!=expected["bundle"] or identity.get("window_title")!=expected["window"]:return False
+        elements=[e for e in payload.get("elements",[]) if e.get("role")==expected["role"] and e.get("title")==expected["title"] and e.get("value")==expected["value"]]
+        return len(elements)==1
+    return field in payload and canonical(payload[field])==canonical(expected)
+
+def seal(db,goal,version,confirm):
+    if not confirm or not db.execute("SELECT 1 FROM brain_objective_criteria WHERE objective_id=?",(goal,)).fetchone():raise ValueError("Review all required criteria before sealing")
+    if db.execute("UPDATE brain_objectives SET version=version+1,updated_at=? WHERE id=? AND version=? AND state IN ('active','paused','blocked')",(objectives.now(),goal,version)).rowcount!=1:raise ValueError("Objective revision changed")
+    db.execute("INSERT OR REPLACE INTO brain_objective_review VALUES(?,1)",(goal,))
+    # A seal cannot reuse evidence gathered before the reviewed criterion set.
+    db.execute("UPDATE brain_objective_criteria SET receipt_id=NULL WHERE objective_id=?",(goal,))
+    return version+1
 
 def add_criterion(db,goal,version,tool,args,field,expected):
     import uuid,re
@@ -109,9 +146,13 @@ def add_criterion(db,goal,version,tool,args,field,expected):
     if tool not in READBACK or tools.TOOLS[tool]["mutating"]:raise ValueError("Unsupported stable readback")
     key,fields=READBACK[tool]
     clean=tools.validate_args(tool,args)
-    if not isinstance(clean.get(key),str) or not clean[key] or field not in fields:raise ValueError("Exact resource and supported field required")
-    if field=="sha256" and (not isinstance(expected,str) or not re.fullmatch(r"[0-9a-f]{64}",expected)):raise ValueError("Expected SHA-256 must be lowercase hexadecimal")
+    if (key and (not isinstance(clean.get(key),str) or not clean[key])) or field not in fields:raise ValueError("Exact resource and supported field required")
+    validate_expected(tool,clean,field,expected)
+    from ..security.redact import redact_obj
+    if redact_obj(clean)!=clean or redact_obj(expected)!=expected:raise ValueError("Recognized secret in criterion")
     if db.execute("UPDATE brain_objectives SET version=version+1,updated_at=? WHERE id=? AND version=? AND state IN ('active','paused','blocked')",(objectives.now(),goal,version)).rowcount!=1:raise ValueError("Objective revision changed")
+    db.execute("INSERT OR REPLACE INTO brain_objective_review VALUES(?,0)",(goal,))
+    db.execute("UPDATE brain_objective_criteria SET receipt_id=NULL WHERE objective_id=?",(goal,))
     identifier=uuid.uuid4().hex
     db.execute("INSERT INTO brain_objective_criteria(id,objective_id,tool,args_json,field,expected_json) VALUES(?,?,?,?,?,?)",(identifier,goal,tool,canonical(clean),field,canonical(expected)))
     return identifier
@@ -169,7 +210,7 @@ def before_dispatch(db,rid,tool,mutating):
     """Called after ordinary grants/approval validation, before actual handler."""
     if not installed(db):return None
     current=ACTIVE.get()
-    if current and current[2] in ("answer","read") and mutating and tool not in {"desktop_native_connect"}:
+    if current and current[2] in ("answer","read") and mutating and tool not in {"desktop_native_connect","desktop_native_launch","desktop_native_launch_script"}:
         return "Resolved operation is read/answer only; no mutation dispatched."
     row=db.execute("SELECT objective_id FROM brain_dispatch WHERE receipt_id=?",(rid,)).fetchone()
     if not row:return None
@@ -190,7 +231,7 @@ def observe(db,rid,tool,args,result,mutating):
     goal=row[0]
     receipt=db.execute("SELECT outcome,verification FROM action_receipts WHERE id=?",(rid,)).fetchone()
     if not receipt or receipt[0]!="succeeded":
-        progress.update_state(db,goal,"blocked")
+        if mutating:progress.update_state(db,goal,"blocked")
         return
     if mutating or not result.get("ok") or not receipt[1]:return
     payload=result.get("result")
@@ -199,11 +240,12 @@ def observe(db,rid,tool,args,result,mutating):
     except (ValueError,TypeError):return
     for c in db.execute("""SELECT id,field,expected_json FROM brain_objective_criteria
         WHERE objective_id=? AND tool=? AND args_json=?""",(goal,tool,arg_text)).fetchall():
-        try:matched=c[1] in payload and canonical(payload[c[1]])==c[2]
+        try:matched=check_value(tool,c[1],json.loads(c[2]),args,payload)
         except (ValueError,TypeError):matched=False
         db.execute("UPDATE brain_objective_criteria SET receipt_id=? WHERE id=?",(rid if matched else None,c[0]))
     n,verified=db.execute("SELECT COUNT(*),COUNT(receipt_id) FROM brain_objective_criteria WHERE objective_id=?",(goal,)).fetchone()
-    if n and n==verified and not blockers(db,goal):
+    reviewed=db.execute("SELECT sealed FROM brain_objective_review WHERE objective_id=?",(goal,)).fetchone()
+    if n and n==verified and reviewed and reviewed[0] and not blockers(db,goal):
         db.execute("""INSERT OR IGNORE INTO brain_goal_verifications
            SELECT objective_id,receipt_id,'readback:'||id,? FROM brain_objective_criteria WHERE objective_id=?""",(objectives.now(),goal))
         progress.update_state(db,goal,"completed")

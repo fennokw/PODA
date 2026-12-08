@@ -6,7 +6,7 @@ FOLLOWUP={"resume","clarification","correction","change_target","cancel"}
 GENERIC_APP=re.compile(r"^(?:the )?(?:app(?:lication)?|program|software|window)(?:\b.*)?$",re.I)
 REFERENCE_APP=re.compile(r"\b(?:the (?:program|application|app|window)|same (?:program|application|app|window))\b",re.I)
 
-def finalize(db,res):
+def finalize(db,res,allow_history=True):
     from . import objectives
     from ..agent import native_routing
     c=res.classification or {}
@@ -19,7 +19,7 @@ def finalize(db,res):
     if native_routing.background_requested(res.original):res.constraints.append("background_only")
     if c.get("unresolved"):res.unresolved_references=["ambiguous historical reference"]
     goals=[]
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_objectives'").fetchone():
+    if allow_history and db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_objectives'").fetchone():
         cross=bool(res.time_scope or re.search(r"\b(?:another|other|previous) chat\b",res.original,re.I))
         goals=objectives.list_goals(db,None if cross else res.session_id,active_only=True,limit=30)
         if chosen and res.resolved_intent in FOLLOWUP:
@@ -35,7 +35,7 @@ def finalize(db,res):
         # A literal name is a lookup label, not a validated OS identity.
         res.routing_hint="native_lookup"
         res.target_label=explicit
-    elif REFERENCE_APP.search(res.original) and chosen and not res.unresolved_references:
+    elif allow_history and chosen and (REFERENCE_APP.search(res.original) or res.resolved_intent in FOLLOWUP) and not res.unresolved_references:
         labels=set()
         for row in res.evidence:
             if row["id"] in chosen and row["role"]=="user":
