@@ -553,7 +553,7 @@ def active_session(owner=None):
 
 
 _ACTION = re.compile(r"\b(?:open|launch|start|play|pause|stop|inspect|look at|check|click|drag|type|edit|change|modify|adjust|use|control|work in|find|select|load|switch|navigate|read|show)\b",re.I)
-_DESKTOP = re.compile(r"\b(?:computer use|control (?:my |the )?computer|on my computer|local (?:app|application|program)|desktop app|virtual\s*dj|ableton|textedit|calculator|blender|photoshop|final cut|logic pro)\b",re.I)
+_DESKTOP = re.compile(r"\b(?:computer use|control (?:my |the )?computer|on my computer|local (?:app|application|program)|desktop app)\b",re.I)
 
 def discover_project_launchers(name):
     """Discover executable files by actual filesystem metadata, never test/code snippets."""
@@ -630,11 +630,11 @@ def intent(message,owner=None):
     target=explicit_launch_target(message)
     # A named local project with a follow-on UI operation is desktop intent,
     # even if the app is not registered with LaunchServices or software harnesses.
-    if target and re.search(r"\b(?:navigate|click|press|play|go into|turn on|select|switch|simulation|midi)\b",message,re.I):
+    if target and re.search(r"\b(?:navigate|click|press|play|go into|turn on|select|switch|type|drag)\b",message,re.I):
         return True
     if _DESKTOP.search(message):
         return True
-    if active_session(owner) and re.search(r"\b(?:window|app|program|song|track|click|play|pause|drag|scroll|volume|deck)\b",message,re.I):
+    if active_session(owner) and re.search(r"\b(?:window|app|program|click|press|type|play|pause|drag|scroll|select|control)\b",message,re.I):
         return True
     # Discover app identities only; no window content or screenshots.
     if not re.search(r"\b(?:in|using|open|launch|start|control|switch to)\b",message,re.I):
