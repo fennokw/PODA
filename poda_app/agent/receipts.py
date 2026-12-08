@@ -13,6 +13,10 @@ def open_receipt(tool: str, target: str | None, args: dict[str, Any] | None, app
     rid = str(uuid.uuid4())
     conn = connect()
     try:
+        # Acquire the writer reservation before compiling receipt triggers that
+        # construct/update FTS virtual tables on a fresh connection. This also
+        # keeps the receipt and cognitive contract in one atomic transaction.
+        conn.execute("BEGIN IMMEDIATE")
         conn.execute("INSERT INTO action_receipts (id, tool, target, args_json, outcome, verification, approved_by_user, session_id, started_at) VALUES (?,?,?,?,?,?,?,?,?)",
                      (rid, tool, target, json.dumps(redact_obj(args or {}), ensure_ascii=False, default=str), "running", None, 1 if approved else 0, session_id, now_iso()))
         from ..brain.execution import open_dispatch
@@ -27,6 +31,7 @@ def open_receipt(tool: str, target: str | None, args: dict[str, Any] | None, app
 def close_receipt(rid: str, outcome: str, verification: str | None = None, detail: str | None = None, error: str | None = None) -> dict[str, Any]:
     conn = connect()
     try:
+        conn.execute("BEGIN IMMEDIATE")
         conn.execute("UPDATE action_receipts SET outcome=?, verification=?, detail=?, error=?, finished_at=? WHERE id=?",
                      (outcome, verification, (detail or "")[:4000], (error or "")[:2000] or None, now_iso(), rid))
         conn.commit()
