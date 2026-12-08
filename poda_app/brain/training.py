@@ -19,7 +19,7 @@ import time
 import uuid
 from threading import Lock
 
-from . import neural
+from . import neural, checkpoint_identity
 VERSION="single-brain-training-v1"
 _LOCK=Lock()
 MAX_SOURCE=4*1024**3
@@ -62,7 +62,11 @@ def install(db):
 def available():
     required=("torch","transformers","safetensors")
     missing=[x for x in required if importlib.util.find_spec(x) is None]
-    return {"supported":neural.capability()["supported"] and not missing and Path("/usr/bin/sandbox-exec").is_file(),
+    try:
+        checkpoint_identity.converter();identity_ready=True
+    except (ValueError,OSError):identity_ready=False
+    return {"supported":neural.capability()["supported"] and not missing and identity_ready and Path("/usr/bin/sandbox-exec").is_file(),
+            "identity_ready":identity_ready,"identity_requirement":"Operator-configured llama.cpp converter; exact F32/F16 reconversion required",
             "missing":missing,"architecture":"llama","max_source_bytes":MAX_SOURCE,
             "description":"Optional PyTorch local gradient training on final attention output projection; small Llama text model only"}
 
@@ -110,6 +114,8 @@ def stage(db,procedure_id,model_id,base_sha,source,source_sha,steps,consent):
     if neural.fingerprint(item["path"])!=base_sha or source_hash(source)!=source_sha:raise ValueError("Checkpoint fingerprint mismatch")
     metadata=neural.inspect_gguf(item["path"])
     if metadata["metadata"].get("general.architecture")!="llama":raise ValueError("Only standard Llama GGUF is supported")
+    format={0:"f32",1:"f16"}.get(metadata["metadata"].get("general.file_type"))
+    if not format:raise ValueError("Exact training identity requires a reproducible F32/F16 GGUF; quantized bases are not yet supported")
     src=Path(source).expanduser().resolve()
     cfg=json.loads((src/"config.json").read_text())
     if cfg.get("model_type")!="llama" or cfg.get("auto_map") or cfg.get("num_hidden_layers",0)<1:raise ValueError("Unsupported source architecture")
@@ -120,7 +126,7 @@ def stage(db,procedure_id,model_id,base_sha,source,source_sha,steps,consent):
     identifier=uuid.uuid4().hex
     job={"source":str(src),"steps":steps,"seed":42,"rank":4,"learning_rate":.0003,"max_tokens":384,
          "layers":cfg["num_hidden_layers"],"dimensions":tensor["shape"],"temporary_consent":True,
-         "source_provenance":"User-confirmed equivalent source checkpoint; exact quantized equivalence not established"}
+         "source_provenance":"Exact local GGUF reconversion required before gradient training","format":format}
     db.execute("INSERT INTO brain_training_jobs(id,procedure_id,model_id,base_sha256,source_sha256,config_json,state,created_at,updated_at) VALUES(?,?,?,?,?,?,'queued',?,?)",
                (identifier,procedure_id,model_id,base_sha,source_sha,json.dumps(job),now(),now()))
     db.executemany("INSERT INTO brain_training_lineage VALUES(?,?)",[(identifier,e["id"]) for e in examples])
@@ -163,6 +169,8 @@ def next_job():
             path=root/"job.json"
             with os.fdopen(os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),"w") as f:json.dump(cfg,f)
             env={**os.environ,"HF_HUB_OFFLINE":"1","TRANSFORMERS_OFFLINE":"1","HF_HUB_DISABLE_TELEMETRY":"1","TOKENIZERS_PARALLELISM":"false","PYTHONDONTWRITEBYTECODE":"1"}
+            base=neural.model_item(job["model_id"])["path"]
+            proof=checkpoint_identity.verify(cfg["source"],job["source_sha256"],base,job["base_sha256"],root,cfg.get("format"),env)
             worker=Path(__file__).with_name("training_worker.py")
             proc=subprocess.Popen(["/usr/bin/sandbox-exec","-p","(version 1) (allow default) (deny network*)",sys.executable,str(worker),str(path)],
                                   cwd=root,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -181,6 +189,8 @@ def next_job():
                 if proc.returncode!=0:raise RuntimeError("Local trainer failed; check model, optional dependencies and resource budget")
                 metrics=json.loads(Path(cfg["metrics"]).read_text())
                 metrics["elapsed_s"]=round(time.monotonic()-began,3)
+                metrics["checkpoint_identity"]=proof
+                if not metrics.get("gate_passed"):raise ValueError("Held-out training loss or regression gate failed")
                 with closing(connect()) as db,db:
                     db.execute("BEGIN IMMEDIATE")
                     state=db.execute("SELECT state FROM brain_training_jobs WHERE id=?",(job["id"],)).fetchone()

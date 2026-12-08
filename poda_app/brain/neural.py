@@ -202,6 +202,7 @@ def load(identifier,model_id,evaluation=False):
     with closing(connect()) as db:
         row=db.execute("""SELECT a.* FROM brain_adapters a JOIN brain_procedures p ON p.id=a.procedure_id
           WHERE a.id=? AND a.model_id=? AND p.state='approved'""",(identifier,model_id)).fetchone()
+        if not evaluation and row:require_training_identity(db,identifier)
     if not row or row["state"] not in ({"candidate","evaluated","deployed"} if evaluation else {"deployed"}):
         raise ValueError("Adapter is unavailable or not deployed")
     if hashlib.sha256(row["artifact"]).hexdigest()!=row["adapter_sha256"] or fingerprint(model_item(model_id)["path"])!=row["base_sha256"]:
@@ -220,13 +221,19 @@ def evaluate(identifier,model_id,prompt):
         revision(db,identifier,"evaluated")
     return result
 
+def require_training_identity(db,identifier):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_training_jobs'").fetchone():return
+    job=db.execute("SELECT state,metrics_json,source_sha256,base_sha256 FROM brain_training_jobs WHERE adapter_id=?",(identifier,)).fetchone()
+    if job:
+        from .checkpoint_identity import valid
+        metrics=json.loads(job[1]) if job[1] else {}
+        if job[0]!="succeeded" or not metrics.get("gate_passed") or not valid(metrics,job[2],job[3]):
+            raise ValueError("Locally trained adapter lacks exact checkpoint identity or passed training gate; retraining required")
+
 def deploy(db,identifier,version,state):
     if state not in {"deployed","retired"}:raise ValueError("Invalid state")
     if state=="deployed":
-        if db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_training_jobs'").fetchone():
-            job=db.execute("SELECT state,metrics_json FROM brain_training_jobs WHERE adapter_id=?",(identifier,)).fetchone()
-            if job and (job[0]!="succeeded" or not job[1] or not json.loads(job[1]).get("gate_passed")):
-                raise ValueError("Training evaluation or regression gate did not pass")
+        require_training_identity(db,identifier)
         from .adapter_quality import passed
         row=db.execute("""SELECT 1 FROM brain_adapters a JOIN brain_procedures p ON p.id=a.procedure_id
               WHERE a.id=? AND a.state='evaluated' AND p.state='approved'""",(identifier,)).fetchone()
