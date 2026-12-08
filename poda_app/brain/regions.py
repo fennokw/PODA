@@ -186,13 +186,13 @@ def semantic_hits(db,query_vector,model,session_id,global_history=False,limit=20
     from . import vector_index
     indexed=db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_vector_buckets'").fetchone()
     ids=vector_index.candidates(db,model,q,session_id,global_history) if indexed else []
-    for row in db.execute("""SELECT e.*,v.vector_json FROM brain_event_vectors v
-        JOIN brain_experience_view e ON e.id=v.event_id
+    for row in db.execute("""WITH candidates(id) AS (
+        SELECT value FROM json_each(?) UNION
+        SELECT event_id FROM (SELECT event_id FROM brain_event_vectors WHERE model=? ORDER BY rowid DESC LIMIT 256)
+        ) SELECT e.*,v.vector_json FROM candidates c
+        JOIN brain_event_vectors v ON v.event_id=c.id JOIN brain_experience_view e ON e.id=c.id
         WHERE v.model=? AND e.state!='deleted' AND e.content IS NOT NULL
-          AND (? OR e.stream_id=?) AND
-          (v.event_id IN (SELECT value FROM json_each(?)) OR v.event_id IN
-           (SELECT event_id FROM brain_event_vectors WHERE model=? ORDER BY rowid DESC LIMIT 256))
-        LIMIT 1792""",(model,int(global_history),"session:"+(session_id or ""),json.dumps(ids),model)):
+          AND (? OR e.stream_id=?) LIMIT 1792""",(json.dumps(ids),model,model,int(global_history),"session:"+(session_id or ""))):
         item=dict(row)
         try:score=cos(q,unit(json.loads(item.pop("vector_json"))))
         except (ValueError,TypeError):continue

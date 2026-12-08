@@ -47,6 +47,8 @@ def run_batch(db,limit=100):
         if row[2]=="user" and row[4]!="deleted" and row[3] and CUE.search(row[3]):
             created+=db.execute("INSERT OR IGNORE INTO brain_procedures(id,state,updated_at) VALUES(?,'candidate',?)",(row[1],now())).rowcount
     db.execute("UPDATE brain_sleep_cursor SET last_row=? WHERE singleton=1",(cursor,))
+    from . import consolidation
+    created+=consolidation.collect(db,min(limit,20))
     job={"id":uuid.uuid4().hex,"started_at":started,"finished_at":now(),"scanned":len(events),"candidates":created,"last_row":cursor}
     db.execute("INSERT INTO brain_sleep_jobs VALUES(?,?,?,?,?,?)",tuple(job.values()))
     db.execute("DELETE FROM brain_sleep_jobs WHERE id NOT IN (SELECT id FROM brain_sleep_jobs ORDER BY rowid DESC LIMIT 100)")
@@ -54,10 +56,14 @@ def run_batch(db,limit=100):
 
 def status(db):
     from .graph import query_rows
-    return {"jobs":query_rows(db,"SELECT * FROM brain_sleep_jobs ORDER BY rowid DESC LIMIT 20"),
+    result={"jobs":query_rows(db,"SELECT * FROM brain_sleep_jobs ORDER BY rowid DESC LIMIT 20"),
             "procedures":query_rows(db,"""SELECT p.*,e.content,e.occurred_at FROM brain_procedures p
                   JOIN brain_experience_view e ON e.id=p.id WHERE e.state!='deleted'
                   ORDER BY p.updated_at DESC LIMIT 100""")}
+    from . import consolidation
+    for p in result["procedures"]:
+        p["workflow_evidence"]=consolidation.evidence(db,p["id"])
+    return result
 
 def review(db,identifier,version,state,supersedes=None):
     if state not in {"approved","retired"}:
@@ -88,10 +94,13 @@ def relevant(db,query):
         return []
     expr=" OR ".join('"'+t+'"' for t in terms)
     from .graph import query_rows
-    return query_rows(db,"""SELECT p.id,p.version,e.content,e.occurred_at
+    result=query_rows(db,"""SELECT p.id,p.version,e.content,e.occurred_at
           FROM brain_experience_fts JOIN brain_procedures p ON p.id=brain_experience_fts.event_id
           JOIN brain_experience_view e ON e.id=p.id WHERE brain_experience_fts MATCH ?
           AND p.state='approved' AND e.state!='deleted' ORDER BY bm25(brain_experience_fts) LIMIT 4""",(expr,))
+    from . import consolidation
+    for p in result:p['workflow_evidence']=consolidation.evidence(db,p['id'])
+    return result
 
 def call(fn,*args,**kwargs):
     from ..runtime.db import connect
@@ -100,17 +109,32 @@ def call(fn,*args,**kwargs):
         return fn(db,*args,**kwargs)
 
 async def scheduler():
-    """Opt-in bounded periodic work. No model calls or external effects."""
-    import asyncio
+    """One idle-aware scheduler for surface maintenance and Brain Sleep.
+
+    Preserve the separate user opt-ins; a disabled Sleep must not silently
+    enable model-driven processing of the user's history.
+    """
+    import asyncio,logging,os,time
     from ..runtime.db import get_setting
+    from ..runtime import inference
+    from ..chat import runs
+    from ..daily_updates import service as daily
+    from ..memory import surface
+    last_surface=0.
     while True:
         await asyncio.sleep(120)
         try:
+            clock=time.monotonic()
+            active=any(run.state=="running" or (run.finished_at and clock-run.finished_at<90) for run in list(runs._runs.values()))
+            if active or daily._RUNNING or inference._chat.lock.locked():continue
             if await asyncio.to_thread(get_setting,"brain_sleep_enabled","0")=="1":
                 await asyncio.to_thread(call,run_batch,100)
                 from . import regions
                 await asyncio.to_thread(regions.refresh,16)
+            if os.getenv("PODA_BACKGROUND_SURFACES","1")!="0" and clock-last_surface>=600 and await asyncio.to_thread(get_setting,"automatic_memory_distill","true")=="true" and not surface._STATUS["running"]:
+                last_surface=clock
+                surface._MAINTENANCE["last_result"]=await asyncio.to_thread(surface.maintain_one)
+        except asyncio.CancelledError:
+            raise
         except Exception:
-            # A failed transaction leaves the cursor available for retry.
-            import logging
             logging.getLogger(__name__).exception("Brain Sleep batch failed")

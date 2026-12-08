@@ -128,7 +128,11 @@ class Resolution:
         if self.time_scope:
             entries.append(json.dumps({"utc_interval":self.time_scope,"coverage":"bounded retained events, not proof of exhaustive history"}))
         for lesson in self.procedures or []:
-            entries.append(json.dumps({"approved_procedure":lesson["id"],"version":lesson["version"],"text":lesson["content"][:800]},ensure_ascii=False))
+            item={"approved_procedure":lesson["id"],"version":lesson["version"],"text":lesson["content"][:800]}
+            if lesson.get("workflow_evidence"):
+                w=lesson["workflow_evidence"]
+                item["verified_workflow"]={"criterion":w["criterion"],"receipt":w["verification_receipt_id"],"steps":w["steps"][:8],"fresh_authorization_required":True}
+            entries.append(json.dumps(item,ensure_ascii=False))
         for p in self.objectives[:4]:
             entries.append(json.dumps({"objective_checkpoint":p["id"],"status":p["status"],"goal":p["goal"],"receipts":p["receipts"][:4]},ensure_ascii=False,default=str))
         if self.classification:
