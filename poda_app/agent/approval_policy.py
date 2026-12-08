@@ -57,8 +57,16 @@ def permits(proposal):
             # The user explicitly requested this exact launcher or named project.
             # Its one-use ticket, execution grant and hash are rechecked by the handler.
             objective=plan.get("message","")
-            return bool(args.get("ticket") and args.get("sha256") and
-                        (native.launcher_request(objective) or native.project_launcher_name(objective)))
+            if not (args.get("ticket") and args.get("sha256")): return False
+            if native.launcher_request(objective) or native.project_launcher_name(objective): return True
+            # An explicit request to open a named app also authorizes its unique
+            # discovered startup entry point in a matching, execution-granted project.
+            # Never authorize an incidental app name or arbitrary shell command.
+            from pathlib import Path
+            target=native.explicit_launch_target(objective)
+            path=Path(args.get("path",""))
+            root=path.parent.parent if path.parent.name=="scripts" else path.parent
+            return bool(target and native.project_folder_matches(target,root.name))
         return native.delegation_allowed(owner,step,plan.get("message",""),master=True)
     return all(step.get("tool") in LOCAL_TOOLS for step in steps)
 
