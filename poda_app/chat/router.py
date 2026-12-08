@@ -212,8 +212,11 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
     Never expose these privileges as ChatRequest fields or HTTP query parameters.
     """
     resume_hint = None
+    cognition=None
     if not ephemeral and not req.continuation_of and req.session_id and req.use_memory and not req.practice:
-        resume_hint = await asyncio.to_thread(brain_objectives.call, brain_objectives.resume_candidate, req.session_id, req.message)
+        cognition=await asyncio.to_thread(brain_context.resolve,req.message,commands.parse(req.message).message,req.session_id,use_memory=True,ephemeral=False,zone=unattended_timezone)
+        selected=cognition.selected_objective_ids if cognition.resolved_intent=="resume" and not cognition.unresolved_references else None
+        resume_hint = await asyncio.to_thread(brain_objectives.call, brain_objectives.resume_candidate, req.session_id, req.message,selected=selected)
         if resume_hint and resume_hint.get("proposal_id"):
             req = req.model_copy(update={"continuation_of":resume_hint["proposal_id"],"resume_workflow":True})
     previous_proposal = None
@@ -242,8 +245,18 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
     task_message = parsed.message
     selected_plugin = None
     # Resolve history before plugin/folder routing or any project mutation.
-    cognition = await asyncio.to_thread(brain_context.resolve, req.message, task_message, session_id,
-        use_memory=req.use_memory, ephemeral=ephemeral, zone=unattended_timezone, classify=not bool(req.practice or previous_proposal))
+    if cognition is None:
+        cognition = await asyncio.to_thread(brain_context.resolve, req.message, task_message, session_id,
+            use_memory=req.use_memory, ephemeral=ephemeral, zone=unattended_timezone, classify=not bool(req.practice or previous_proposal))
+    refresh_hint=resume_hint if (resume_hint or {}).get("refresh_only") else ((previous_proposal or {}).get("plan") or {}).get("brain_refresh")
+    if refresh_hint:
+        cognition.refresh_only=True
+        cognition.target_label=refresh_hint["target_label"]
+        cognition.target_bundle=refresh_hint["target_bundle"]
+        cognition.routing_hint="native_lookup"
+        cognition.operation_mode="read"
+        cognition.required_state_refresh=True
+        cognition.unresolved_references=[]
     if not ephemeral and not previous_proposal and not resume_hint and cognition.unresolved_references and (cognition.operation_mode=="mutate" or gate.requested_action_intents(task_message)):
         resume_hint={"block":"I could not resolve the action target from the retained experience. Specify the exact target before I make changes."}
     if not ephemeral and not previous_proposal and not (resume_hint or {}).get("block"):
@@ -329,7 +342,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
     schedule_now = datetime.now(ZoneInfo(unattended_timezone)) if unattended_timezone else None
     from .. import computer_use
     native_requested = bool(not ephemeral and not req.practice and
-        ((not selected_plugin and cognition.routing_hint=="native_lookup" and cognition.target_label and cognition.referents) or (selected_plugin and selected_plugin.name=="desktop") or
+        (cognition.refresh_only or (not selected_plugin and cognition.routing_hint=="native_lookup" and cognition.target_label and cognition.referents) or (selected_plugin and selected_plugin.name=="desktop") or
          (previous_proposal and previous_proposal["plan"].get("native")) or
          (not previous_proposal and (computer_use.launcher_request(task_message) or computer_use.project_launcher_name(task_message))) or
          (not selected_plugin and not previous_proposal and await asyncio.to_thread(computer_use.intent,task_message,session_id))))

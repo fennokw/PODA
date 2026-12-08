@@ -43,6 +43,7 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
     out={"needs_tools":True,"steps":[],"rationale":"","executed":[],"flagged":[],"proposal_id":None,"model":model}
     from ..brain.contract import apply_native_target
     def named(message,apps):return apply_native_target(brain_resolution,message,apps) if brain_resolution else _named_apps(message,apps)
+    refresh_only=bool(brain_resolution and brain_resolution.refresh_only)
     epoch=native.current_epoch()
     def cancelled():
         return bool((stop and stop.is_set()) or native.current_epoch()!=epoch)
@@ -86,7 +87,8 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                 VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING""",
                 (pid,session_id,now_iso(),"pending",json.dumps({
                     "message":message[:30000],"steps":[step],"rationale":summary,
-                    "model":model,"continuation_of":continuation_of,"native":True}),"[]"))
+                    "model":model,"continuation_of":continuation_of,"native":True,
+                    "brain_refresh":{"target_label":brain_resolution.target_label,"target_bundle":brain_resolution.target_bundle} if refresh_only else None}),"[]"))
             db.commit()
             if saved.rowcount:
                 out["proposal_id"]=pid
@@ -107,8 +109,8 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
             return out
         if native.background_requested(message):
             native.request_background(session_id)
-        script=native.launcher_request(message)
-        project=native.project_launcher_name(message)
+        script=None if refresh_only else native.launcher_request(message)
+        project="" if refresh_only else native.project_launcher_name(message)
         launched_script=any(x["tool"]=="desktop_native_launch_script" for x in previous_steps or [])
         if sum(x["tool"]=="desktop_native_connect" for x in previous_steps or [])>=3 and not native.active_session(session_id):
             return blocked("Window authorization failed repeatedly. No application input was sent. Check whether the original application window still exists; then issue a fresh request.")
@@ -172,7 +174,7 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
         # let an unrelated previous window swallow a new installed-app request.
         if s and not any(a["bundle"]==s["bundle"] and a["pid"]==s["pid"] for a in apps):
             s=None
-        read_only=bool(re.search(r"\b(?:inspect|read|show|look at|check)\b",message,re.I) and
+        read_only=refresh_only or bool(re.search(r"\b(?:inspect|read|show|look at|check)\b",message,re.I) and
                        not re.search(r"\b(?:play|edit|click|change|modify|adjust|type|control|load|select|drag|scroll|write)\b",message,re.I))
         if len(matches)>1:
             return blocked("More than one application or window matches. Specify the exact target: "+", ".join(a.get("matched_window",{}).get("title",a["name"])+" ["+str(a.get("pid",""))+"]" for a in matches))
@@ -186,10 +188,14 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
         if s and matches and (matches[0]["bundle"]!=s["bundle"] or matches[0]["pid"]!=s["pid"]):
             # A new app needs separate authorization.
             s=None
+        if refresh_only and s and s["mode"]!="observe":
+            s=None # fresh observation-only authorization, not an old edit grant
         if s and s["mode"]=="observe" and not read_only:
             # Upgrading read permission requires a fresh explicit approval.
             matches=matches or [a for a in apps if a["bundle"]==s["bundle"] and a["pid"]==s["pid"]]
             s=None
+        if refresh_only and not matches:
+            return blocked("The previous application identity is not currently running. No launch or input was replayed. Open it explicitly before requesting verification.")
         if not s:
             if not matches:
                 installed=run("desktop_native_installed",{}).get("apps",[])
@@ -316,6 +322,8 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
             else:
                 entries=[(n.get("title") or n.get("description") or n.get("role",""))+(": "+n["value"] if n.get("value") else "") for n in view["elements"]]
                 out["rationale"]="Observed "+s["label"]+":\n"+"\n".join(entries[:20])
+            if refresh_only:
+                out["rationale"]+="\nFresh observation only. The prior mutation was not repeated; review the observed state before authorizing outstanding changes."
             return out
         def semantic_plan(view):
             # Local semantic action proposal. No model-callable permission grant.

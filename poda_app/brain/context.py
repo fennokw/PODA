@@ -87,6 +87,8 @@ class Resolution:
     required_state_refresh: bool = False
     routing_hint: str = 'default'
     target_label: str = ''
+    target_bundle: str = ''
+    refresh_only: bool = False
     activated_nodes: list = field(default_factory=list)
     prompt_budget: dict = field(default_factory=dict)
 
@@ -111,7 +113,7 @@ class Resolution:
                 "objective_ids":[p["id"] for p in self.objectives],
                 "active_objective_id":self.objective_id,"operation_mode":self.operation_mode,"resolved_intent":self.resolved_intent,
                 "referents":self.referents,"selected_objective_ids":self.selected_objective_ids,"constraints":self.constraints,
-                "unresolved_references":self.unresolved_references,"routing_hint":self.routing_hint,"target_label":self.target_label,
+                "unresolved_references":self.unresolved_references,"routing_hint":self.routing_hint,"target_label":self.target_label,"target_bundle":self.target_bundle,"refresh_only":self.refresh_only,
                 "procedure_ids":[p["id"] for p in self.procedures or []],"activated_nodes":self.activated_nodes,
                 "active_adapter":self.active_adapter,"prompt_budget":self.prompt_budget,
                 "semantic_nodes":[{"id":r.get("id"),"score":r.get("score"),"source_message_id":r.get("source_message_id"),"response_message_id":r.get("response_message_id"),"factors":r.get("factors",{})} for r in (self.semantic or {}).get("results",[])[:14]],
@@ -183,6 +185,7 @@ def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=T
     scope=graph.temporal_scope(query,now,zone) if retrospective else None
     if retrospective and not scope:
         scope=graph.anchor_scope(db,query,session_id,request_id)
+        if scope:retrospective=False # a relative-event anchor is scoped to its stream
     active=graph.recent(db,session_id,request_id,limit=16) if not ephemeral else []
     users=[r["content"] for r in graph.recent(db,session_id,request_id,limit=24,role="user")] if not ephemeral else []
     seeds=graph.lexical(db,query,session_id,request_id,scope,retrospective,limit=40) if use_memory and not ephemeral else []

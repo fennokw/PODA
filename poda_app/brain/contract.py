@@ -50,5 +50,5 @@ def apply_native_target(res,message,apps):
     """Match exact name only against freshly observed OS records."""
     from ..agent.native_routing import exact_app_name,contextual_app_matches
     if res and res.target_label and res.routing_hint=="native_lookup":
-        return [a for a in apps if exact_app_name(res.target_label,a)]
+        return [a for a in apps if exact_app_name(res.target_label,a) and (not res.target_bundle or a.get("bundle")==res.target_bundle)]
     return contextual_app_matches(message,apps)

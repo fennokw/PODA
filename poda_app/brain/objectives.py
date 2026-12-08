@@ -7,6 +7,7 @@ from __future__ import annotations
 from contextlib import closing
 from datetime import datetime, timezone
 import re
+import json
 
 VERSION="single-brain-objectives-v1"
 SCHEMA=(
@@ -134,13 +135,38 @@ def transition(db,objective_id,expected,state):
     return expected+1
 
 
-def resume_candidate(db,session_id,query,clock=None):
+def refresh_native(db,goal,session_id):
+    """Extract identity, never an executable step or old ticket.
+    Cross-chat/uncertain native work can only enter a new observation flow."""
+    from ..agent import native_routing
+    label=native_routing.launcher_app_name(goal["goal"]) or native_routing.explicit_launch_target(goal["goal"])
+    bundle=""
+    for cp in goal["checkpoints"]:
+        row=db.execute("SELECT plan_json FROM agent_proposals WHERE id=?",(cp["id"],)).fetchone()
+        try:plan=json.loads(row[0]) if row else {}
+        except (ValueError,TypeError):continue
+        if not plan.get("native"):continue
+        for step in plan.get("steps",[]):
+            if step.get("tool")=="desktop_native_connect":
+                args=step.get("args",{})
+                candidate=str(args.get("label") or "").split(" — ",1)[0].strip()
+                identity=str(args.get("bundle") or "")
+                if candidate and identity and identity not in native_routing.TCC_BUNDLES:
+                    label,bundle=candidate,identity
+                    break
+        if bundle:break
+    if not label or not bundle:return None
+    db.execute("INSERT OR IGNORE INTO brain_objective_streams VALUES (?,?)",(goal["id"],session_id))
+    return {"objective_id":goal["id"],"goal":"Inspect the current state in "+label,
+            "target_label":label,"target_bundle":bundle,"refresh_only":True}
+
+def resume_candidate(db,session_id,query,clock=None,selected=None):
     """Only explicit resumptions and an unambiguous scoped goal.
 
     Never replay an old mutation. For a verified checkpoint return the existing
     continuation ID, not its executable arguments. Unknown effects require review.
     """
-    if not session_id or not NATURAL_RESUME.search(query or ""):
+    if not session_id or (not NATURAL_RESUME.search(query or "") and not selected):
         return None
     from .graph import temporal_scope
     scope=temporal_scope(query,clock)
@@ -150,22 +176,22 @@ def resume_candidate(db,session_id,query,clock=None):
         goals=[g for g in goals if db.execute("""SELECT 1 FROM brain_objective_events l JOIN brain_events e ON e.id=l.event_id
              WHERE l.objective_id=? AND e.state!='deleted' AND julianday(e.occurred_at)>=julianday(?) AND julianday(e.occurred_at)<julianday(?) LIMIT 1""",
              (g["id"],*scope)).fetchone()]
+    if selected:
+        goals=[g for g in goals if g["id"] in selected]
     if len(goals)!=1:
-        return {"block":"Choose the unfinished objective in Brain before continuing; no action was repeated."}
+        return {"block":"Choose one unfinished objective in Brain before continuing; no action was repeated.","choices":[{"id":g["id"],"goal":g["goal"],"state":g["state"]} for g in goals[:12]]}
     goal=goals[0]
-    if goal["state"]=="blocked":
-        return {"block":"This objective is blocked. Review its evidence in Brain before resuming."}
+    if goal["state"]=="blocked" or (goal["checkpoints"] and goal["session_id"]!=session_id):
+        return refresh_native(db,goal,session_id) or {"block":"This objective needs fresh state verification. Review its evidence in Brain before resuming."}
     if goal["checkpoints"]:
-        if goal["session_id"]!=session_id:
-            return {"block":"Open the original objective's chat to review and resume its execution checkpoint; no action was repeated."}
         latest=goal["checkpoints"][0]
         pid=latest["id"]
         if latest["status"]!="executed" or db.execute("""SELECT 1 FROM agent_proposals
             WHERE session_id=? AND json_valid(plan_json) AND json_extract(plan_json,'$.continuation_of')=? AND status!='rejected'""",
             (session_id,pid)).fetchone():
-            return {"block":"Review the latest proposal and its receipts before continuing; no action was repeated."}
+            return refresh_native(db,goal,session_id) or {"block":"Review the latest proposal and its receipts before continuing; no action was repeated."}
         if not goal["receipts"] or any(r["outcome"]!="succeeded" or not r["verification"] or r["tool"] in {"desktop_native_point","desktop_native_action"} for r in goal["receipts"]):
-            return {"block":"Previous action effects are uncertain. Inspect current state before continuing."}
+            return refresh_native(db,goal,session_id) or {"block":"Previous action effects are uncertain. Inspect current state before continuing."}
         return {"objective_id":goal["id"],"proposal_id":pid}
     # A crash could have occurred before linking evidence: check the underlying
     # canonical execution records as well, conservatively refusing uncertain replay.
