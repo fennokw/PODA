@@ -21,4 +21,5 @@ class TrainingDatasetTests(unittest.TestCase):
         self.assertEqual(len(training.dataset(self.db,"a")),4)
         self.db.execute("UPDATE messages SET content='Corrected lesson' WHERE id='a'")
         with self.assertRaises(ValueError):training.dataset(self.db,"a")
+        self.assertFalse(self.db.execute("SELECT 1 FROM brain_training_examples WHERE procedure_id='a'").fetchone())
 if __name__=="__main__":unittest.main()

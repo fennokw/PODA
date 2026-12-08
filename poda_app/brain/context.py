@@ -134,7 +134,7 @@ class Resolution:
         return "\n".join(parts) if len(parts)>1 else ""
 
 
-def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=True, ephemeral=False, now=None, zone=None):
+def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=True, ephemeral=False, now=None, zone=None, vector=None, vector_model=None):
     start=perf_counter()
     history=bool(HISTORY.search(query))
     resume=bool(RESUME.search(query) and (history or re.fullmatch(r"\s*(?:please\s+)?(?:continue|resume|retry|try again)[.!]?\s*",query,re.I)))
@@ -146,6 +146,15 @@ def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=T
     users=[r["content"] for r in graph.recent(db,session_id,request_id,limit=24,role="user")] if not ephemeral else []
     seeds=graph.lexical(db,query,session_id,request_id,scope,retrospective,limit=40) if use_memory and not ephemeral else []
     weights={r["id"]:1/(1+i*.25) for i,r in enumerate(seeds)}
+    vector_used=False
+    if vector is not None and vector_model and not scope and use_memory and not ephemeral:
+        from .regions import semantic_hits
+        hits=semantic_hits(db,vector,vector_model,session_id,retrospective)
+        for score,row in hits:
+            if row["id"]==request_id:continue
+            if row["id"] not in weights:seeds.append(row)
+            weights[row["id"]]=max(weights.get(row["id"],0.),score)
+            vector_used=True
     # Temporal query evidence must not be diluted with unrelated current turns.
     if not scope:
         for i,r in enumerate(active):
@@ -161,11 +170,23 @@ def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=T
     procedures=learning.relevant(db,query) if use_memory and not ephemeral and not scope and db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_procedures'").fetchone() else []
     return Resolution(request_id,session_id,original,query,intent,scope,evidence,objectives,users,
                       should_recall(query,use_memory) and not scope,
-                      "temporal+chronological" if scope else "lexical+chronological", (perf_counter()-start)*1000, procedures=procedures)
+                      "temporal+chronological" if scope else ("embedding+lexical+chronological" if vector_used else "lexical+chronological"), (perf_counter()-start)*1000, procedures=procedures)
 
 
 def resolve(original,query,session_id,*, classify=True, **kwargs):
     from ..runtime.db import connect
+    if kwargs.get("use_memory",True) and not kwargs.get("ephemeral"):
+        from .classifier import AMBIGUOUS
+        if AMBIGUOUS.search(original) or HISTORY.search(original):
+            with closing(connect()) as db:
+                cached=db.execute("SELECT 1 FROM brain_event_vectors LIMIT 1").fetchone()
+            if cached:
+                from ..runtime import inference,config
+                try:
+                    if inference.status().get("reachable"):
+                        kwargs["vector"]=inference.embed([query[:4000]],model=config.EMBED_MODEL,purpose="search_query")[0]
+                        kwargs["vector_model"]=config.EMBED_MODEL
+                except (OSError,ValueError,inference.InferenceError):pass
     with closing(connect()) as db:
         result=resolve_db(db,original,query,session_id,**kwargs)
         if session_id and not kwargs.get("ephemeral") and kwargs.get("use_memory",True):

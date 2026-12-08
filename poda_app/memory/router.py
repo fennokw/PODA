@@ -113,6 +113,8 @@ def open3d_scene() -> dict[str, Any]:
         semantic = layout.display_positions(conn)
         conn.commit()
         graph = store.list_graph(conn)
+        from ..brain.regions import projection
+        brain_regions=projection(conn,graph["nodes"])
     finally:
         conn.close()
     try:
@@ -132,7 +134,7 @@ def open3d_scene() -> dict[str, Any]:
         "renderer": "Open3D translucent cloud volumes + surface mini-clouds + in-depth point web",
         "open3d": {"available": True, "version": geometry["open3d_version"]},
         "cloud_volume": geometry["cloud_volume"], "bounds": bounds,
-        "nodes": graph["nodes"], "semantic_links": graph["links"], "semantic_layout": semantic,
+        "nodes": graph["nodes"], "semantic_links": graph["links"], "semantic_layout": semantic, "brain_regions":brain_regions,
         "tiers": tiers, "settings": {"surface_show_default": show_default not in {"0", "false", "off"}, "surface_join_threshold": surface.join_threshold_value()},
         "connection_rule": "surfaces_form_a_web; in_depth_members_reveal_inside_their_surface",
         "semantic_rule": "committed_3d_distance_updates_geometry_cosine_relationships; surface_cosine_propagates_to_members",

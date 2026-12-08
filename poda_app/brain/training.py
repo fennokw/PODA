@@ -48,6 +48,12 @@ def install(db):
       UPDATE brain_training_jobs SET state='retired',config_json='{}',metrics_json=NULL,progress_json=NULL,error='Source example removed'
       WHERE id IN (SELECT job_id FROM brain_training_lineage WHERE example_id=OLD.id);
       END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS brain_training_source_edit AFTER UPDATE OF content ON messages
+      WHEN OLD.content IS NOT NEW.content BEGIN
+      UPDATE brain_adapters SET state='retired',version=version+1 WHERE procedure_id=NEW.id;
+      UPDATE brain_training_jobs SET state='retired',config_json='{}',metrics_json=NULL,progress_json=NULL WHERE procedure_id=NEW.id;
+      DELETE FROM brain_training_examples WHERE procedure_id=NEW.id;
+      END""")
     db.execute("""CREATE TRIGGER IF NOT EXISTS brain_training_procedure_retire AFTER UPDATE OF state ON brain_procedures WHEN NEW.state='retired' BEGIN
       UPDATE brain_training_jobs SET state='retired',config_json='{}',metrics_json=NULL,progress_json=NULL WHERE procedure_id=NEW.id;
       END""")
@@ -195,6 +201,13 @@ def next_job():
     finally:
         if slot:inference._chat.lock.release()
         _LOCK.release()
+
+def stop_all():
+    from ..runtime.db import connect
+    with closing(connect()) as db,db:
+        db.execute("UPDATE brain_training_jobs SET state='cancelled',updated_at=? WHERE state IN ('queued','running')",(now(),))
+    # The polling worker releases the slot and cleans its workspace.
+    if _LOCK.acquire(timeout=10):_LOCK.release()
 
 async def scheduler():
     import asyncio

@@ -173,3 +173,44 @@ def rename(db,rid,revision,name,locked):
     if not name.strip() or len(name)>120:raise ValueError("Invalid region label")
     if db.execute("UPDATE brain_regions SET label=?,locked=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?",
                   (name.strip(),int(locked),stamp(),rid,revision)).rowcount!=1:raise ValueError("Region revision changed")
+
+
+def semantic_hits(db,query_vector,model,session_id,global_history=False,limit=20):
+    """Bounded exact cosine search over cached vectors. No inference or
+    full N-by-N matrix in the read transaction. Large installations need ANN."""
+    q=unit(query_vector)
+    found=[]
+    for row in db.execute("""SELECT e.*,v.vector_json FROM brain_event_vectors v
+        JOIN brain_experience_view e ON e.id=v.event_id
+        WHERE v.model=? AND e.state!='deleted' AND e.content IS NOT NULL
+          AND (? OR e.stream_id=?) ORDER BY e.recorded_at DESC LIMIT 4096""",(model,int(global_history),"session:"+(session_id or ""))):
+        item=dict(row)
+        try:score=cos(q,unit(json.loads(item.pop("vector_json"))))
+        except (ValueError,TypeError):continue
+        if score>=.40:found.append((score,item))
+    found.sort(key=lambda x:(-x[0],x[1]["id"]))
+    return [(s,r) for s,r in found[:max(1,min(40,limit))]]
+
+def projection(db,nodes):
+    """Read-only 3D overlay of canonical memberships, separate from layout edits."""
+    from collections import defaultdict
+    coordinates={"memory:"+n["id"]:[float(n.get(k) or 0) for k in ("x","y","z")] for n in nodes}
+    by_region=defaultdict(list);members=defaultdict(list)
+    for r in db.execute("SELECT region_id,node_id,membership FROM brain_region_members"):
+        members[r[0]].append(r[1])
+        if r[1] in coordinates:by_region[r[0]].append(coordinates[r[1]])
+    result=[]
+    for r in list_regions(db):
+        points=by_region[r["id"]]
+        if points:
+            center=[sum(p[i] for p in points)/len(points) for i in range(3)]
+            radius=max(12.,min(220.,max(math.dist(p,center) for p in points)+12.))
+        else:
+            # No legacy display positions exist: deterministic semantic projection,
+            # not a claim that 3D distance exactly represents high-dimensional cosine.
+            v=json.loads(db.execute("SELECT centroid_json FROM brain_regions WHERE id=?",(r["id"],)).fetchone()[0])
+            center=[sum(x*(1 if hashlib.sha256(f"{axis}:{i}".encode()).digest()[0]&1 else -1) for i,x in enumerate(v))*45 for axis in range(3)]
+            radius=18.
+        result.append({**r,"title":r["label"],"x":center[0],"y":center[1],"z":center[2],"radius":radius,"node_type":"brain_region",
+                       "member_ids":members[r["id"]][:100]})
+    return result[:192]

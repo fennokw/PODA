@@ -20,6 +20,10 @@ from ..runtime.db import get_setting, set_setting
 from ..security import egress
 
 _PACKAGE = "hindsight-api-slim[embedded-db]==1.2.0"
+# Hindsight 1.2 passes httpx.Timeout into OpenAI. Preserve the compatible
+# pre-httpx2 SDK transport in this isolated sidecar environment.
+_SDK = "openai==2.8.1"
+_SETUP_VERSION = _PACKAGE+";"+_SDK
 _ROOT = config.DATA_DIR / "hindsight"
 _RUNTIME = _ROOT / "runtime"
 _LOG = config.LOG_DIR / "hindsight.log"
@@ -38,7 +42,8 @@ def _bin(name: str) -> Path:
 
 
 def installed() -> bool:
-    return (_RUNTIME / ".poda-version").is_file() and _bin("hindsight-api").is_file()
+    try:return (_RUNTIME / ".poda-version").read_text(encoding="utf-8")==_SETUP_VERSION and _bin("hindsight-api").is_file()
+    except OSError:return False
 
 
 def _models() -> tuple[str, str, str]:
@@ -109,8 +114,8 @@ def install_and_start() -> None:
                 with _LOG.open("w", encoding="utf-8") as log:
                     _install_command([sys.executable, "-m", "venv", str(_RUNTIME)], 120, log)
                     _install_command([str(_bin("python")), "-m", "pip", "--isolated", "install",
-                                      "--disable-pip-version-check", "--only-binary=:all:", _PACKAGE], 600, log)
-                (_RUNTIME / ".poda-version").write_text(_PACKAGE, encoding="utf-8")
+                                      "--disable-pip-version-check", "--only-binary=:all:", _PACKAGE, _SDK], 600, log)
+                (_RUNTIME / ".poda-version").write_text(_SETUP_VERSION, encoding="utf-8")
             if _CANCEL.is_set():
                 raise RuntimeError("Hindsight setup was interrupted. Try installing again.")
             start(model_config)

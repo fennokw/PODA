@@ -85,6 +85,7 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        await asyncio.to_thread(brain_training.stop_all)
         training_runner.cancel()
         sleep_runner.cancel()
         runner.cancel()

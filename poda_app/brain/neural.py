@@ -141,6 +141,7 @@ def register(db,model_id,base_sha256,procedure_id,adapter_path):
     path=Path(adapter_path).expanduser()
     if not path.is_absolute() or path.is_symlink() or not path.is_file() or path.suffix.lower()!=".gguf" or path.stat().st_size>MAX_ADAPTER:
         raise ValueError("Select an absolute regular GGUF adapter, at most 64 MiB")
+    before=fingerprint(path)
     base=inspect_gguf(item["path"])
     adapter=inspect_gguf(path)
     arch=base["metadata"].get("general.architecture")
@@ -155,7 +156,17 @@ def register(db,model_id,base_sha256,procedure_id,adapter_path):
             raise ValueError("Incomplete LoRA factor pair")
         if name.endswith(".lora_b") and name[:-7]+".lora_a" not in names:
             raise ValueError("Incomplete LoRA factor pair")
+    base_tensors={t["name"]:t for t in base["tensors"]}
+    factors={t["name"]:t for t in adapter["tensors"]}
+    for name,a in factors.items():
+        if not name.endswith(".lora_a"):continue
+        source=base_tensors.get(name[:-7]);b=factors[name[:-7]+".lora_b"]
+        if not source or len(source["shape"])!=2 or len(a["shape"])!=2 or len(b["shape"])!=2:
+            raise ValueError("Unsupported or missing target tensor")
+        if a["shape"][0]!=source["shape"][0] or b["shape"][1]!=source["shape"][1] or a["shape"][1]!=b["shape"][0]:
+            raise ValueError("Adapter tensor dimensions do not match base")
     artifact=path.read_bytes()
+    if hashlib.sha256(artifact).hexdigest()!=before:raise ValueError("Adapter changed during registration")
     if len(artifact)>MAX_ADAPTER:raise ValueError("Adapter exceeded size limit")
     digest=hashlib.sha256(artifact).hexdigest()
     identifier=uuid.uuid4().hex
