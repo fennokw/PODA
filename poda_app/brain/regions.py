@@ -143,6 +143,8 @@ def refresh(limit=16):
             if current!=e["content"]:continue
             v=unit(v);h=digest(current)
             db.execute("INSERT OR REPLACE INTO brain_event_vectors VALUES(?,?,?,?)",(e["id"],model,h,json.dumps(v)))
+            from . import vector_index
+            vector_index.index(db,e["id"],model,v)
             assign(db,"event:"+e["id"],model,v,redact_text(current),h);count+=1
         for m in memories:
             identifier="memory:"+m["id"]
@@ -151,6 +153,8 @@ def refresh(limit=16):
             latest=db.execute("SELECT text_hash FROM memory_embeddings WHERE node_id=? AND model=?",(m["id"],model)).fetchone()
             if current!=expected or not latest or latest[0]!=m["text_hash"]:continue
             assign(db,identifier,model,json.loads(m["vector_json"]),redact_text(current),m["text_hash"]);count+=1
+        from . import vector_index
+        vector_index.backfill(db,128)
         db.execute("DELETE FROM brain_regions WHERE locked=0 AND NOT EXISTS(SELECT 1 FROM brain_region_members m WHERE m.region_id=brain_regions.id)")
     return {"processed":count,"model":model}
 
@@ -176,14 +180,19 @@ def rename(db,rid,revision,name,locked):
 
 
 def semantic_hits(db,query_vector,model,session_id,global_history=False,limit=20):
-    """Bounded exact cosine search over cached vectors. No inference or
-    full N-by-N matrix in the read transaction. Large installations need ANN."""
+    """Indexed approximate candidate generation, exact cosine reranking."""
     q=unit(query_vector)
     found=[]
+    from . import vector_index
+    indexed=db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_vector_buckets'").fetchone()
+    ids=vector_index.candidates(db,model,q,session_id,global_history) if indexed else []
     for row in db.execute("""SELECT e.*,v.vector_json FROM brain_event_vectors v
         JOIN brain_experience_view e ON e.id=v.event_id
         WHERE v.model=? AND e.state!='deleted' AND e.content IS NOT NULL
-          AND (? OR e.stream_id=?) ORDER BY e.recorded_at DESC LIMIT 4096""",(model,int(global_history),"session:"+(session_id or ""))):
+          AND (? OR e.stream_id=?) AND
+          (v.event_id IN (SELECT value FROM json_each(?)) OR v.event_id IN
+           (SELECT event_id FROM brain_event_vectors WHERE model=? ORDER BY rowid DESC LIMIT 256))
+        LIMIT 1792""",(model,int(global_history),"session:"+(session_id or ""),json.dumps(ids),model)):
         item=dict(row)
         try:score=cos(q,unit(json.loads(item.pop("vector_json"))))
         except (ValueError,TypeError):continue

@@ -55,9 +55,6 @@ def checkpoints(db, session_id):
         result.append({"id":row["id"],"status":row["status"],"created_at":row["created_at"],
                        "goal":str(plan.get("message") or "")[:500],"parent":plan.get("continuation_of"),
                        "receipts":evidence})
-    if kwargs.get('use_memory',True) and not kwargs.get('ephemeral'):
-        from .contract import finalize
-        with closing(connect()) as db:finalize(db,result)
     return result
 
 
@@ -220,4 +217,7 @@ def resolve(original,query,session_id,*, classify=True, **kwargs):
             if selected and not result.classification["unresolved"]:
                 result.user_turns=list(dict.fromkeys(selected+result.user_turns))
             result.evidence.sort(key=lambda r:r["id"] not in ids)
+    if kwargs.get('use_memory',True) and not kwargs.get('ephemeral'):
+        from .contract import finalize
+        with closing(connect()) as db:finalize(db,result)
     return result
