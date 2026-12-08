@@ -262,13 +262,14 @@ class TrainingStart(BaseModel):
     source:str=Field(max_length=4096)
     source_sha256:str=Field(pattern="^[a-f0-9]{64}$")
     steps:int=Field(ge=1,le=200)
+    prior_adapter_id:str|None=Field(default=None,max_length=128)
     consent:bool=False
 
 @router.post("/training/start")
 def brain_training_start(body:TrainingStart):
     try:
         with closing(connect()) as db,db:
-            return {"id":training.stage(db,body.procedure_id,body.model_id,body.base_sha256,body.source,body.source_sha256,body.steps,body.consent)}
+            return {"id":training.stage(db,body.procedure_id,body.model_id,body.base_sha256,body.source,body.source_sha256,body.steps,body.consent,body.prior_adapter_id)}
     except (ValueError,OSError) as exc:raise HTTPException(409,str(exc)) from exc
 
 @router.post("/training/{identifier}/cancel")
