@@ -87,6 +87,7 @@ class Resolution:
     required_state_refresh: bool = False
     routing_hint: str = 'default'
     target_label: str = ''
+    activated_nodes: list = field(default_factory=list)
 
     def recall(self, provider, limit=12, **options):
         """Use this resolution's exact evidence as semantic activation seeds.
@@ -110,7 +111,7 @@ class Resolution:
                 "active_objective_id":self.objective_id,"operation_mode":self.operation_mode,"resolved_intent":self.resolved_intent,
                 "referents":self.referents,"selected_objective_ids":self.selected_objective_ids,"constraints":self.constraints,
                 "unresolved_references":self.unresolved_references,"routing_hint":self.routing_hint,"target_label":self.target_label,
-                "procedure_ids":[p["id"] for p in self.procedures or []],
+                "procedure_ids":[p["id"] for p in self.procedures or []],"activated_nodes":self.activated_nodes,
                 "active_adapter":self.active_adapter,
                 "semantic_nodes":[{"id":r.get("id"),"score":r.get("score"),"source_message_id":r.get("source_message_id"),"response_message_id":r.get("response_message_id"),"factors":r.get("factors",{})} for r in (self.semantic or {}).get("results",[])[:14]],
                 "receipt_ids":[r["id"] for p in self.objectives for r in p["receipts"]],
@@ -181,9 +182,23 @@ def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=T
     intent="resume" if resume else "historical" if retrospective else "current"
     from . import learning
     procedures=learning.relevant(db,query) if use_memory and not ephemeral and not scope and db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_procedures'").fetchone() else []
+    activated=[]
+    if use_memory and not ephemeral and not scope:
+        from . import associative
+        if associative.installed(db):
+            walk=associative.walk(db,associative.seeds_for(db,query,scores),session_id,retrospective,excluded={'event:'+request_id} if request_id else ())
+            activated=[{'id':k,'score':round(v,6)} for k,v in sorted(walk['scores'].items(),key=lambda x:-x[1])[:32]]
+            for n in activated:
+                kind,_,key=n['id'].partition(':')
+                if kind=='event' and key not in {r['id'] for r in evidence} and len(evidence)<16:
+                    row=db.execute('SELECT * FROM brain_experience_view WHERE id=?',(key,)).fetchone()
+                    if row and row['content']:evidence.append({**dict(row),'activation':n['score']})
+                if kind=='procedure' and key not in {p['id'] for p in procedures} and len(procedures)<4:
+                    row=db.execute("SELECT p.id,p.version,e.content,e.occurred_at FROM brain_procedures p JOIN brain_experience_view e ON e.id=p.id WHERE p.id=? AND p.state='approved'",(key,)).fetchone()
+                    if row:procedures.append(dict(row))
     return Resolution(request_id,session_id,original,query,intent,scope,evidence,objectives,users,
                       should_recall(query,use_memory) and not scope,
-                      "temporal+chronological" if scope else ("embedding+lexical+chronological" if vector_used else "lexical+chronological"), (perf_counter()-start)*1000, procedures=procedures)
+                      "temporal+chronological" if scope else ("embedding+lexical+chronological" if vector_used else "lexical+chronological"), (perf_counter()-start)*1000, procedures=procedures,activated_nodes=activated)
 
 
 def resolve(original,query,session_id,*, classify=True, **kwargs):

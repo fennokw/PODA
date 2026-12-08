@@ -22,7 +22,7 @@ from ..security import egress
 _PACKAGE = "hindsight-api-slim[embedded-db]==1.2.0"
 # Hindsight 1.2 passes httpx.Timeout into OpenAI. Preserve the compatible
 # pre-httpx2 SDK transport in this isolated sidecar environment.
-_SDK = "openai>=2.20,<3"
+_SDK = "openai==2.20.0"
 _SETUP_VERSION = _PACKAGE+";"+_SDK
 _ROOT = config.DATA_DIR / "hindsight"
 _RUNTIME = _ROOT / "runtime"

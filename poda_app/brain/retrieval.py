@@ -218,7 +218,7 @@ def recall(query: str, limit: int = 18, conn=None, depth: str = "auto", thinking
             episodic=episode_boost(row,evidence)
             final = base + trigger + hindsight_boost + episodic + 0.04 * importance + 0.03 * recency - provenance_penalty
             if superseded:
-                final -= 0.15
+                final = 0.0
             scored[nid] = (max(0.,final), {"text_cosine": round(text_cos, 3), "self_cosine": round(self_cos, 3), "unified_context": round(unified, 3), "surface_score": round(surf_score, 3),
                                    "surface_id": sid, "lexical_bm25": round(lex, 3), "geometry_cosine": round(geo, 3), "trigger_boost": round(trigger, 3),
                                    "provenance_weight": provenance_weight, "provenance_penalty": round(provenance_penalty, 3), "importance": round(importance, 2),
@@ -227,8 +227,19 @@ def recall(query: str, limit: int = 18, conn=None, depth: str = "auto", thinking
         # propagate influence; do not revive superseded/inhibited candidates.
         eligible = {nid: score for nid, (score, factors) in sorted(scored.items(), key=lambda x: -x[1][0])
                     if not factors.get("superseded") and (factors.get("lexical_bm25",0)>0 or factors.get("self_cosine",0)>.55 or factors.get("episode_boost",0)>0 or factors.get("trigger_boost",0)>0)}
-        from ..brain.cognition import rank
-        activation = rank(conn, eligible, {nid for nid,row in node_rows.items() if not row.get('superseded_by') and not row.get('valid_until')}, evidence)
+        from . import associative
+        if associative.installed(conn):
+            seeds=associative.seeds_for(conn,query,evidence or {})
+            seeds.update({"memory:"+k:v for k,v in eligible.items()})
+            walk=associative.walk(conn,seeds,global_history=True)
+            activation={k[7:]:v for k,v in walk["scores"].items() if k.startswith("memory:")}
+            for key,penalty in walk["suppression"].items():
+                nid=key[7:] if key.startswith("memory:") else None
+                if nid in scored:
+                    score,factors=scored[nid];factors["inhibition"]=penalty;scored[nid]=(score*(1-penalty),factors)
+        else:
+            from ..brain.cognition import rank
+            activation = rank(conn, eligible, {nid for nid,row in node_rows.items() if not row.get("superseded_by") and not row.get("valid_until")}, evidence)
         for nid, value in activation.items():
             if nid in scored:
                 score, factors = scored[nid]
