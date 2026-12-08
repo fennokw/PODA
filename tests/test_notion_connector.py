@@ -614,3 +614,47 @@ def test_repair_fills_missing_fields_without_overwriting_existing_values(fake,mo
     assert after['Due Date / Event Date']['date']==original_date
     assert after['Type']['select']['name']=='Event'
     assert after['Commitment']['select']['name']=='Maybe'
+
+
+def test_mapped_notion_proposal_and_dispatch_are_cognitively_bound(fake):
+    import json
+    connect_ok(fake); service.verify_write(); mapping.save_mapping(GOOD_MAPPING)
+    proposal = mapping.propose_event({"title":"Bound","start":"2026-12-20"},session_id="brain-session")
+    pid=proposal["proposal_id"]
+    conn=connect()
+    try:
+        contract=conn.execute("SELECT session_id,plan_hash FROM brain_proposal_contracts WHERE proposal_id=?",(pid,)).fetchone()
+        assert contract and contract[0]=="brain-session"
+    finally:conn.close()
+    before=len(fake.created)
+    with pytest.raises(NotionError):
+        mapping.commit_event(pid,session_id="wrong-session")
+    assert len(fake.created)==before
+    result=mapping.commit_event(pid)
+    assert result["verified"]
+    conn=connect()
+    try:
+        dispatch=conn.execute("SELECT session_id,tool,mutating,state FROM brain_dispatch_contracts WHERE receipt_id=?",(result["receipt"]["id"],)).fetchone()
+        assert tuple(dispatch)==("brain-session","notion.create_event",1,"dispatched")
+    finally:conn.close()
+    assert len(fake.created)==before+1
+
+
+def test_tampered_or_unbound_mapped_proposal_never_dispatches(fake):
+    import json
+    connect_ok(fake); service.verify_write(); mapping.save_mapping(GOOD_MAPPING)
+    tampered=mapping.propose_event({"title":"Reviewed","start":"2026-12-20"})["proposal_id"]
+    unbound=mapping.propose_event({"title":"Old","start":"2026-12-21"})["proposal_id"]
+    conn=connect()
+    try:
+        plan=json.loads(conn.execute("SELECT plan_json FROM agent_proposals WHERE id=?",(tampered,)).fetchone()[0])
+        plan["payload"]["properties"]["Name"]={"title":[{"text":{"content":"Unexpected"}}]}
+        conn.execute("UPDATE agent_proposals SET plan_json=? WHERE id=?",(json.dumps(plan),tampered))
+        conn.execute("DELETE FROM brain_proposal_contracts WHERE proposal_id=?",(unbound,))
+        conn.commit()
+    finally:conn.close()
+    before=len(fake.created)
+    for pid in (tampered,unbound):
+        with pytest.raises(NotionError):
+            mapping.commit_event(pid)
+    assert len(fake.created)==before
