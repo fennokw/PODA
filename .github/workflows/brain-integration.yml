@@ -1,0 +1,57 @@
+name: PODA Single Brain integration gates
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/single-brain-core]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: brain-integration-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  architecture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Compile and verify the cognitive boundary
+        run: |
+          python -m compileall -q poda_app tests
+          node --check poda_app/static/brain.js
+          python -m unittest discover -s tests -p 'test_brain*_unit.py' -v
+          python -m unittest discover -s tests -p 'test_native_routing_unit.py' -v
+          python -m unittest discover -s tests -p 'test_brain_execution_inventory.py' -v
+          python -m unittest discover -s tests -p 'test_brain_semantic_selection.py' -v
+          python -m unittest discover -s tests -p 'test_brain_verification_providers.py' -v
+      - name: Measure large-profile indexed recall
+        run: |
+          set -o pipefail
+          python tools/brain_retrieval_benchmark.py --sizes 1000 10000 100000 --queries 24 | tee "$RUNNER_TEMP/brain-retrieval.jsonl"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: brain-retrieval-benchmark
+          path: ${{ runner.temp }}/brain-retrieval.jsonl
+          if-no-files-found: warn
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+          cache: pip
+      - name: Install the repository runtime
+        run: python -m pip install -r requirements.txt
+      - name: Verify SQLCipher is actually available
+        run: python -c 'from poda_app.runtime.db import sqlcipher_available; assert sqlcipher_available()'
+      - name: Run isolated Brain, migration and mapped Notion tests
+        run: |
+          python -m pytest -q tests/test_brain*.py tests/test_bestnds.py tests/test_notion_connector.py
+      - name: Verify source execution inventory
+        run: python tools/brain_execution_audit.py
