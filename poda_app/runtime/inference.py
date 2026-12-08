@@ -692,7 +692,7 @@ def compare_brain_checkpoint(model,path,metadata,prompt):
     finally:_chat.lock.release()
 
 
-def compare_brain_adapter_suite(model,record,prompts):
+def compare_brain_adapter_suite(model,record,prompts,*,reference=None):
     """Frozen baseline and actual GGUF adapter, same seed and decoding, one
     worker per variant. No tools, approvals, external requests or side effects."""
     from ..brain import neural
@@ -705,12 +705,14 @@ def compare_brain_adapter_suite(model,record,prompts):
         if not binary:raise InferenceError("Local llama.cpp unavailable")
         item=neural.model_item(model)
         if neural.fingerprint(item["path"])!=record["base_sha256"]:raise InferenceError("Base checkpoint changed")
+        if reference and (reference["base_sha256"]!=record["base_sha256"] or reference["model_id"]!=record["model_id"]):raise InferenceError("Reference adapter uses a different checkpoint")
         context=min(int(prefs["context_limit"]),4096)
         groups=[]
-        for adaptation in (None,record):
+        for adaptation in (None,record)+((reference,) if reference else ()):
             worker=None;results=[]
             try:
                 worker=_chat._spawn(binary,{**item,"_brain_adapter":adaptation},context,("brain-suite",secrets.token_hex(8)),"none",prefs,None)
+                if getattr(worker,"brain_adapter_id",None)!=(adaptation["id"] if adaptation else None):raise InferenceError("Exact adapter isolation not verified")
                 for prompt in prompts:
                     payload=_payload([{"role":"user","content":prompt}],model,{"temperature":0.,"num_predict":256},None,False,None,False)
                     payload["seed"]=42
@@ -724,5 +726,5 @@ def compare_brain_adapter_suite(model,record,prompts):
             finally:
                 if worker:worker.close()
             groups.append(results)
-        return {"baseline":groups[0],"candidate":groups[1],"elapsed_ms":round((time.perf_counter()-began)*1000,2)}
+        return {"baseline":groups[0],"candidate":groups[1],**({"reference":groups[2]} if reference else {}),"elapsed_ms":round((time.perf_counter()-began)*1000,2)}
     finally:_chat.lock.release()
