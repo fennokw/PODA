@@ -1,11 +1,12 @@
 import sqlite3
 import unittest
 from poda_app.brain import experiences,graph,objectives
-from test_brain_context_unit import ContextTests
+import test_brain_context_unit as fixtures
+from datetime import datetime, timezone
 
 class GoalTests(unittest.TestCase):
     def setUp(self):
-        self.fixture=ContextTests()
+        self.fixture=fixtures.ContextTests()
         self.fixture.setUp()
         self.db=self.fixture.db
         self.db.execute("PRAGMA foreign_keys=ON")
@@ -32,9 +33,9 @@ class GoalTests(unittest.TestCase):
         self.goal()
         self.goal("g2")
         query="Finish what we were working on yesterday."
-        self.assertIn("block",objectives.resume_candidate(self.db,"s",query))
+        self.assertIn("block",objectives.resume_candidate(self.db,"s",query,datetime(2026,12,7,12,tzinfo=timezone.utc)))
         self.assertEqual(objectives.transition(self.db,"g2",1,"cancelled"),2)
-        self.assertEqual(objectives.resume_candidate(self.db,"s",query)["objective_id"],"g")
+        self.assertEqual(objectives.resume_candidate(self.db,"s",query,datetime(2026,12,7,12,tzinfo=timezone.utc))["objective_id"],"g")
         with self.assertRaises(ValueError):objectives.transition(self.db,"g2",1,"active")
         with self.assertRaises(ValueError):objectives.transition(self.db,"g2",2,"active")
 

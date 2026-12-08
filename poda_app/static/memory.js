@@ -673,6 +673,7 @@
     if (!node) { panel.innerHTML = ''; panel.appendChild(el('p', { class: 'muted small' }, 'Select a surface memory to edit its distilled meaning, an in-depth point to read the question and answer behind it, or a cloud to move a whole region.')); return; }
     if (node.node_type === 'root') { panel.innerHTML = ''; panel.append(el('div', { class: 'node-kind' }, 'Root node'), el('p', { class: 'muted small' }, 'The PODA root is protected.')); return; }
     if (node.node_type === 'memory') renderMemoryDetail(node); else if (node.node_type === 'surface') renderSurfaceEditor(node); else renderCloudEditor(node);
+    if (window.PODABrain) { const b=el('button',{class:'btn btn-sm'},'Association weights & revisions'); b.onclick=()=>window.PODABrain.associations(node.id); panel.append(b); }
   }
   function openLinkedMemory(id, openFacts = false) {
     if (memoryScene?.focusNode(id)) {

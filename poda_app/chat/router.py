@@ -241,11 +241,14 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
     parsed = commands.parse(task_message) if not ephemeral and not previous_proposal else commands.ChatCommands(task_message)
     task_message = parsed.message
     selected_plugin = None
-    if not ephemeral and not previous_proposal:
+    # Resolve history before plugin/folder routing or any project mutation.
+    cognition = await asyncio.to_thread(brain_context.resolve, req.message, task_message, session_id,
+        use_memory=req.use_memory, ephemeral=ephemeral, zone=unattended_timezone)
+    if not ephemeral and not previous_proposal and not (resume_hint or {}).get("block"):
         task_message, selected_plugin = await asyncio.to_thread(plugins.resolve, task_message)
     folder_reply = ""
     folder_context = None
-    if not ephemeral:
+    if not ephemeral and not (resume_hint or {}).get("block"):
         from ..project_manager import folders
         if previous_proposal:
             _, _, folder_context = await asyncio.to_thread(folders.command, session_id, "")
@@ -305,8 +308,8 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
         store.save_message, "user", req.message, None, session_id, provenance,
         {"attachments": [file.name for file in new_files], "discussion_mode": discussion_mode,
          "practice": req.practice.model_dump() if req.practice else None}, True)
-    cognition = await asyncio.to_thread(brain_context.resolve, req.message, task_message, session_id,
-        request_id=user_message_id, use_memory=req.use_memory, ephemeral=ephemeral, zone=unattended_timezone)
+    cognition.request_id = user_message_id
+    cognition.query = task_message
     if resume_hint and resume_hint.get("block"):
         folder_reply, task_message = resume_hint["block"], ""
     # PR49 resolution uses only same-chat user-authored evidence from the Brain.

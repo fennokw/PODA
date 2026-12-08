@@ -126,7 +126,7 @@ def transition(db,objective_id,expected,state):
     return expected+1
 
 
-def resume_candidate(db,session_id,query):
+def resume_candidate(db,session_id,query,clock=None):
     """Only explicit resumptions and an unambiguous same-chat goal.
 
     Never replay an old mutation. For a verified checkpoint return the existing
@@ -134,7 +134,13 @@ def resume_candidate(db,session_id,query):
     """
     if not session_id or not NATURAL_RESUME.search(query or ""):
         return None
-    goals=list_goals(db,session_id,active_only=True,limit=3)
+    from .graph import temporal_scope
+    goals=list_goals(db,session_id,active_only=True,limit=100)
+    scope=temporal_scope(query,clock)
+    if scope:
+        goals=[g for g in goals if db.execute("""SELECT 1 FROM brain_objective_events l JOIN brain_events e ON e.id=l.event_id
+             WHERE l.objective_id=? AND e.state!='deleted' AND julianday(e.occurred_at)>=julianday(?) AND julianday(e.occurred_at)<julianday(?) LIMIT 1""",
+             (g["id"],*scope)).fetchone()]
     if len(goals)!=1:
         return {"block":"Choose the unfinished objective in Brain before continuing; no action was repeated."}
     goal=goals[0]
@@ -147,7 +153,7 @@ def resume_candidate(db,session_id,query):
             WHERE session_id=? AND json_valid(plan_json) AND json_extract(plan_json,'$.continuation_of')=? AND status!='rejected'""",
             (session_id,pid)).fetchone():
             return {"block":"Review the latest proposal and its receipts before continuing; no action was repeated."}
-        if not goal["receipts"] or any(r["outcome"]!="succeeded" or not r["verification"] for r in goal["receipts"]):
+        if not goal["receipts"] or any(r["outcome"]!="succeeded" or not r["verification"] or r["tool"] in {"desktop_native_point","desktop_native_action"} for r in goal["receipts"]):
             return {"block":"Previous action effects are uncertain. Inspect current state before continuing."}
         return {"objective_id":goal["id"],"proposal_id":pid}
     # A crash could have occurred before linking evidence: check the underlying

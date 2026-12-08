@@ -63,6 +63,7 @@ class Resolution:
     method: str
     elapsed_ms: float
     objective_id: str | None = None
+    procedures: list | None = None
 
     def trace(self):
         return {"request_id":self.request_id,"intent":self.intent,"time_scope":self.time_scope,
@@ -70,6 +71,7 @@ class Resolution:
                 "scores":[{"id":r["id"],"activation":round(r["activation"],5)} for r in self.evidence],
                 "objective_ids":[p["id"] for p in self.objectives],
                 "active_objective_id":self.objective_id,
+                "procedure_ids":[p["id"] for p in self.procedures or []],
                 "receipt_ids":[r["id"] for p in self.objectives for r in p["receipts"]],
                 "requires_state_refresh":self.intent=="resume",
                 "semantic_enabled":self.semantic_enabled,"elapsed_ms":round(self.elapsed_ms,2)}
@@ -81,6 +83,8 @@ class Resolution:
         entries=[]
         if self.time_scope:
             entries.append(json.dumps({"utc_interval":self.time_scope,"coverage":"bounded retained events, not proof of exhaustive history"}))
+        for lesson in self.procedures or []:
+            entries.append(json.dumps({"approved_procedure":lesson["id"],"version":lesson["version"],"text":lesson["content"][:800]},ensure_ascii=False))
         for p in self.objectives[:4]:
             entries.append(json.dumps({"objective_checkpoint":p["id"],"status":p["status"],"goal":p["goal"],"receipts":p["receipts"][:4]},ensure_ascii=False,default=str))
         for r in self.evidence:
@@ -119,9 +123,11 @@ def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=T
     evidence=[{**nodes[k],"activation":scores[k]} for k in ranked if k in nodes]
     objectives=checkpoints(db,session_id) if not ephemeral and (resume or history) else []
     intent="resume" if resume else "historical" if retrospective else "current"
+    from . import learning
+    procedures=learning.relevant(db,query) if use_memory and not ephemeral and not scope and db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_procedures'").fetchone() else []
     return Resolution(request_id,session_id,original,query,intent,scope,evidence,objectives,users,
                       should_recall(query,use_memory) and not scope,
-                      "temporal+chronological" if scope else "lexical+chronological", (perf_counter()-start)*1000)
+                      "temporal+chronological" if scope else "lexical+chronological", (perf_counter()-start)*1000, procedures=procedures)
 
 
 def resolve(original,query,session_id,**kwargs):

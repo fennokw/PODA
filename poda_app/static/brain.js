@@ -61,4 +61,57 @@
       }catch(err){body.replaceChildren(errorNode(err));}
     }await refresh();
   };
+  $('#brainLearning').onclick=async()=>{
+    const body=modal('Brain Sleep & learned procedures');
+    async function refresh(){
+      try{
+        const data=await api('/brain/learning');
+        const run=el('button',{class:'btn btn-primary'},'Run bounded consolidation');
+        const toggle=el('button',{class:'btn'},data.scheduled?'Disable scheduled Sleep':'Enable scheduled Sleep');
+        run.onclick=async()=>{run.disabled=true;try{await api('/brain/learning/run',{method:'POST'});await refresh();}catch(e){body.append(errorNode(e));run.disabled=false;}};
+        toggle.onclick=async()=>{try{await api('/brain/learning/settings',{method:'POST',body:{enabled:!data.scheduled}});await refresh();}catch(e){body.append(errorNode(e));}};
+        body.replaceChildren(el('p',{class:'muted small'},'Local, incremental extraction of explicit user lessons. Approval is required before recall; no model training occurs here.'),el('div',{class:'row'},run,toggle));
+        for(const p of data.procedures){
+          const buttons=el('div',{class:'row'});
+          for(const state of p.state==='candidate'?['approved','retired']:p.state==='approved'?['retired']:[]){
+            const b=el('button',{class:'btn btn-sm'},state==='approved'?'Approve':'Retire');
+            b.onclick=async()=>{try{await api('/brain/learning/procedures/'+encodeURIComponent(p.id)+'/review',{method:'POST',body:{state,expected_version:p.version}});await refresh();}catch(e){body.append(errorNode(e));}};
+            buttons.append(b);
+          }
+          body.append(el('article',{class:'notice'},el('strong',{},p.state+' · revision '+p.version),el('p',{},p.content),el('p',{class:'mono small'},p.id),buttons));
+        }
+        body.append(el('details',{},el('summary',{},'Consolidation job history'),el('pre',{class:'json'},JSON.stringify(data.jobs,null,2))));
+      }catch(e){body.replaceChildren(errorNode(e));}
+    }await refresh();
+  };
+  window.PODABrain={associations:async(nodeId)=>{
+    const body=modal('Committed association weights');
+    async function refresh(){
+      try{
+        const data=await api('/brain/associations?node_id='+encodeURIComponent(nodeId));
+        body.replaceChildren(el('p',{class:'muted small'},'These weights change graph activation. Geometry-derived links are edited in the 3D scene. No change to embedding vectors or model parameters.'));
+        for(const l of data.links){
+          const input=el('input',{class:'input',type:'number',min:0,max:1,step:.01,value:l.strength??.5,'aria-label':'Association weight'});
+          const commit=el('button',{class:'btn btn-primary btn-sm'},'Commit weight');
+          const discard=el('button',{class:'btn btn-sm'},'Discard');
+          const history=el('button',{class:'btn btn-sm'},'Revisions');
+          const detail=el('div',{});
+          input.disabled=commit.disabled=['next','geometry_cosine'].includes(l.relation.toLowerCase());
+          discard.onclick=()=>{input.value=l.strength??.5;};
+          commit.onclick=async()=>{try{await api('/brain/associations/'+encodeURIComponent(l.id)+'/commit',{method:'POST',body:{weight:Number(input.value),expected_revision:l.updated_at}});await refresh();}catch(e){detail.replaceChildren(errorNode(e));}};
+          history.onclick=async()=>{try{
+            const data=await api('/brain/associations/'+encodeURIComponent(l.id)+'/history');detail.replaceChildren();
+            for(const rev of data.revisions){
+              const rollback=el('button',{class:'btn btn-sm'},'Rollback');
+              rollback.disabled=rev.resulting_revision!==l.updated_at;
+              rollback.onclick=async()=>{try{await api('/brain/associations/revisions/'+encodeURIComponent(rev.id)+'/rollback',{method:'POST'});await refresh();}catch(e){detail.append(errorNode(e));}};
+              detail.append(el('div',{},rev.before_weight+' → '+rev.after_weight+' · '+rev.created_at,rollback));
+            }
+          }catch(e){detail.replaceChildren(errorNode(e));}};
+          body.append(el('article',{class:'notice'},el('strong',{},l.source_title+' → '+l.target_title),el('p',{class:'small'},l.relation),el('div',{class:'row'},input,commit,discard,history),detail));
+        }
+      }catch(e){body.replaceChildren(errorNode(e));}
+    }await refresh();
+  }};
 })();
+

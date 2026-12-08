@@ -58,3 +58,74 @@ def brain_objective_state(objective_id: str, body: ObjectiveState):
     except ValueError as exc:
         raise HTTPException(409,str(exc)) from exc
     return {"id":objective_id,"state":body.state,"version":version,"authorization_changed":False}
+
+
+from . import learning, associations
+
+@router.get("/learning")
+def brain_learning(response: Response):
+    response.headers["Cache-Control"]="no-store"
+    from ..runtime.db import get_setting
+    with closing(connect()) as db:
+        return {**learning.status(db),"scheduled":get_setting("brain_sleep_enabled","0")=="1"}
+
+class SleepSettings(BaseModel):
+    enabled: bool
+
+@router.post("/learning/settings")
+def brain_learning_settings(body: SleepSettings):
+    from ..runtime.db import set_setting
+    set_setting("brain_sleep_enabled","1" if body.enabled else "0")
+    return {"scheduled":body.enabled}
+
+@router.post("/learning/run")
+def brain_sleep_run(limit:int=Query(100,ge=1,le=500)):
+    return learning.call(learning.run_batch,limit)
+
+class ProcedureReview(BaseModel):
+    state: str
+    expected_version: int = Field(ge=1)
+    supersedes: str | None = None
+
+@router.post("/learning/procedures/{identifier}/review")
+def brain_procedure_review(identifier: str,body: ProcedureReview):
+    try:
+        return {"version":learning.call(learning.review,identifier,body.expected_version,body.state,body.supersedes)}
+    except KeyError as exc:
+        raise HTTPException(404,str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409,str(exc)) from exc
+
+@router.get("/associations")
+def brain_associations(response: Response,node_id: str=Query(...,max_length=256)):
+    response.headers["Cache-Control"]="no-store"
+    with closing(connect()) as db:
+        return {"links":associations.list_links(db,node_id)}
+
+@router.get("/associations/{identifier}/history")
+def brain_association_history(identifier: str,response: Response):
+    response.headers["Cache-Control"]="no-store"
+    with closing(connect()) as db:
+        return {"revisions":associations.history(db,identifier)}
+
+class WeightEdit(BaseModel):
+    expected_revision: str
+    weight: float = Field(ge=0,le=1)
+
+@router.post("/associations/{identifier}/commit")
+def brain_association_commit(identifier:str,body:WeightEdit):
+    try:
+        return associations.call(associations.commit,identifier,body.expected_revision,body.weight)
+    except KeyError as exc:
+        raise HTTPException(404,str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409,str(exc)) from exc
+
+@router.post("/associations/revisions/{identifier}/rollback")
+def brain_association_rollback(identifier:str):
+    try:
+        return associations.call(associations.rollback,identifier)
+    except KeyError as exc:
+        raise HTTPException(404,str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409,str(exc)) from exc
