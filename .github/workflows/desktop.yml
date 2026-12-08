@@ -25,6 +25,10 @@ jobs:
           node --check poda_app/static/memory.js
           python3 -m unittest discover -s tests -p test_native_routing_unit.py -v
           python3 -m unittest discover -s tests -p 'test_brain*_unit.py' -v
+          python3 -m unittest discover -s tests -p 'test_brain_verification_providers.py' -v
+          python3 -m unittest discover -s tests -p 'test_brain_semantic_selection.py' -v
+          python3 -m unittest discover -s tests -p 'test_brain_execution_inventory.py' -v
+          python3 tools/brain_execution_audit.py
           python3 tools/brain_retrieval_benchmark.py --sizes 1000 10000 --queries 12
   apple-silicon:
     needs: source-preflight
