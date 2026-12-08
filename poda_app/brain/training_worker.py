@@ -26,6 +26,9 @@ def failure_code(exc):
     category="runtime" if isinstance(exc,RuntimeError) else "invalid_input" if isinstance(exc,ValueError) else "dependency" if isinstance(exc,ImportError) else "io" if isinstance(exc,OSError) else "unexpected"
     if "out of memory" in message or "allocation failed" in message:category="memory_budget"
     elif "not implemented" in message or "not supported" in message:category="unsupported_operation"
+    elif "non-finite supervised" in message:category="nonfinite_supervised"
+    elif "non-finite preservation" in message:category="nonfinite_preservation"
+    elif "non-finite" in message or "nonfinite" in message:category="nonfinite_gradient"
     elif "dtype" in message or "scalar type" in message:category="precision"
     elif "shape" in message or "dimension" in message:category="tensor_shape"
     return _STAGE+":"+category
@@ -61,10 +64,13 @@ def run(job_path):
     torch.manual_seed(cfg["seed"])
     torch.set_num_threads(2)
     device="mps" if torch.backends.mps.is_available() else "cpu"
-    dtype=torch.float16 if device=="mps" else torch.float32
+    # Qwen's source weights are BF16. Preserve its exponent range on MPS
+    # instead of converting to FP16, where intermediate logits/gradients can
+    # overflow. CPU uses FP32. The exported adapter remains F32.
+    architecture=cfg.get("architecture","llama")
+    dtype=(torch.bfloat16 if architecture in {"qwen2","qwen3"} else torch.float16) if device=="mps" else torch.float32
     stage("model_load")
     model=AutoModelForCausalLM.from_pretrained(str(root),local_files_only=True,trust_remote_code=False,use_safetensors=True,torch_dtype=dtype)
-    architecture=cfg.get("architecture","llama")
     if architecture not in {"llama","qwen2","qwen3"} or model.config.model_type!=architecture or getattr(model.config,"num_hidden_layers",0)!=cfg["layers"]:
         raise ValueError("Only the declared standard text architecture is supported")
     stage("tokenizer")
@@ -121,6 +127,7 @@ def run(job_path):
             return {k:sum(float(loss(p)) for p in groups[k])/len(groups[k]) for k in ("eval","control")}
     stage("baseline_loss")
     baseline=score(False)
+    if not all(math.isfinite(v) for v in baseline.values()):raise ValueError("Non-finite supervised baseline")
     for _,adapted in adapters:adapted.enabled=True
     optimizer=torch.optim.AdamW(params,lr=cfg["learning_rate"])
     before_a=[a.a.detach().clone() for _,a in adapters]
@@ -138,22 +145,28 @@ def run(job_path):
         try:
             with torch.no_grad():
                 teacher=model(input_ids=x[:,:prefix_length],use_cache=False).logits[:,:prefix_predictions].float()
-                teacher=torch.nn.functional.softmax(teacher,dim=-1)
+                teacher=torch.nn.functional.log_softmax(teacher,dim=-1)
         finally:
             for _,a in adapters:a.enabled=True
         out=model(input_ids=x,labels=y,use_cache=False)
         student=out.logits[:,:prefix_predictions].float()
-        kl=torch.nn.functional.kl_div(torch.nn.functional.log_softmax(student,dim=-1),teacher,reduction="sum")/prefix_predictions
-        return out.loss.float()+float(cfg.get("preservation_weight",.15))*kl
+        # Explicit log-space KL avoids the zero-probability log(0) case in
+        # device-specific xlogy/KL kernels. Work in FP32 for numerical stability.
+        student=torch.nn.functional.log_softmax(student,dim=-1)
+        kl=(teacher.exp()*(teacher-student)).sum()/prefix_predictions
+        supervised=out.loss.float()
+        if not bool(torch.isfinite(supervised)):raise ValueError("Non-finite supervised training loss")
+        if not bool(torch.isfinite(kl)):raise ValueError("Non-finite preservation loss")
+        return supervised+float(cfg.get("preservation_weight",.15))*kl
     interval=max(5,cfg["steps"]//10)
     for i in range(cfg["steps"]):
         optimizer.zero_grad(set_to_none=True)
         stage("training_forward")
         l=regularized(groups["train"][i%len(groups["train"])])
-        if not torch.isfinite(l):raise ValueError("Non-finite training loss")
+        if not bool(torch.isfinite(l)):raise ValueError("Non-finite supervised combined loss")
         stage("training_gradient")
         l.backward()
-        torch.nn.utils.clip_grad_norm_(params,1.)
+        torch.nn.utils.clip_grad_norm_(params,1.,error_if_nonfinite=True)
         optimizer.step()
         losses.append(float(l.detach()))
         if (i+1)%interval==0 or i+1==cfg["steps"]:
@@ -176,7 +189,7 @@ def run(job_path):
     import resource
     metrics={"baseline":baseline,"candidate":candidate,"initial_loss":losses[0],"final_loss":losses[-1],
              "a_delta_norm":a_change,"b_norm":change,"rank":rank,"alpha":alpha,"layer":layer,"targets":[n for n,_ in adapters],"device":device,
-             "steps":cfg["steps"],"selected_step":best_step,"validation_curve":validation,"architecture":architecture,
+             "steps":cfg["steps"],"training_dtype":str(dtype),"selected_step":best_step,"validation_curve":validation,"architecture":architecture,
              "preservation_weight":float(cfg.get("preservation_weight",.15)),"samples":{k:len(v) for k,v in groups.items()},
              "peak_rss_raw":resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
              "gate_passed":candidate["eval"]<baseline["eval"] and candidate["control"]<=baseline["control"]+.05}

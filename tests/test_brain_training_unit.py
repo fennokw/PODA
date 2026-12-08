@@ -29,13 +29,13 @@ class TrainingDiagnosticsTests(unittest.TestCase):
     def test_only_safe_fixed_codes_are_reported(self):
         training_worker.stage("training_forward")
         try:
-            code=training_worker.failure_code(RuntimeError("MPS out of memory; private /Users/example/prompt"))
+            code=training_worker.failure_code(RuntimeError("MPS out of memory; private /synthetic-private/example/prompt"))
             self.assertEqual(code,"training_forward:memory_budget")
             with tempfile.TemporaryDirectory() as directory:
                 path=Path(directory)/"failure.json"
                 path.write_text(json.dumps({"code":code}))
                 self.assertEqual(training.worker_failure(path),"worker:training_forward:memory_budget")
-                path.write_text(json.dumps({"code":"training_forward:private /Users/example"}))
+                path.write_text(json.dumps({"code":"training_forward:private /synthetic-private/example"}))
                 self.assertEqual(training.worker_failure(path),"worker:unreported_failure")
                 path.unlink()
                 self.assertEqual(training.worker_failure(path),"worker:unreported_failure")

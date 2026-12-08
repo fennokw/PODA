@@ -203,7 +203,7 @@ def cancel(db,id):
 def worker_failure(path):
     """Accept only known stage/category codes from the isolated worker."""
     from .training_worker import STAGES
-    categories={"runtime","invalid_input","dependency","io","unexpected","memory_budget","unsupported_operation","precision","tensor_shape"}
+    categories={"runtime","invalid_input","dependency","io","unexpected","memory_budget","unsupported_operation","precision","tensor_shape","nonfinite_supervised","nonfinite_preservation","nonfinite_gradient"}
     try:
         with open(path,"rb") as f:report=json.loads(f.read(1024))
         stage,category=report["code"].split(":",1)
