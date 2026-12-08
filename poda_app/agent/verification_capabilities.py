@@ -12,3 +12,11 @@ _TERMINAL_OBSERVATIONS = MappingProxyType({
 
 def terminal_tool(criterion):
     return _TERMINAL_OBSERVATIONS.get(criterion) if isinstance(criterion, str) else None
+
+# Trusted optional connector descriptors. Never populated by a model or a plan.
+from .virtualdj_local import MASTER_APPROVAL_CAPABILITIES as _OPTIONAL_MASTER
+_MASTER_APPROVAL=MappingProxyType(dict(_OPTIONAL_MASTER))
+
+def master_approval(tool,scope,args):
+    check=_MASTER_APPROVAL.get(tool)
+    return bool(check and check(scope,args))
