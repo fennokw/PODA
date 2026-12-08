@@ -163,6 +163,8 @@ class ExecutionTests(unittest.TestCase):
             plan_jobs.configure(self.db,"a",1,"p",clock.isoformat(),(clock+timedelta(hours=1)).isoformat(),True)
             job=plan_jobs.claim(self.db,clock)
             self.assertIsNotNone(job)
+            with patch("poda_app.brain.plan_jobs.now",return_value=clock+timedelta(minutes=16)):
+                plan_jobs.finish(self.db,job,True,"late success")
             self.assertIsNone(plan_jobs.claim(self.db,clock+timedelta(minutes=16)))
             self.assertEqual(plan_jobs.status(self.db,"a")[0]["state"],"blocked")
             with self.assertRaises(ValueError):plan_jobs.assert_lease(self.db,job,clock+timedelta(minutes=16))
