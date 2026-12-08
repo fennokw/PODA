@@ -131,6 +131,10 @@ def transition(db,objective_id,expected,state):
         raise ValueError("Objective revision changed; refresh before editing")
     if state not in TRANSITIONS.get(row[0],set()):
         raise ValueError("Invalid objective transition")
+    if state=="completed":
+        from .execution import blockers
+        if blockers(db,objective_id):
+            raise ValueError("Complete required objectives first")
     updated=db.execute("UPDATE brain_objectives SET state=?,version=version+1,updated_at=? WHERE id=? AND version=?",(state,now(),objective_id,expected))
     if updated.rowcount!=1:
         raise ValueError("Objective revision changed")
