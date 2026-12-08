@@ -49,7 +49,7 @@ def reconcile(db,proposal):
             elif outcome=="blocked":state="blocked"
             elif outcome=="running":state="dispatched"
             else:state="uncertain"
-        elif status in {"running","interrupted","failed"}:state="uncertain"
+        elif status in {"interrupted","failed"}:state="uncertain"
         elif status=="rejected":state="cancelled"
         any_uncertain|=state in {"uncertain","blocked"}
         db.execute("""INSERT INTO brain_steps VALUES(?,?,?,?,?,?)
