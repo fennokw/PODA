@@ -160,7 +160,8 @@ def _materialize_attachment(name: str, source: tuple[str, str] | None, session_i
         return {"error": f"PODA could not create {name} from the response."}
     from ..brain import execution
     from contextlib import closing
-    args={"path":name}
+    import hashlib
+    args={"path":name,"source_sha256":hashlib.sha256(source[0].encode()).hexdigest(),"encoding":source[1]}
     try:
         with execution.direct_scope("sandbox_write",args,session_id,artifact=True),execution.arbitration("sandbox_write") as acquired:
             if not acquired:return {"error":"Sandbox is busy; no attachment was written."}
@@ -1187,20 +1188,34 @@ def save_diagram_image(session_id: str, message_id: str, file: UploadFile):
                 image.verify()
         except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as exc:
             raise HTTPException(400, "The diagram image is not a valid PNG.") from exc
-        metadata = json.loads(record["metadata_json"] or "{}")
-        if metadata.get("sandbox_file"):
-            return {"filename": metadata["sandbox_file"]}
-        receipt = receipts.open_receipt("sandbox_write", "diagram.png", {"path": "diagram.png", "source": "rendered diagram"}, approved=True, session_id=session_id)
-        try:
-            saved = sandbox_files.save("diagram.png", data, unique=True)
-        except (OSError, ValueError) as exc:
-            receipts.close_receipt(receipt, "failed", error=str(exc))
-            raise HTTPException(500, "Could not save the diagram image in PODA Sandbox.") from exc
-        receipts.close_receipt(receipt, "succeeded", "Read back the exact saved PNG bytes.", detail=json.dumps(saved))
-        metadata["sandbox_file"] = saved["filename"]
-        conn.execute("UPDATE messages SET metadata_json=? WHERE id=? AND session_id=?", (json.dumps(metadata), message_id, session_id))
-        conn.commit()
-        return saved
+        from ..brain import execution
+        from contextlib import closing
+        import hashlib
+        args={"path":"diagram.png","message_id":message_id,"sha256":hashlib.sha256(data).hexdigest()}
+        with execution.arbitration("sandbox_write") as acquired:
+            if not acquired:raise HTTPException(409,"Sandbox is busy.")
+            record=one(conn,"SELECT metadata_json FROM messages WHERE id=? AND session_id=? AND role='assistant' AND model='diagram-image'",(message_id,session_id))
+            if not record:raise HTTPException(404,"Diagram response not found.")
+            metadata=json.loads(record["metadata_json"] or "{}")
+            if metadata.get("sandbox_file"):
+                return {"filename":metadata["sandbox_file"]}
+            with execution.rendered_artifact_scope(conn,session_id,message_id,args):
+                receipt=receipts.open_receipt("sandbox_write","diagram.png",args,approved=True,session_id=session_id)
+                with closing(connect()) as dispatch,dispatch:
+                    reason=execution.before_dispatch(dispatch,receipt,"sandbox_write",True,args)
+                if reason:
+                    receipts.close_receipt(receipt,"blocked","No handler dispatched",error=reason)
+                    raise HTTPException(409,reason)
+                try:
+                    saved=sandbox_files.save("diagram.png",data,unique=True)
+                except (OSError,ValueError) as exc:
+                    receipts.close_receipt(receipt,"failed",error=str(exc))
+                    raise HTTPException(500,"Could not save the diagram image in PODA Sandbox.") from exc
+                receipts.close_receipt(receipt,"succeeded","Read back the exact saved PNG bytes.",detail=json.dumps(saved))
+                metadata["sandbox_file"]=saved["filename"]
+                conn.execute("UPDATE messages SET metadata_json=? WHERE id=? AND session_id=?",(json.dumps(metadata),message_id,session_id))
+                conn.commit()
+                return saved
     finally:
         conn.close()
 
