@@ -110,7 +110,8 @@ def policy(db,goal):
     p=db.execute("SELECT priority FROM brain_objective_policy WHERE objective_id=?",(goal,)).fetchone()
     sealed=db.execute("SELECT sealed FROM brain_objective_review WHERE objective_id=?",(goal,)).fetchone()
     from .scheduler import status as schedule_status
-    return {"schedule":schedule_status(db,goal),"criteria_sealed":bool(sealed and sealed[0]),"priority":p[0] if p else 0,"dependencies":[r[0] for r in db.execute("SELECT requires_id FROM brain_objective_dependencies WHERE objective_id=?",(goal,))],
+    from .plan_jobs import status as plan_status
+    return {"schedule":schedule_status(db,goal),"scheduled_plans":plan_status(db,goal),"criteria_sealed":bool(sealed and sealed[0]),"priority":p[0] if p else 0,"dependencies":[r[0] for r in db.execute("SELECT requires_id FROM brain_objective_dependencies WHERE objective_id=?",(goal,))],
             "blocked_by":blockers(db,goal),"criteria":query_rows(db,"SELECT * FROM brain_objective_criteria WHERE objective_id=? ORDER BY rowid",(goal,))}
 
 def ready(db,session=None):
@@ -431,6 +432,13 @@ def check_dispatch(db,rid,tool,mutating,args=None):
     if not row:return "Missing durable cognitive dispatch binding."
     current=ACTIVE.get()
     if not current:return "Missing active cognitive scope."
+    from . import plan_jobs
+    scheduled=plan_jobs.ACTIVE_PLAN.get()
+    if scheduled:
+        if current.origin!="approved" or current.id!=scheduled["contract_id"] or current.objective!=scheduled["objective_id"]:
+            return "Scheduled execution scope does not match its reviewed proposal."
+        try:plan_jobs.assert_lease(db,scheduled)
+        except ValueError as exc:return str(exc)
     reason=validate_scope(db,tool,current.session,mutating,args)
     if reason:return reason
     if tuple(row[:8])!=(current.id,current.session,current.objective,current.origin,current.mode,tool,args_hash(args),int(mutating)):
