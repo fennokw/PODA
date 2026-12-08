@@ -461,8 +461,8 @@ def init_schema(conn) -> list[str]:
     from ..brain.objectives import install as install_objectives
     if install_objectives(conn):
         applied.append("single-brain-objectives-v1")
-    from ..brain import learning, associations
-    for module in (learning, associations):
+    from ..brain import learning, associations, neural
+    for module in (learning, associations, neural):
         if module.install(conn):
             applied.append(module.VERSION)
     conn.execute("INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)", (config.VERSION, now_iso()))

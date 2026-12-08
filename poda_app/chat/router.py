@@ -937,8 +937,22 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
             if partial and not (ephemeral or show_document or show_archive):
                 await save_response(partial + "\n\n[llama.cpp ended the response early.]", model, completed=False)
 
+        # Experimental adapters affect only ordinary answer generation, never
+        # planning, native vision, unattended runs, or tool approvals.
+        if cognition.procedures and not ephemeral and not objective_id and not separate_tools and not previous_proposal and not input_files and not attachment and not tool_results_block and not proposal_note:
+            from ..brain import neural
+            def select_adapter():
+                with closing(connect()) as db:
+                    return neural.selected(db,model,cognition.procedures)
+            adapter=await asyncio.to_thread(select_adapter)
+            if adapter:
+                stream_options["brain_adapter"]=adapter
         try:
             async for chunk in inference.chat_stream(messages, model, options=options, think=think_flag, **stream_options):
+                if chunk.get("brain_adapter"):
+                    cognition.active_adapter=chunk["brain_adapter"]
+                    yield frame("brain_context",cognition.trace())
+                    continue
                 if await request.is_disconnected():
                     yield frame("status", {"message": "cancelled", "model": model})
                     partial = "".join(splitter.final).strip()

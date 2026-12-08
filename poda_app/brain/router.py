@@ -129,3 +129,62 @@ def brain_association_rollback(identifier:str):
         raise HTTPException(404,str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(409,str(exc)) from exc
+
+
+from . import neural
+
+@router.get("/neural")
+def brain_neural(response: Response):
+    response.headers["Cache-Control"]="no-store"
+    from ..runtime import model_catalog
+    with closing(connect()) as db:
+        return {"capability":neural.capability(),"adapters":neural.list_adapters(db),
+                "models":[{"id":m["id"],"label":m.get("label",m["id"])} for m in model_catalog.inventory() if m.get("role")!="embedding" and not m.get("vision") and not m.get("shards")]}
+
+@router.get("/neural/inspect")
+def brain_neural_inspect(model_id: str=Query(...,max_length=256)):
+    try:
+        item=neural.model_item(model_id)
+        data=neural.inspect_gguf(item["path"])
+        return {"model_id":model_id,"base_sha256":neural.fingerprint(item["path"]),**data,"tensors":data["tensors"][:100]}
+    except (ValueError,OSError) as exc:raise HTTPException(409,str(exc)) from exc
+
+class AdapterRegistration(BaseModel):
+    model_id: str
+    base_sha256: str=Field(pattern="^[a-fA-F0-9]{64}$")
+    procedure_id: str
+    adapter_path: str
+    confirm_local_artifact: bool=False
+
+@router.post("/neural/register")
+def brain_adapter_register(body:AdapterRegistration):
+    if not body.confirm_local_artifact or not neural.capability()["supported"]:
+        raise HTTPException(409,"Explicit local adapter approval and encrypted macOS runtime required")
+    try:
+        with closing(connect()) as db,db:
+            return {"id":neural.register(db,body.model_id,body.base_sha256,body.procedure_id,body.adapter_path)}
+    except (ValueError,OSError) as exc:raise HTTPException(409,str(exc)) from exc
+
+class AdapterEvaluation(BaseModel):
+    model_id: str
+    prompt: str=Field(min_length=1,max_length=2000)
+
+@router.post("/neural/{identifier}/evaluate")
+def brain_adapter_evaluate(identifier:str,body:AdapterEvaluation):
+    from ..runtime.inference import InferenceError
+    try:return neural.evaluate(identifier,body.model_id,body.prompt)
+    except (ValueError,InferenceError,OSError) as exc:raise HTTPException(409,str(exc)) from exc
+
+class AdapterDeployment(BaseModel):
+    state:str
+    expected_version:int=Field(ge=1)
+    reviewed:bool=False
+
+@router.post("/neural/{identifier}/state")
+def brain_adapter_state(identifier:str,body:AdapterDeployment):
+    if body.state=="deployed" and not body.reviewed:
+        raise HTTPException(409,"Review the actual evaluation before deployment")
+    try:
+        with closing(connect()) as db,db:
+            return {"version":neural.deploy(db,identifier,body.expected_version,body.state)}
+    except ValueError as exc:raise HTTPException(409,str(exc)) from exc

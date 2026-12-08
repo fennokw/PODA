@@ -64,6 +64,7 @@ class Resolution:
     elapsed_ms: float
     objective_id: str | None = None
     procedures: list | None = None
+    active_adapter: dict | None = None
 
     def trace(self):
         return {"request_id":self.request_id,"intent":self.intent,"time_scope":self.time_scope,
@@ -72,6 +73,7 @@ class Resolution:
                 "objective_ids":[p["id"] for p in self.objectives],
                 "active_objective_id":self.objective_id,
                 "procedure_ids":[p["id"] for p in self.procedures or []],
+                "active_adapter":self.active_adapter,
                 "receipt_ids":[r["id"] for p in self.objectives for r in p["receipts"]],
                 "requires_state_refresh":self.intent=="resume",
                 "semantic_enabled":self.semantic_enabled,"elapsed_ms":round(self.elapsed_ms,2)}

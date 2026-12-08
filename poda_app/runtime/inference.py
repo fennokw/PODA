@@ -89,6 +89,8 @@ class Worker:
     temporary: tempfile.TemporaryDirectory
     url: str
     token: str
+    brain_adapter_id: str | None = None
+    brain_adapter_sha256: str | None = None
 
     @property
     def headers(self) -> dict:
@@ -119,7 +121,7 @@ class Slot:
             self.worker.close()
             self.worker = None
 
-    def acquire(self, model: str, context: int, stop: Event | None = None) -> Worker:
+    def acquire(self, model: str, context: int, stop: Event | None = None, adapter=None) -> Worker:
         deadline = time.monotonic() + 240
         while not self.lock.acquire(timeout=.2):
             if (stop and stop.is_set()) or time.monotonic() >= deadline:
@@ -127,12 +129,12 @@ class Slot:
         try:
             if stop and stop.is_set():
                 raise InferenceError("Inference stopped.")
-            return self._ready(model, context, stop)
+            return self._ready(model, context, stop, adapter=adapter) if adapter else self._ready(model, context, stop)
         except BaseException:
             self.lock.release()
             raise
 
-    def _ready(self, model: str, context: int, stop: Event | None) -> Worker:
+    def _ready(self, model: str, context: int, stop: Event | None, adapter=None) -> Worker:
         item = model_catalog.installed(model)
         if not item:
             raise InferenceError(f"Model {model} is missing. Download or import a GGUF in System.")
@@ -141,9 +143,19 @@ class Slot:
         preferences = settings() if not self.embedding else _DEFAULTS
         context = min(preferences["context_limit"], max(1024, int(context)))
         backend = preferences["backend"]
-        spec = "none" if self.embedding or item.get("vision") else preferences["speculation"]
+        spec = "none" if self.embedding or item.get("vision") or adapter else preferences["speculation"]
+        adaptation=None
+        if adapter:
+            from ..brain import neural
+            try:
+                adaptation=neural.load(adapter,model)
+            except ValueError as exc:
+                raise InferenceError(str(exc)) from exc
+            item={**item,"_brain_adapter":adaptation}
         signature = (model, backend, spec, preferences["cache_k"], preferences["cache_v"],
                      preferences["flash_attention"], preferences["gpu_layers"], preferences["context_limit"])
+        if adaptation:
+            signature+=(adaptation["id"],adaptation["adapter_sha256"])
         if (self.worker and self.worker.signature == signature and self.worker.context >= context
                 and self.worker.process.poll() is None):
             return self.worker
@@ -184,6 +196,16 @@ class Slot:
                 args += ["--spec-ngram-simple-size-n", "6", "--spec-ngram-simple-size-m", "12"]
             if item.get("projector"):
                 args += ["--mmproj", str(item["projector"])]
+        adaptation=item.get("_brain_adapter")
+        adapter_path=None
+        if adaptation:
+            if self.embedding or item.get("vision"):
+                temporary.cleanup()
+                raise InferenceError("LoRA experiments support text models only")
+            adapter_path=Path(temporary.name)/"adapter.gguf"
+            with os.fdopen(os.open(adapter_path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),"wb") as f:
+                f.write(adaptation["artifact"])
+            args+=["--lora",str(adapter_path)]
         env = {key: os.environ[key] for key in ("PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "WINDIR",
                                                "TEMP", "TMP", "TMPDIR", "LANG", "LOCALAPPDATA") if key in os.environ}
         try:
@@ -206,6 +228,17 @@ class Slot:
                                              "Check the model and projector, or lower the context and GPU layers in System.")
                     try:
                         if client.get(worker.url + "/health", headers=worker.headers).is_success:
+                            if adaptation:
+                                loaded=client.get(worker.url+"/lora-adapters",headers=worker.headers)
+                                if not loaded.is_success:
+                                    raise InferenceError("llama.cpp did not report the loaded adapter")
+                                adapters=loaded.json()
+                                if not isinstance(adapters,list) or len(adapters)!=1 or float(adapters[0].get("scale",0))!=1 or Path(adapters[0].get("path","")).name!=adapter_path.name:
+                                    raise InferenceError("LoRA load verification failed")
+                                worker.brain_adapter_id=adaptation["id"]
+                                worker.brain_adapter_sha256=adaptation["adapter_sha256"]
+                                # macOS retains open/mapped model data after unlink.
+                                adapter_path.unlink()
                             return worker
                     except httpx.TransportError:
                         pass
@@ -339,7 +372,8 @@ def _fit_worker(worker, payload, model, stop=None, required=None):
         raise ContextOverflow(count,limit)
     target=_next_context(count,payload["max_tokens"],worker.context,limit)
     if count+payload["max_tokens"]+256>worker.context and target>worker.context:
-        worker=_chat._ready(model,target,stop)
+        adapter=getattr(worker,'brain_adapter_id',None)
+        worker=_chat._ready(model,target,stop,adapter=adapter) if adapter else _chat._ready(model,target,stop)
     remaining=worker.context-count-128
     if remaining<128:
         raise ContextOverflow(count,worker.context)
@@ -484,10 +518,10 @@ async def _fit_async(fn, *args, stop):
 
 
 async def chat_stream(messages: list[dict], model: str, options: dict | None = None, tools=None,
-                      think=None, timeout: float = 900, format=None) -> AsyncIterator[dict]:
+                      think=None, timeout: float = 900, format=None, brain_adapter=None) -> AsyncIterator[dict]:
     options = options or {}
     stop = Event()
-    load = asyncio.create_task(asyncio.to_thread(_chat.acquire, model, options.get("num_ctx", 8192), stop))
+    load = asyncio.create_task(asyncio.to_thread(_chat.acquire, model, options.get("num_ctx", 8192), stop, **({"adapter":brain_adapter} if brain_adapter else {})))
     try:
         worker = await asyncio.shield(load)
     except asyncio.CancelledError:
@@ -503,6 +537,8 @@ async def chat_stream(messages: list[dict], model: str, options: dict | None = N
         payload = _payload(messages, model, options, tools, think, format, True)
         worker=await _fit_async(_fit_worker,worker,payload,model,stop=stop)
         terminal = {}
+        if getattr(worker,"brain_adapter_id",None):
+            yield {"brain_adapter":{"id":worker.brain_adapter_id,"sha256":worker.brain_adapter_sha256,"scale":1.0,"verified_loaded":True}}
         async with httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(timeout, connect=5)) as client:
             for attempt in range(2):
                 try:
@@ -588,3 +624,40 @@ def benchmark(model: str, num_ctx: int, prompt: str | None = None, num_predict: 
                 "eval_tokens": count, "memory_bytes": None, "context_reported": worker.context,
                 "speculation": worker.speculation,
                 "speculative_tokens": {key: max(0, value - before.get(key, 0)) for key, value in after.items()}}
+
+
+def compare_brain_adapter(model,record,prompt):
+    """Actual baseline and adapted generation with identical decoding settings.
+    The regular slot is exclusively held; no tools are available in either run.
+    """
+    from ..brain import neural
+    if not _chat.lock.acquire(blocking=False):
+        raise InferenceError("The chat model is busy")
+    try:
+        _chat.stop()
+        prefs=settings()
+        binary=llama_install.executable(prefs["backend"])
+        if not binary:raise InferenceError("Local llama.cpp unavailable")
+        item=neural.model_item(model)
+        context=min(int(prefs["context_limit"]),2048)
+        results=[]
+        for adaptation in (None,record):
+            worker=None
+            began=time.perf_counter()
+            try:
+                worker=_chat._spawn(binary,{**item,"_brain_adapter":adaptation},context,("brain-eval",secrets.token_hex(8)),"none",prefs,None)
+                payload=_payload([{"role":"user","content":prompt}],model,{"temperature":0.,"num_predict":128},None,False,None,False)
+                payload["seed"]=42
+                count=_count_prompt(worker,payload)
+                if count is not None and count+256>context:raise ContextOverflow(count,context)
+                response=next(_complete_sync(payload,worker,120))
+                results.append({"text":response["message"].get("content",""),"prompt_tokens":response.get("prompt_eval_count"),
+                                "output_tokens":response.get("eval_count"),"elapsed_ms":round((time.perf_counter()-began)*1000,2),
+                                "verified_loaded":bool(getattr(worker,"brain_adapter_id",None))})
+            finally:
+                if worker:worker.close()
+        return {"baseline":results[0],"adapted":results[1],"output_changed":results[0]["text"]!=results[1]["text"],
+                "seed":42,"temperature":0,"base_sha256":record["base_sha256"],"adapter_sha256":record["adapter_sha256"],
+                "quality_assessment":"requires user review; difference alone is not improvement"}
+    finally:
+        _chat.lock.release()

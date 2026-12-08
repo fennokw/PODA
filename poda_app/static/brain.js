@@ -113,5 +113,43 @@
       }catch(e){body.replaceChildren(errorNode(e));}
     }await refresh();
   }};
+  $('#brainNeural').onclick=async()=>{
+    const body=modal('Experimental neural adaptation');
+    async function refresh(){
+      try{
+        const [data,learn]=await Promise.all([api('/brain/neural'),api('/brain/learning')]);
+        const select=el('select',{class:'input','aria-label':'Base model'},...data.models.map(m=>el('option',{value:m.id},m.label)));
+        const inspect=el('button',{class:'btn'},'Inspect actual GGUF');
+        const fingerprint=el('input',{class:'input',placeholder:'Expected base SHA-256 from adapter provenance','aria-label':'Expected base SHA-256'});
+        const path=el('input',{class:'input',placeholder:'Absolute path to local LoRA GGUF','aria-label':'Adapter path'});
+        const proc=el('select',{class:'input','aria-label':'Approved procedure'},...learn.procedures.filter(p=>p.state==='approved').map(p=>el('option',{value:p.id},p.content.slice(0,100))));
+        const output=el('div',{});
+        const register=el('button',{class:'btn btn-primary'},'Register candidate');
+        inspect.onclick=async()=>{inspect.disabled=true;try{
+          const d=await api('/brain/neural/inspect?model_id='+encodeURIComponent(select.value));
+          output.replaceChildren(el('pre',{class:'json'},JSON.stringify(d,null,2)));
+        }catch(e){output.replaceChildren(errorNode(e));}finally{inspect.disabled=false;}};
+        register.disabled=!data.capability.supported||!proc.options.length||!select.options.length;
+        register.onclick=async()=>{if(!(await confirmDialog({title:'Register experimental adapter?',body:'Only register adapters whose source and base checkpoint you trust. Encrypted at rest; llama.cpp must temporarily materialize the artifact in a private file while loading. The file is removed after verification.',confirmLabel:'Register'})))return;
+          register.disabled=true;try{await api('/brain/neural/register',{method:'POST',body:{model_id:select.value,base_sha256:fingerprint.value,procedure_id:proc.value,adapter_path:path.value,confirm_local_artifact:true}});await refresh();}catch(e){output.replaceChildren(errorNode(e));register.disabled=false;}};
+        body.replaceChildren(el('p',{class:'muted small'},'Actual local LoRA loading and comparison, not graph-weight editing. Training and feature steering are not implemented. Deployment only affects matching ordinary replies, not tools.'),el('pre',{class:'json'},JSON.stringify(data.capability,null,2)),select,inspect,fingerprint,path,proc,register,output);
+        for(const a of data.adapters){
+          const detail=el('div',{}),prompt=el('textarea',{class:'input',placeholder:'Non-sensitive evaluation prompt',rows:3});
+          const compare=el('button',{class:'btn'},'Run actual baseline vs adapter');
+          compare.disabled=!['candidate','evaluated'].includes(a.state);
+          compare.onclick=async()=>{compare.disabled=true;try{const result=await api('/brain/neural/'+a.id+'/evaluate',{method:'POST',body:{model_id:a.model_id,prompt:prompt.value}});detail.replaceChildren(el('pre',{class:'json'},JSON.stringify(result,null,2)),el('button',{class:'btn',onclick:refresh},'Refresh state'));}catch(e){detail.replaceChildren(errorNode(e));compare.disabled=false;}};
+          const buttons=el('div',{class:'row'});
+          for(const state of a.state==='evaluated'?['deployed','retired']:a.state==='retired'?[]:['retired']){
+            const b=el('button',{class:'btn'},state==='deployed'?'Deploy after review':'Deactivate / retire');
+            b.onclick=async()=>{if(!(await confirmDialog({title:state==='deployed'?'Deploy actual LoRA?':'Retire adapter?',body:'This cannot grant any permissions. Model quality has not been automatically established.',confirmLabel:'Confirm'})))return;
+              try{await api('/brain/neural/'+a.id+'/state',{method:'POST',body:{state,expected_version:a.version,reviewed:true}});await refresh();}catch(e){detail.replaceChildren(errorNode(e));}};
+            buttons.append(b);
+          }
+          body.append(el('article',{class:'notice'},el('strong',{},a.model_id+' · '+a.state),el('p',{class:'mono small'},a.adapter_sha256),a.evaluation_json?el('details',{},el('summary',{},'Actual evaluation'),el('pre',{class:'json'},JSON.stringify(JSON.parse(a.evaluation_json),null,2))):null,prompt,compare,buttons,detail));
+        }
+      }catch(e){body.replaceChildren(errorNode(e));}
+    }await refresh();
+  };
 })();
+
 

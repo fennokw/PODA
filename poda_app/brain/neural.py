@@ -1,0 +1,217 @@
+"""Experimental, explicitly deployed LoRA artifacts; never a tool permission.
+
+A registered adapter is stored as a BLOB in the encrypted local DB, keyed to a
+particular base fingerprint and approved procedure. The llama.cpp worker
+must actually load and report it before use. No automatic training or claims
+of semantic weight localization are made here.
+"""
+from __future__ import annotations
+from contextlib import closing
+from datetime import datetime, timezone
+from functools import lru_cache
+import hashlib
+import json
+import math
+from pathlib import Path
+import struct
+import uuid
+
+VERSION="single-brain-neural-v1"
+MAX_ADAPTER=64*1024*1024
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+def install(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS brain_adapters(
+       id TEXT PRIMARY KEY, model_id TEXT NOT NULL, base_sha256 TEXT NOT NULL,
+       adapter_sha256 TEXT NOT NULL, architecture TEXT NOT NULL,
+       procedure_id TEXT REFERENCES brain_procedures(id) ON DELETE CASCADE,
+       artifact BLOB NOT NULL, state TEXT NOT NULL CHECK(state IN ('candidate','evaluated','deployed','retired')),
+       version INTEGER NOT NULL DEFAULT 1, evaluation_json TEXT, created_at TEXT NOT NULL,
+       UNIQUE(model_id,adapter_sha256,procedure_id))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS brain_adapter_revisions(
+       id TEXT PRIMARY KEY, adapter_id TEXT NOT NULL REFERENCES brain_adapters(id) ON DELETE CASCADE,
+       state TEXT NOT NULL, created_at TEXT NOT NULL)""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS brain_adapter_retire AFTER UPDATE OF state ON brain_procedures
+       WHEN NEW.state='retired' BEGIN UPDATE brain_adapters SET state='retired',version=version+1 WHERE procedure_id=NEW.id AND state!='retired'; END""")
+    return bool(db.execute("INSERT OR IGNORE INTO schema_migrations VALUES (?,?)",(VERSION,now())).rowcount)
+
+def inspect_gguf(path):
+    """Bounded little-endian GGUF v3 metadata and actual tensor descriptors.
+    Do not reinterpret quantized tensor bytes as individual floating weights.
+    """
+    path=Path(path)
+    size=path.stat().st_size
+    with path.open("rb") as f:
+        def read(n):
+            if n<0 or n>16*1024*1024 or f.tell()+n>size: raise ValueError("Invalid GGUF bounds")
+            b=f.read(n)
+            if len(b)!=n: raise ValueError("Truncated GGUF")
+            return b
+        def num(code): return struct.unpack("<"+code,read(struct.calcsize("<"+code)))[0]
+        def skip(n):
+            if n<0 or f.tell()+n>size: raise ValueError("Invalid GGUF bounds")
+            f.seek(n,1)
+        def string(keep=True):
+            n=num("Q")
+            if not keep:
+                skip(n);return None
+            if n>1024*1024: raise ValueError("GGUF string too large")
+            return read(n).decode("utf-8")
+        scalar={0:"B",1:"b",2:"H",3:"h",4:"I",5:"i",6:"f",7:"?",10:"Q",11:"q",12:"d"}
+        def value(t,keep=False):
+            if t in scalar:
+                return num(scalar[t])
+            if t==8:return string(keep)
+            if t==9:
+                elem,n=num("I"),num("Q")
+                if n>5_000_000: raise ValueError("GGUF array too large")
+                if elem in scalar:skip(n*struct.calcsize("<"+scalar[elem]))
+                elif elem==8:
+                    for _ in range(n):string(False)
+                else:raise ValueError("Unsupported GGUF array")
+                return None
+            raise ValueError("Unsupported GGUF metadata type")
+        if read(4)!=b"GGUF" or num("I")!=3: raise ValueError("Only little-endian GGUF v3 is supported")
+        nt,nk=num("Q"),num("Q")
+        if nt>100_000 or nk>100_000:raise ValueError("GGUF header too large")
+        meta={}
+        keys={"general.architecture","general.type","general.alignment","adapter.type","adapter.lora.alpha"}
+        for _ in range(nk):
+            key=string(); t=num("I"); v=value(t,key in keys)
+            if key in keys:meta[key]=v
+        tensors=[]
+        for _ in range(nt):
+            name=string();nd=num("I")
+            if not 1<=nd<=4:raise ValueError("Invalid tensor dimensions")
+            dims=[num("Q") for _ in range(nd)]
+            kind,offset=num("I"),num("Q")
+            if not all(dims) or offset>=size:raise ValueError("Invalid tensor descriptor")
+            tensors.append({"name":name,"shape":dims,"ggml_type":kind,"offset":offset})
+        alignment=meta.get("general.alignment",32)
+        if not isinstance(alignment,int) or alignment<1 or alignment>4096 or alignment&(alignment-1):raise ValueError("Invalid tensor alignment")
+        data=(f.tell()+alignment-1)//alignment*alignment
+        for t in tensors:
+            start=data+t["offset"]
+            if start>=size:raise ValueError("Tensor outside file")
+            if t["ggml_type"] in (0,1):
+                n=math.prod(t["shape"])
+                itemsize=4 if t["ggml_type"]==0 else 2
+                if start+n*itemsize>size:raise ValueError("Truncated float tensor")
+                f.seek(start)
+                t["sample"]=list(struct.unpack("<"+("f" if itemsize==4 else "e")*min(n,4),read(min(n,4)*itemsize)))
+                t["sample"]=[v if math.isfinite(v) else None for v in t["sample"]]
+        return {"metadata":meta,"tensor_count":nt,"tensors":tensors}
+
+@lru_cache(maxsize=8)
+def _hash(path,size,mtime,ctime,inode):
+    h=hashlib.sha256()
+    with open(path,"rb") as f:
+        for chunk in iter(lambda:f.read(1024*1024),b""):h.update(chunk)
+    return h.hexdigest()
+
+def fingerprint(path):
+    path=Path(path);s=path.stat()
+    return _hash(str(path),s.st_size,s.st_mtime_ns,s.st_ctime_ns,s.st_ino)
+
+def model_item(model_id):
+    from ..runtime import model_catalog
+    item=model_catalog.installed(model_id)
+    if not item or item.get("role")=="embedding" or item.get("vision") or item.get("shards"):
+        raise ValueError("Select an installed single-file text GGUF")
+    return item
+
+def capability():
+    from ..runtime import db, config, llama_install
+    import sys
+    return {"supported":sys.platform=="darwin" and not config.WINDOWS and db.encryption_enabled() and bool(llama_install.executable()),
+            "runtime":llama_install.RELEASE,"limit_bytes":MAX_ADAPTER,
+            "training":"not implemented","feature_steering":"not implemented",
+            "direct_weight_editing":"not implemented","tensor_inspection":"GGUF descriptors and F32/F16 samples",
+            "notes":"Experimental LoRA; explicit review required. No training provenance is inferred."}
+
+def register(db,model_id,base_sha256,procedure_id,adapter_path):
+    item=model_item(model_id)
+    if fingerprint(item["path"])!=base_sha256.lower():raise ValueError("Base checkpoint fingerprint does not match")
+    if not db.execute("SELECT 1 FROM brain_procedures WHERE id=? AND state='approved'",(procedure_id,)).fetchone():
+        raise ValueError("Select an approved procedure")
+    path=Path(adapter_path).expanduser()
+    if not path.is_absolute() or path.is_symlink() or not path.is_file() or path.suffix.lower()!=".gguf" or path.stat().st_size>MAX_ADAPTER:
+        raise ValueError("Select an absolute regular GGUF adapter, at most 64 MiB")
+    base=inspect_gguf(item["path"])
+    adapter=inspect_gguf(path)
+    arch=base["metadata"].get("general.architecture")
+    meta=adapter["metadata"]
+    if not arch or meta.get("general.architecture")!=arch or meta.get("general.type")!="adapter" or meta.get("adapter.type")!="lora":
+        raise ValueError("LoRA type or architecture is incompatible")
+    names={t["name"] for t in adapter["tensors"]}
+    if not names or any(not name.endswith((".lora_a",".lora_b")) for name in names):
+        raise ValueError("Unsupported adapter tensor names")
+    for name in names:
+        if name.endswith(".lora_a") and name[:-7]+".lora_b" not in names:
+            raise ValueError("Incomplete LoRA factor pair")
+        if name.endswith(".lora_b") and name[:-7]+".lora_a" not in names:
+            raise ValueError("Incomplete LoRA factor pair")
+    artifact=path.read_bytes()
+    if len(artifact)>MAX_ADAPTER:raise ValueError("Adapter exceeded size limit")
+    digest=hashlib.sha256(artifact).hexdigest()
+    identifier=uuid.uuid4().hex
+    db.execute("""INSERT INTO brain_adapters(id,model_id,base_sha256,adapter_sha256,architecture,procedure_id,artifact,state,created_at)
+                  VALUES(?,?,?,?,?,?,?,'candidate',?)""",(identifier,model_id,base_sha256.lower(),digest,arch,procedure_id,artifact,now()))
+    revision(db,identifier,"candidate")
+    return identifier
+
+def revision(db,identifier,state):
+    db.execute("INSERT INTO brain_adapter_revisions VALUES(?,?,?,?)",(uuid.uuid4().hex,identifier,state,now()))
+
+def list_adapters(db):
+    from .graph import query_rows
+    return query_rows(db,"""SELECT id,model_id,base_sha256,adapter_sha256,architecture,procedure_id,state,version,evaluation_json,created_at
+                           FROM brain_adapters ORDER BY created_at DESC LIMIT 100""")
+
+def selected(db,model_id,procedures):
+    if not procedures:return None
+    ids=[p["id"] for p in procedures][:4]
+    marks=",".join("?" for _ in ids)
+    result=db.execute(f"""SELECT a.id FROM brain_adapters a JOIN brain_procedures p ON p.id=a.procedure_id
+       WHERE a.model_id=? AND a.state='deployed' AND p.state='approved' AND a.procedure_id IN ({marks})
+       ORDER BY a.created_at DESC LIMIT 2""",(model_id,*ids)).fetchall()
+    return result[0][0] if len(result)==1 else None
+
+def load(identifier,model_id,evaluation=False):
+    from ..runtime.db import connect
+    if not capability()["supported"]:raise ValueError("Encrypted macOS LoRA runtime unavailable")
+    with closing(connect()) as db:
+        row=db.execute("""SELECT a.* FROM brain_adapters a JOIN brain_procedures p ON p.id=a.procedure_id
+          WHERE a.id=? AND a.model_id=? AND p.state='approved'""",(identifier,model_id)).fetchone()
+    if not row or row["state"] not in ({"candidate","evaluated","deployed"} if evaluation else {"deployed"}):
+        raise ValueError("Adapter is unavailable or not deployed")
+    if hashlib.sha256(row["artifact"]).hexdigest()!=row["adapter_sha256"] or fingerprint(model_item(model_id)["path"])!=row["base_sha256"]:
+        raise ValueError("Adapter or base fingerprint changed")
+    return dict(row)
+
+def evaluate(identifier,model_id,prompt):
+    from ..runtime import inference, db as runtime_db
+    record=load(identifier,model_id,evaluation=True)
+    result=inference.compare_brain_adapter(model_id,record,prompt)
+    with closing(runtime_db.connect()) as db,db:
+        updated=db.execute("""UPDATE brain_adapters SET evaluation_json=?,state='evaluated',version=version+1
+           WHERE id=? AND version=? AND state IN ('candidate','evaluated')""",
+           (json.dumps(result,ensure_ascii=False),identifier,record["version"]))
+        if updated.rowcount!=1:raise ValueError("Adapter changed during evaluation; results not committed")
+        revision(db,identifier,"evaluated")
+    return result
+
+def deploy(db,identifier,version,state):
+    if state not in {"deployed","retired"}:raise ValueError("Invalid state")
+    if state=="deployed":
+        row=db.execute("""SELECT a.evaluation_json FROM brain_adapters a JOIN brain_procedures p ON p.id=a.procedure_id
+              WHERE a.id=? AND a.state='evaluated' AND p.state='approved'""",(identifier,)).fetchone()
+        if not row or not row[0] or not json.loads(row[0]).get("output_changed"):
+            raise ValueError("A completed evaluation with a measured output difference is required")
+    result=db.execute("""UPDATE brain_adapters SET state=?,version=version+1 WHERE id=? AND version=? AND state!='retired'""",
+                      (state,identifier,version))
+    if result.rowcount!=1:raise ValueError("Adapter revision changed")
+    revision(db,identifier,state)
+    return version+1
