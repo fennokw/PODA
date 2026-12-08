@@ -13,3 +13,13 @@ class QualityTests(unittest.TestCase):
         self.assertFalse(measure(cases,baseline,candidate)["passed"])
         candidate[-1]["verified_loaded"]=False
         with self.assertRaises(ValueError):measure(cases,baseline,candidate)
+    def test_retention_requires_independent_verified_outputs(self):
+        from poda_app.brain.adapter_quality import measure_retention
+        cases=[{"expected":"old"},{"expected":"control"}]
+        previous=[{"text":"old","verified_loaded":True},{"text":"control","verified_loaded":True}]
+        candidate=[dict(x) for x in previous]
+        self.assertTrue(measure_retention(cases,previous,candidate)["passed"])
+        candidate[0]["text"]="new"
+        self.assertFalse(measure_retention(cases,previous,candidate)["passed"])
+        candidate[0]["verified_loaded"]=False
+        with self.assertRaises(ValueError):measure_retention(cases,previous,candidate)
