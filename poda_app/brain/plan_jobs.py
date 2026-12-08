@@ -100,7 +100,7 @@ def claim(db,clock=None):
     row=db.execute("""SELECT j.* FROM brain_plan_jobs j
         LEFT JOIN brain_objective_policy p ON p.objective_id=j.objective_id
         WHERE j.state='queued' AND j.due_at<=? AND NOT EXISTS(
-        SELECT 1 FROM brain_objective_dependencies d JOIN brain_objectives o ON o.id=d.requires_id
+        SELECT 1 FROM brain_objective_requirements d JOIN brain_objectives o ON o.id=d.requires_id
         WHERE d.objective_id=j.objective_id AND o.state!='completed')
         ORDER BY j.deadline,COALESCE(p.priority,0) DESC,j.due_at,j.proposal_id LIMIT 1""",(t,)).fetchone()
     if not row:return None
@@ -119,7 +119,7 @@ def assert_lease(db,job,clock=None):
         AND o.state='active' AND o.version=j.objective_version
         AND c.contract_id=j.contract_id AND c.plan_hash=j.plan_hash
         AND p.status IN ('pending','running') AND NOT EXISTS(
-          SELECT 1 FROM brain_objective_dependencies d JOIN brain_objectives upstream ON upstream.id=d.requires_id
+          SELECT 1 FROM brain_objective_requirements d JOIN brain_objectives upstream ON upstream.id=d.requires_id
           WHERE d.objective_id=j.objective_id AND upstream.state!='completed')""",
         (job["proposal_id"],job["objective_id"],job["objective_version"],job["lease_token"],t,t)).fetchone()
     if (not row or row[0]!=job["contract_id"] or row[1]!=job["plan_hash"]
