@@ -140,7 +140,7 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                 root=Path(approved).parent
                 if root.name=="scripts": root=root.parent
                 lookup["project_root"]=str(root)
-        # A previously launched dev app can still advertise "Electron". On
+        # A previously launched dev app can advertise a generic host name. On
         # subsequent requests use the explicit project name and title metadata.
         if project and not matches and not launched_script:
             matches=run("desktop_native_find_window",{"label":project}).get("apps",[])
@@ -151,7 +151,7 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
             import time
             status("Waiting for the approved launcher to open the requested application.")
             # Build/start can take longer than the original 15-second poll.
-            # A dev Electron app may be named Electron, not its window title.
+            # A hosted app may have a process name different from its window title.
             deadline=time.monotonic()+60
             while time.monotonic()<deadline:
                 if cancelled(): return blocked("Computer Use was cancelled.")
@@ -161,7 +161,7 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                         apps=apps+matches
                         break
                 time.sleep(2)
-                # Window lookup covers generic Electron processes; do not flood
+                # Window lookup covers generic host processes; do not flood
                 # the planner with repeated app discovery receipts.
                 if int(deadline-time.monotonic()) % 10 < 2:
                     apps=run("desktop_native_discover",{})["apps"]
@@ -174,7 +174,7 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
         # let an unrelated previous window swallow a new installed-app request.
         if s and not any(a["bundle"]==s["bundle"] and a["pid"]==s["pid"] for a in apps):
             s=None
-        read_only=refresh_only or bool(re.search(r"\b(?:inspect|read|show|look at|check)\b",message,re.I) and
+        read_only=refresh_only or bool(brain_resolution and brain_resolution.operation_mode=="read") or bool(re.search(r"\b(?:inspect|read|show|look at|check)\b",message,re.I) and
                        not re.search(r"\b(?:play|edit|click|change|modify|adjust|type|control|load|select|drag|scroll|write)\b",message,re.I))
         if len(matches)>1:
             return blocked("More than one application or window matches. Specify the exact target: "+", ".join(a.get("matched_window",{}).get("title",a["name"])+" ["+str(a.get("pid",""))+"]" for a in matches))
@@ -209,7 +209,7 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                 if len(candidates)>1:
                     return blocked("More than one installed application matches: "+", ".join(a["name"] for a in candidates)+"; specify which to open.")
                 if explicit_target and not candidates:
-                    # A dev Electron window may have a generic process name.
+                    # A hosted window may have a generic process name.
                     matches=run("desktop_native_find_window",{"label":explicit_target}).get("apps",[])
                     if len(matches)>1:
                         return blocked("Multiple windows match "+explicit_target+"; specify the exact window.")
@@ -279,34 +279,15 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                 s.pop("progress",None)
                 s.pop("pending_observation",None)
                 s["objective"]=message[:2000]
-        # Prefer a configured, verified application API for simple playback;
-        # never translate an arbitrary user string into executable VDJScript.
-        from . import virtualdj_local
-        simple_play=bool(re.search(r"\bplay\s+(?:a|any|the selected|the highlighted|this)\s+(?:song|track)\b",message,re.I)
-                         and not re.search(r"\b(?:mix|crossfade|pause|stop|delete|volume|playlist|drag|specific|stream|online)\b",message,re.I))
-        if not read_only and s["bundle"]==virtualdj_local.BUNDLE and simple_play and virtualdj_local.config()["enabled"]:
-            previous=next((p["args"] for p in previous_steps or [] if p["tool"]=="desktop_native_virtualdj_play"),None)
-            if previous:
-                status("Verifying selected track and playhead directly through VirtualDJ's local API.")
-                checked=run("desktop_native_virtualdj_verify",{k:previous[k] for k in ("scope","deck","track_hash")})
-                if not checked["verified"]:return blocked(checked["detail"])
-                out["rationale"]=checked["detail"];out["goal_verified"]={"criterion":"virtualdj_playhead","receipt_id":last_receipt};return out
-            status("Using the configured VirtualDJ local control adapter without mouse or keyboard.")
-            target=run("desktop_native_virtualdj_prepare",{"scope":s["id"]})
-            args={"scope":s["id"],"deck":target["deck"],"track_hash":target["track_hash"]}
-            if target.get("already_playing"):
-                checked=run("desktop_native_virtualdj_verify",args)
-                if not checked["verified"]:return blocked(checked["detail"])
-                out["rationale"]=checked["detail"];out["goal_verified"]={"criterion":"virtualdj_playhead","receipt_id":last_receipt};return out
-            args["ticket"]=native.issue_ticket(session_id,"virtualdj_play",args,epoch)
-            return propose("desktop_native_virtualdj_play",args,"Use VirtualDJ's local API to load the selected local track "+target["title"]+" on deck "+str(target["deck"])+", play it, and verify the advancing playhead. No foreground input.")
         docs=""
         if not read_only and s["mode"]!="observe":
             app_name=next((a["name"] for a in apps if a["bundle"]==s["bundle"]),"")
             if not s.get("knowledge_checked"):
                 s["knowledge_checked"]=True
                 s["application_knowledge"]=_public_help(app_name,message,emit,cancelled)
-            taught=app_knowledge.taught_guidance(s["bundle"],message if not continuation_of else "")
+            taught=""
+            if brain_resolution and brain_resolution.procedures:
+                taught=brain_resolution.prompt(max_chars=1800)
             docs=s.get("application_knowledge","")
             if taught:
                 docs="Previously taught local procedures (apply only where relevant; current user instruction wins): "+taught[:1500]+"\n"+docs
@@ -350,7 +331,11 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                     if not (factual and evidence and isinstance(quote,str) and len(quote.strip())>=3 and any(quote in str(evidence.get(k,"")) for k in ("title","description","value")) and p.get("reason")): return None
                     out["rationale"]="Local accessibility observation: "+str(p["reason"])+"\nObserved: "+quote
                     return out
-                out["rationale"]=str(p.get("reason","The model reports completion."))
+                evidence=next((n for n in view["elements"] if n.get("id")==p.get("evidence_id")),None)
+                quote=p.get("evidence_quote")
+                if not (evidence and isinstance(quote,str) and quote.strip() and any(quote in str(evidence.get(k,"")) for k in ("title","description","value"))):
+                    return blocked("The application state did not independently establish the requested outcome. No further input was dispatched.")
+                out["rationale"]="Local accessibility observation: "+str(p.get("reason","Observed state"))+"\nObserved: "+quote+"\nThe objective remains open until its completion criteria are verified."
                 return out
             if p["action"]=="blocked":
                 return None if s["mode"]=="graphical" else blocked(str(p.get("reason","Cannot identify a safe control.")))

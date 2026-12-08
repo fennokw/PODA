@@ -493,7 +493,7 @@ func accessibilityDenied() throws -> Never {
         guard needle.count>=3 else {try fail("Application name is too short.")}
         var matches:[[String:Any]]=[]
         // Metadata only: only return titles matching the user's requested app.
-        // Dev Electron applications may advertise "Electron" as process name.
+        // Hosted applications may advertise a generic process name.
         let all=graphicalWindows(nil,hitTest:true,includeOffscreen:true).filter{$0.bounds.width>=100 && $0.bounds.height>=70}
         let projectRoot=(req["project_root"] as? String).map{URL(fileURLWithPath:$0).resolvingSymlinksInPath().path}
         var titles:[CGWindowID:String]=[:]
@@ -514,7 +514,7 @@ func accessibilityDenied() throws -> Never {
                 app.bundleURL?.resolvingSymlinksInPath().path.hasPrefix(root+"/") == true
             } ?? false
             var names=[w.title,titles[w.id] ?? ""]
-            if AXIsProcessTrusted() && (insideProject || id=="com.github.Electron" || app.localizedName=="Electron" || normalize(app.localizedName ?? "").hasPrefix(needle)) && !names.contains(where:{normalize($0).hasPrefix(needle)}) {
+            if AXIsProcessTrusted() && !names.contains(where:{normalize($0).hasPrefix(needle)}) {
                 let ax=AXUIElementCreateApplication(w.pid)
                 AXUIElementSetMessagingTimeout(ax,0.4)
                 let axWindows=elements(ax,"AXWindows").filter{matchesAX($0,w)}
@@ -563,12 +563,15 @@ func accessibilityDenied() throws -> Never {
     if axTrusted {
         let ax=AXUIElementCreateApplication(pid_t(pid))
         AXUIElementSetMessagingTimeout(ax,1.5)
-        // Electron may withhold its Chromium AX tree until assistive access
-        // is enabled. Only request this after explicit window approval.
-        if op == "observe" && req["request_permissions"] as? Bool == true &&
-            (bundle=="com.github.Electron" || app.localizedName=="Electron" ||
-             app.bundleURL.map{FileManager.default.fileExists(atPath:$0.appendingPathComponent("Contents/Frameworks/Electron Framework.framework").path)}==true) {
-            _=AXUIElementSetAttributeValue(ax,"AXManualAccessibility" as CFString,true as CFTypeRef)
+        // Some hosted/custom UI frameworks expose accessibility on demand.
+        // Probe the actual attribute rather than a vendor or bundle name.
+        // Only request it after explicit window approval.
+        if op == "observe" && req["request_permissions"] as? Bool == true {
+            var settable: DarwinBoolean = false
+            let attribute = "AXManualAccessibility" as CFString
+            if AXUIElementIsAttributeSettable(ax,attribute,&settable) == .success && settable.boolValue {
+                _=AXUIElementSetAttributeValue(ax,attribute,true as CFTypeRef)
+            }
         }
         windows=elements(ax,"AXWindows")
     } else { windows=[] }

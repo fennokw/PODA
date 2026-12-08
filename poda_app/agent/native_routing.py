@@ -148,3 +148,17 @@ def parse_visual_proposal(raw):
     if not isinstance(obj,dict) or obj.get("action") not in {"click","double_click","drag","scroll","key","type","done","blocked"}:
         raise ValueError("Unsupported vision action")
     return obj
+
+
+def needs_visual_refinement(proposal,progress):
+    """Refine an ungrounded small/uncertain target, regardless of application."""
+    if proposal.get("action")!="click" or type(proposal.get("target_id")) is int:return False
+    x,y=proposal.get("x"),proposal.get("y")
+    if not all(type(v) in (int,float) and .01<v<.99 for v in (x,y)):return False
+    if proposal.get("refine") is True:return True
+    for old in (progress or [])[-3:]:
+        if old.get("changed") or old.get("target_tiles_changed") or old.get("ocr_changed"):continue
+        if old.get("gesture",old.get("action"))!="click":continue
+        ox,oy=old.get("x"),old.get("y")
+        if type(ox) in (int,float) and type(oy) in (int,float) and abs(x-ox)<.035 and abs(y-oy)<.035:return True
+    return False
