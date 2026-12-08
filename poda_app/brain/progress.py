@@ -57,7 +57,7 @@ def reconcile(db,proposal):
           (proposal,i,goal,step.get("tool","unknown"),state,rid if rc else None))
     if status in {"failed","interrupted"} or any_uncertain:update_state(db,goal,"blocked")
     elif status=="rejected":update_state(db,goal,"paused")
-    elif status in {"pending","running","executed"}:update_state(db,goal,"active")
+    # A proposal lifecycle update is not user authorization to resume a paused goal.
 
 def verified_goal(db,goal,criterion,receipt_id):
     """Only supported deterministic end-state verifiers may call this.
@@ -65,6 +65,8 @@ def verified_goal(db,goal,criterion,receipt_id):
     from ..agent.verification_capabilities import terminal_tool
     expected=terminal_tool(criterion)
     if not supported(db) or not expected:return False
+    from .execution import blockers
+    if blockers(db,goal):return False
     rc=db.execute("""SELECT r.tool,r.outcome,r.verification FROM action_receipts r
        JOIN brain_objective_receipts l ON l.receipt_id=r.id WHERE l.objective_id=? AND r.id=?""",(goal,receipt_id)).fetchone()
     if not rc or rc[0]!=expected or rc[1]!="succeeded" or not rc[2]:return False
