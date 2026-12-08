@@ -12,7 +12,7 @@ import uuid
 from . import execution
 
 HANDLER=ContextVar("brain_registered_handler",default=None)
-OPERATIONS={"mail.action","mail.draft","mail.send"}
+OPERATIONS={"mail.action","mail.draft","mail.send","software.run"}
 
 def install(db):
     db.execute("""CREATE TABLE IF NOT EXISTS brain_provider_dispatches(
@@ -41,8 +41,14 @@ def mail_message_request(account_id,to,subject,body,cc,reply,confirm=False):
     return {"account_id":account_id or None,"to":list(to or []),"subject":subject,"body":body,
             "cc":list(cc or []),"reply":reply or None,"confirm":bool(confirm)}
 
+def software_request(name,args,timeout_s=60,want_json=True,enforce_read_only=False):
+    return {"name":name,"args":list(args),"timeout_s":max(1,min(int(timeout_s),120)),
+            "want_json":bool(want_json),"enforce_read_only":bool(enforce_read_only)}
+
 def _expected(db,parent,operation,request):
     name=parent["tool"];p=parent["args"]
+    if operation=="software.run":
+        return name in {"software_query","software_cli"} and request==software_request(p["name"],p["args"],p.get("timeout_s",60),True,name=="software_query")
     if operation=="mail.bulk":
         return name=="mail_bulk_apply" and request=={"preview_id":p.get("preview_id")}
     if operation=="mail.action":
@@ -63,6 +69,7 @@ def _expected(db,parent,operation,request):
     return False
 
 def _tool_for(operation,request):
+    if operation=="software.run":return "software_cli"
     if operation=="mail.action":
         action=request.get("action")
         if action not in {"mark_read","mark_unread","flag","unflag","archive","move","trash"}:

@@ -168,7 +168,7 @@ def revoke_software(name: str) -> dict[str, Any]:
 
 @router.post("/software/{name}/run")
 def run_software(name: str, req: RunRequest) -> dict[str, Any]:
-    out = software.run(name, req.args, timeout_s=req.timeout_s, want_json=req.json, approved=req.approve)
+    out = software.run(name, req.args, timeout_s=req.timeout_s, want_json=req.json, approved=req.approve, direct=True)
     code = out.get("code")
     if not out["ok"] and out.get("receipt", {}).get("outcome") == "blocked":
         status = 404 if code in {"UNKNOWN_HARNESS", "NOT_INSTALLED"} else 403

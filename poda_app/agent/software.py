@@ -24,6 +24,7 @@ from ..runtime import config
 from ..security import egress
 from ..runtime.db import connect, now_iso, rows, one, get_setting, set_setting
 from . import receipts, grants
+from ..brain import provider_dispatch
 
 DEFAULT_REPO_PATHS = ["~/Downloads/CLI-Anything-main"]
 SOFTWARE_VENV = config.DATA_DIR / "software-venv"
@@ -529,7 +530,7 @@ def _supports_json(executable: str, env: dict[str, str]) -> bool:
 
 
 def run(name: str, args: list[str], timeout_s: int = 60, want_json: bool = True, approved: bool = False, session_id: str | None = None,
-        enforce_read_only: bool = False) -> dict[str, Any]:
+        enforce_read_only: bool = False, *, direct: bool = False) -> dict[str, Any]:
     """Execute a harness command under the grant model. Returns {ok, result, error, verification, receipt}."""
 
     args = [str(a) for a in (args or [])]
@@ -537,9 +538,8 @@ def run(name: str, args: list[str], timeout_s: int = 60, want_json: bool = True,
     e = get(name)
     g = list_grants().get(name)
     target = f"{name} {' '.join(args)}"[:200]
-    rid = receipts.open_receipt("software_cli", target, {"name": name, "args": args, "kind": kind}, approved=approved, session_id=session_id)
-
     def blocked(msg: str, code: str = "BLOCKED") -> dict[str, Any]:
+        rid = receipts.open_receipt("software_cli", target, {"name": name, "args": args, "kind": kind}, approved=approved, session_id=session_id)
         receipt = receipts.close_receipt(rid, "blocked", "not executed", error=msg)
         return {"ok": False, "result": None, "error": msg, "code": code, "verification": "not executed", "receipt": receipt}
 
@@ -561,41 +561,61 @@ def run(name: str, args: list[str], timeout_s: int = 60, want_json: bool = True,
     if effective_mutating and not approved:
         return blocked("Mutating software commands require explicit approval.", "APPROVAL_REQUIRED")
     env = _scrubbed_env(g.get("env") or {})
-    cwd = tempfile.mkdtemp(prefix="poda-sw-")
+    cwd = None
     if g.get("cwd_grant_id"):
         fg = next((x for x in grants.list_grants() if x["id"] == g["cwd_grant_id"]), None)
         if not fg:
             return blocked("The folder grant linked to this harness was revoked; relink a folder.", "CWD_GRANT_REVOKED")
+        if fg.get("target_kind","directory")!="directory" or not fg.get("allow_execute") or (effective_mutating and fg["mode"]=="read"):
+            return blocked("The linked folder must independently permit execution and any requested writes.", "CWD_GRANT_DENIED")
         cwd = fg["root_path"]
-    cmd = [e["executable"], *args]
-    if want_json and "--json" not in args and "--help" not in args and _supports_json(e["executable"], env):
-        cmd = [e["executable"], "--json", *args]  # Click root-group option: must precede the subcommand (e.g. `--json macro list`)
-    started = time.perf_counter()
-    try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=max(1, min(int(timeout_s), 120)), env=env, cwd=cwd, stdin=subprocess.DEVNULL)
-        timed_out = False
-        code, out, err = r.returncode, _bounded(r.stdout), _bounded(r.stderr)
-    except subprocess.TimeoutExpired as exc:
-        timed_out = True
-        code, out, err = -1, _bounded((exc.stdout or b"").decode() if isinstance(exc.stdout, bytes) else (exc.stdout or "")), "timeout"
-    wall = round(time.perf_counter() - started, 2)
-    parsed = None
-    if out.strip().startswith(("{", "[")):
+    executable = str(Path(e["executable"]).resolve(strict=True))
+    import hashlib
+    with open(executable,"rb") as handle:
+        executable_hash=hashlib.file_digest(handle,"sha256").hexdigest()
+    request=provider_dispatch.software_request(name,args,timeout_s,want_json,enforce_read_only)
+    # The exact executable, current independent grant and environment are bound
+    # before any subprocess, including the capability probe.
+    with tempfile.TemporaryDirectory(prefix="poda-sw-") as scratch:
+        cwd=cwd or scratch
+        effect={"executable":executable,"sha256":executable_hash,"cwd":cwd,
+                "grant":g["name"],"grant_version":g["updated_at"],
+                "cwd_grant":g.get("cwd_grant_id"),"env_hash":provider_dispatch.execution.args_hash(env),
+                "request":request}
         try:
-            parsed = json.loads(out)
-        except Exception:
-            parsed = None
-    perm = _permission_error(err + out)
-    result = {"command": cmd, "cwd": cwd, "exit_code": code, "timed_out": timed_out, "wall_s": wall, "stdout": out, "stderr": err, "json": parsed, "kind": kind}
-    ok = code == 0 and not timed_out
-    if perm:
-        result["code"], result["remedy"] = perm
-    verification = f"real process exit code {code} in {wall}s; stdout {len(out)}B stderr {len(err)}B" + ("; timed out" if timed_out else "")
-    receipt = receipts.close_receipt(rid, "succeeded" if ok else "failed", verification,
-                                     detail=json.dumps({k: v for k, v in result.items() if k not in {"stdout", "stderr", "json"}}, default=str)[:3000],
-                                     error=None if ok else (f"{perm[0]}: {perm[1]}" if perm else (err or f"exit {code}")[:500]))
-    return {"ok": ok, "result": result, "error": None if ok else (f"{perm[0]}: {perm[1]}" if perm else (err.strip() or f"exit code {code}")[:800]),
-            "verification": verification, "receipt": receipt}
+            with provider_dispatch.dispatch("software.run",target,request,effect,session_id,
+                                            direct=direct,mutating=effective_mutating,approved=approved) as rid:
+                cmd = [executable, *args]
+                if want_json and "--json" not in args and "--help" not in args and _supports_json(executable, env):
+                    cmd = [executable, "--json", *args]  # Click root-group option: must precede the subcommand (e.g. `--json macro list`)
+                started = time.perf_counter()
+                try:
+                    r = subprocess.run(cmd, capture_output=True, text=True, timeout=max(1, min(int(timeout_s), 120)), env=env, cwd=cwd, stdin=subprocess.DEVNULL)
+                    timed_out = False
+                    code, out, err = r.returncode, _bounded(r.stdout), _bounded(r.stderr)
+                except subprocess.TimeoutExpired as exc:
+                    timed_out = True
+                    code, out, err = -1, _bounded((exc.stdout or b"").decode() if isinstance(exc.stdout, bytes) else (exc.stdout or "")), "timeout"
+                wall = round(time.perf_counter() - started, 2)
+                parsed = None
+                if out.strip().startswith(("{", "[")):
+                    try:
+                        parsed = json.loads(out)
+                    except Exception:
+                        parsed = None
+                perm = _permission_error(err + out)
+                result = {"command": cmd, "cwd": cwd, "exit_code": code, "timed_out": timed_out, "wall_s": wall, "stdout": out, "stderr": err, "json": parsed, "kind": kind}
+                ok = code == 0 and not timed_out
+                if perm:
+                    result["code"], result["remedy"] = perm
+                verification = f"real process exit code {code} in {wall}s; stdout {len(out)}B stderr {len(err)}B" + ("; timed out" if timed_out else "")
+                receipt = receipts.close_receipt(rid, "succeeded" if ok else "failed", verification,
+                                                 detail=json.dumps({k: v for k, v in result.items() if k not in {"stdout", "stderr", "json"}}, default=str)[:3000],
+                                                 error=None if ok else (f"{perm[0]}: {perm[1]}" if perm else (err or f"exit {code}")[:500]))
+                return {"ok": ok, "result": result, "error": None if ok else (f"{perm[0]}: {perm[1]}" if perm else (err.strip() or f"exit code {code}")[:800]),
+                        "verification": verification, "receipt": receipt}
+        except PermissionError as exc:
+            return blocked(str(exc),"COGNITIVE_SCOPE_DENIED")
 
 
 # ----------------------------------------------------------------------------------------

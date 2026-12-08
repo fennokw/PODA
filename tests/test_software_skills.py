@@ -61,29 +61,29 @@ def test_classification():
 
 
 def test_run_requires_enable_then_allows_read_only(fake_repo):
-    out = software.run("demo", ["info"])
+    out = software.run("demo", ["info"], direct=True)
     assert not out["ok"] and out["code"] == "NOT_ENABLED" and out["receipt"]["outcome"] == "blocked"
     software.set_grant("demo", enabled=True, allow_mutating=False)
     software._CACHE["catalog"] = None
-    out = software.run("demo", ["info"])
+    out = software.run("demo", ["info"], direct=True)
     assert out["ok"] and out["result"]["json"] == {"ok": True, "name": "demo"} and out["receipt"]["outcome"] == "succeeded"
     assert "--json" in out["result"]["command"]
 
 
 def test_mutating_blocked_without_flag_and_approval(fake_repo):
     software.set_grant("demo", enabled=True, allow_mutating=False); software._CACHE["catalog"] = None
-    out = software.run("demo", ["export", "x"], approved=True)
+    out = software.run("demo", ["export", "x"], approved=True, direct=True)
     assert out["code"] == "MUTATING_NOT_ALLOWED"
     software.set_grant("demo", enabled=True, allow_mutating=True); software._CACHE["catalog"] = None
-    out = software.run("demo", ["export", "x"], approved=False)
+    out = software.run("demo", ["export", "x"], approved=False, direct=True)
     assert out["code"] == "APPROVAL_REQUIRED"
-    out = software.run("demo", ["export", "x"], approved=True)
+    out = software.run("demo", ["export", "x"], approved=True, direct=True)
     assert out["ok"] and out["receipt"]["outcome"] == "succeeded"
 
 
 def test_permission_error_is_coded(fake_repo):
     software.set_grant("demo", enabled=True, allow_mutating=True); software._CACHE["catalog"] = None
-    out = software.run("demo", ["fail"], approved=True)
+    out = software.run("demo", ["fail"], approved=True, direct=True)
     assert not out["ok"] and out["result"]["code"] == "MACOS_ACCESSIBILITY_REQUIRED" and "Accessibility" in out["result"]["remedy"]
     assert out["receipt"]["outcome"] == "failed"
 
@@ -128,3 +128,19 @@ def test_endpoints(client, fake_repo):
     assert client.get("/software/receipts").json()["receipts"][0]["tool"].startswith("software_")
     assert client.delete("/software/demo/grant").json()["revoked"] is True
     assert client.get("/software").json()["capability"]["can_drive_software"] is False
+
+
+def test_provider_requires_exact_dispatch_and_records_parent(fake_repo):
+    from poda_app.agent import tools
+    from poda_app.runtime.db import connect
+    software.set_grant("demo",enabled=True)
+    software._CACHE["catalog"]=None
+    software.refresh_tools()
+    assert software.run("demo",["info"])["code"]=="COGNITIVE_SCOPE_DENIED"
+    result=tools.execute_direct("software_query",{"name":"demo","args":["info"]})
+    assert result["receipt"]["outcome"]=="succeeded"
+    conn=connect()
+    try:
+        child=conn.execute("SELECT p.operation,c.state,c.mutating FROM brain_provider_dispatches p JOIN brain_dispatch_contracts c ON c.receipt_id=p.receipt_id WHERE p.parent_receipt_id=?",(result["receipt"]["id"],)).fetchone()
+        assert tuple(child)==("software.run","dispatched",0)
+    finally:conn.close()
