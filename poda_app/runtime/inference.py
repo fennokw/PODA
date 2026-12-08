@@ -661,3 +661,32 @@ def compare_brain_adapter(model,record,prompt):
                 "quality_assessment":"requires user review; difference alone is not improvement"}
     finally:
         _chat.lock.release()
+
+def compare_brain_checkpoint(model,path,metadata,prompt):
+    """Identical decoding against original and separate patched GGUF."""
+    from ..brain import neural
+    if not _chat.lock.acquire(blocking=False):raise InferenceError("The chat model is busy")
+    try:
+        _chat.stop()
+        prefs=settings();binary=llama_install.executable(prefs["backend"])
+        if not binary:raise InferenceError("Local llama.cpp unavailable")
+        item=neural.model_item(model)
+        if neural.fingerprint(item["path"])!=metadata["base_sha256"] or neural.fingerprint(path)!=metadata["edited_sha256"]:
+            raise InferenceError("Checkpoint fingerprint changed")
+        context=min(int(prefs["context_limit"]),2048);results=[]
+        for checkpoint in (item["path"],path):
+            worker=None;began=time.perf_counter()
+            try:
+                worker=_chat._spawn(binary,{**item,"path":str(checkpoint)},context,("brain-patch",secrets.token_hex(8)),"none",prefs,None)
+                payload=_payload([{"role":"user","content":prompt}],model,{"temperature":0.,"num_predict":128},None,False,None,False)
+                payload["seed"]=42
+                count=_count_prompt(worker,payload)
+                if count is not None and count+256>context:raise ContextOverflow(count,context)
+                response=next(_complete_sync(payload,worker,120))
+                results.append({"text":response["message"].get("content",""),"prompt_tokens":response.get("prompt_eval_count"),
+                  "output_tokens":response.get("eval_count"),"elapsed_ms":round((time.perf_counter()-began)*1000,2)})
+            finally:
+                if worker:worker.close()
+        return {"baseline":results[0],"patched":results[1],"output_changed":results[0]["text"]!=results[1]["text"],
+          "seed":42,"temperature":0,"base_sha256":metadata["base_sha256"],"edited_sha256":metadata["edited_sha256"],"deployed":False}
+    finally:_chat.lock.release()

@@ -327,3 +327,36 @@ def brain_neighborhood(response:Response,node_id:str=Query(...,max_length=512),l
     try:
         with closing(connect()) as db:return topology.neighborhood(db,node_id,limit)
     except KeyError as exc:raise HTTPException(404,str(exc)) from exc
+
+from . import patches
+class PatchRequest(BaseModel):
+    model_id:str
+    base_sha256:str=Field(pattern="^[a-f0-9]{64}$")
+    tensor:str=Field(min_length=1,max_length=256)
+    index:int=Field(ge=0)
+    delta:float=Field(ge=-1,le=1)
+    consent:bool=False
+
+@router.get("/patches")
+def brain_patches(response:Response):
+    response.headers["Cache-Control"]="no-store"
+    with closing(connect()) as db:return {"patches":patches.list_patches(db)}
+
+@router.post("/patches")
+def brain_patch_create(body:PatchRequest):
+    try:return patches.create(**body.model_dump())
+    except (ValueError,OSError) as exc:raise HTTPException(409,str(exc)) from exc
+
+class PatchEvaluation(BaseModel):
+    prompt:str=Field(min_length=1,max_length=2000)
+
+@router.post("/patches/{identifier}/evaluate")
+def brain_patch_evaluate(identifier:str,body:PatchEvaluation):
+    from ..runtime.inference import InferenceError
+    try:return patches.evaluate(identifier,body.prompt)
+    except (ValueError,OSError,InferenceError) as exc:raise HTTPException(409,str(exc)) from exc
+
+@router.delete("/patches/{identifier}")
+def brain_patch_discard(identifier:str):
+    try:return patches.discard(identifier)
+    except (ValueError,OSError) as exc:raise HTTPException(409,str(exc)) from exc

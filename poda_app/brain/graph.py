@@ -91,6 +91,11 @@ def temporal_scope(text, now=None, zone=None):
         local = now
     day=local.date()
     low=text.casefold()
+    if re.search(r"\blast week\b",low):
+        day-=timedelta(days=day.weekday()+7)
+        start=datetime.combine(day,datetime.min.time(),tzinfo=local.tzinfo)
+        end=start+timedelta(days=7)
+        return [start.astimezone(timezone.utc).isoformat(),end.astimezone(timezone.utc).isoformat()]
     if re.search(r"\byesterday\b",low):
         day-=timedelta(days=1)
     elif match:=re.search(r"\blast (monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b",low):

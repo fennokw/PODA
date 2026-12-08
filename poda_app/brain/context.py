@@ -23,7 +23,7 @@ def episode_boost(row, evidence):
     return min(.22,.8*max(evidence.get(row.get('source_message_id'),0.),evidence.get(row.get('response_message_id'),0.)))
 
 
-HISTORY=re.compile(r"\b(?:remember|recall|previous(?:ly)?|earlier|last time|we discussed|yesterday|last (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|before (?:that|this|i asked)|unfinished|what did we work on)\b",re.I)
+HISTORY=re.compile(r"\b(?:remember|recall|previous(?:ly)?|earlier|last time|we discussed|yesterday|last week|last (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|before (?:that|this|i asked)|unfinished|what did we work on)\b",re.I)
 RESUME=re.compile(r"\b(?:resume|continue|finish|pick up|retry)\b",re.I)
 LIVE=re.compile(r"\b(?:email|emails|e-mail|inbox|mailbox|unread|newsletter|notion|calendar|schedule|agenda|workload|tasks?|assignments?|deadlines?|time estimate|study plan|connected|connect to|capabilities|can you access|can you connect)\b",re.I)
 

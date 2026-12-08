@@ -25,10 +25,16 @@
           if(own!==generation)return;
           const fragment=document.createDocumentFragment();
           for(const event of page.events){
+            const detail=el('div',{}), inspect=el('button',{class:'btn btn-sm'},'Related evidence'), revisions=el('button',{class:'btn btn-sm'},'Prior revisions');
+            inspect.onclick=async()=>{try{const d=await api('/brain/neighborhood?node_id='+encodeURIComponent('event:'+event.id));detail.replaceChildren(el('pre',{class:'json'},JSON.stringify(d,null,2)));}catch(e){detail.replaceChildren(errorNode(e));}};
+            revisions.onclick=async()=>{try{const d=await api('/brain/events/'+encodeURIComponent(event.id)+'/revisions');detail.replaceChildren(el('pre',{class:'json'},JSON.stringify(d,null,2)));}catch(e){detail.replaceChildren(errorNode(e));}};
+            const forget=el('button',{class:'btn btn-sm'},'Forget experience');
+            forget.disabled=event.state==='deleted'||event.role.startsWith('tool_');
+            forget.onclick=async()=>{if(!await confirmDialog({title:'Forget this experience?',body:'Deletes the retained source and its linked derived copies. Backup files and external exports are not removed. This cannot be undone in Brain.',confirmLabel:'Forget'}))return;try{await api('/brain/events/'+encodeURIComponent(event.id)+'/forget',{method:'POST',body:{confirm:true}});await load(true);}catch(e){detail.replaceChildren(errorNode(e));}};
             fragment.append(el('article',{class:'notice',style:{margin:'8px 0'}},
               el('div',{class:'mono small'},'#'+event.sequence_no+' · '+event.role+' · '+event.occurred_at+' · '+event.completion_state),
               el('div',{class:'faint small'},'Previous: '+(event.previous_event_id||'-')+' · Next: '+(event.next_event_id||'-')),
-              el('div',{style:{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}},event.content??'[Deleted or unavailable]')));
+              el('div',{style:{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}},event.content??'[Deleted or unavailable]'),el('div',{class:'row'},inspect,revisions,forget),detail));
           }
           entries.prepend(fragment);cursor=page.before;older.disabled=!cursor;
         }catch(err){if(own===generation)entries.append(errorNode(err));}
@@ -209,6 +215,56 @@
         }
       }catch(e){body.replaceChildren(errorNode(e));}
     }await refresh();
+  };
+
+  $('#brainExperiments').onclick=async()=>{
+    const body=modal('Isolated neural experiments');
+    try{
+      const [f,p,n,l]=await Promise.all([api('/brain/features'),api('/brain/patches'),api('/brain/neural'),api('/brain/learning')]);
+      const proc=el('select',{class:'input','aria-label':'Approved source procedure'},...l.procedures.filter(x=>x.state==='approved').map(x=>el('option',{value:x.id},x.content.slice(0,100))));
+      const source=el('input',{class:'input',placeholder:'Local Llama safetensors directory'});
+      const sha=el('input',{class:'input',placeholder:'Source fingerprint'});
+      const hash=el('button',{class:'btn'},'Fingerprint source');
+      const layer=el('input',{class:'input',type:'number',min:0,value:0,'aria-label':'Transformer layer'});
+      const strength=el('input',{class:'input',type:'number',min:-2,max:2,step:.1,value:1,'aria-label':'Intervention strength'});
+      const positive=el('textarea',{class:'input',placeholder:'Positive examples, one per line (at least 2)'});
+      const negative=el('textarea',{class:'input',placeholder:'Contrast examples, one per line (at least 2)'});
+      const heldout=el('textarea',{class:'input',placeholder:'Distinct held-out prompts, one per line (at least 2)'});
+      const run=el('button',{class:'btn btn-primary'},'Measure residual-stream intervention');
+      const out=el('div',{});
+      const lines=v=>v.value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+      hash.onclick=async()=>{try{sha.value=(await api('/brain/training/source-fingerprint?path='+encodeURIComponent(source.value))).sha256;}catch(e){out.replaceChildren(errorNode(e));}};
+      run.disabled=!f.capability.supported||!proc.options.length;
+      run.onclick=async()=>{if(!await confirmDialog({title:'Run local feature experiment?',body:'Prompts are temporarily materialized in a private directory. Use nonsecret data only. The original model remains frozen. This can occupy the local inference slot.',confirmLabel:'Run'}))return;
+        run.disabled=true;try{const data=await api('/brain/features',{method:'POST',body:{procedure_id:proc.value,source:source.value,source_sha256:sha.value,layer:Number(layer.value),strength:Number(strength.value),positive:lines(positive),negative:lines(negative),heldout:lines(heldout),consent:true}});out.replaceChildren(el('pre',{class:'json'},JSON.stringify(data,null,2)));}catch(e){out.replaceChildren(errorNode(e));}finally{run.disabled=false;}};
+      const model=el('select',{class:'input','aria-label':'GGUF base'},...n.models.map(x=>el('option',{value:x.id},x.label)));
+      const base=el('input',{class:'input',placeholder:'Base SHA-256'});
+      const tensor=el('input',{class:'input',placeholder:'Exact F32/F16 tensor name'});
+      const index=el('input',{class:'input',type:'number',min:0,value:0,'aria-label':'Flat parameter index'});
+      const delta=el('input',{class:'input',type:'number',step:.001,min:-1,max:1,value:.01,'aria-label':'Parameter delta'});
+      const inspect=el('button',{class:'btn'},'Inspect base tensors');
+      const patch=el('button',{class:'btn btn-primary'},'Create separate checkpoint');
+      const result=el('div',{});
+      const list=el('div',{});
+      async function refreshPatches(){
+        const d=await api('/brain/patches');list.replaceChildren();
+        for(const x of d.patches){
+          const detail=el('div',{}), prompt=el('textarea',{class:'input',placeholder:'Nonsecret comparison prompt'});
+          const evaluate=el('button',{class:'btn'},'Compare original vs patched'),discard=el('button',{class:'btn'},'Discard experimental copy');
+          evaluate.disabled=discard.disabled=x.state==='discarded';
+          evaluate.onclick=async()=>{evaluate.disabled=true;try{detail.replaceChildren(el('pre',{class:'json'},JSON.stringify(await api('/brain/patches/'+x.id+'/evaluate',{method:'POST',body:{prompt:prompt.value}}),null,2)));}catch(e){detail.replaceChildren(errorNode(e));}finally{evaluate.disabled=false;}};
+          discard.onclick=async()=>{if(await confirmDialog({title:'Remove experimental copy?',body:'The original checkpoint is unaffected.',confirmLabel:'Discard'})){try{await api('/brain/patches/'+x.id,{method:'DELETE'});await refreshPatches();}catch(e){detail.replaceChildren(errorNode(e));}}};
+          list.append(el('article',{class:'notice'},el('strong',{},x.model_id+' · '+x.state),el('pre',{class:'json'},JSON.stringify(JSON.parse(x.metadata_json),null,2)),x.evaluation_json?el('pre',{class:'json'},x.evaluation_json):null,prompt,evaluate,discard,detail));
+        }
+      }
+      inspect.onclick=async()=>{try{const d=await api('/brain/neural/inspect?model_id='+encodeURIComponent(model.value));base.value=d.base_sha256;result.replaceChildren(el('pre',{class:'json'},JSON.stringify(d.tensors,null,2)));}catch(e){result.replaceChildren(errorNode(e));}};
+      patch.disabled=!n.capability.supported||!model.options.length;
+      patch.onclick=async()=>{if(!await confirmDialog({title:'Create edited checkpoint copy?',body:'This uses disk space for a full separate GGUF and changes one numeric parameter. It never overwrites or deploys the original.',confirmLabel:'Create copy'}))return;
+        patch.disabled=true;try{result.replaceChildren(el('pre',{class:'json'},JSON.stringify(await api('/brain/patches',{method:'POST',body:{model_id:model.value,base_sha256:base.value,tensor:tensor.value,index:Number(index.value),delta:Number(delta.value),consent:true}}),null,2)));await refreshPatches();}catch(e){result.replaceChildren(errorNode(e));}finally{patch.disabled=false;}};
+      body.append(el('h3',{},'Contrastive activation steering'),el('p',{class:'muted small'},'Measures a real hidden-state direction and held-out next-token logit changes. It does not establish semantic localization or deploy a new model.'),proc,source,sha,hash,layer,strength,positive,negative,heldout,run,out,
+        el('details',{},el('summary',{},'Recorded feature experiments'),el('pre',{class:'json'},JSON.stringify(f.experiments,null,2))),el('h3',{},'Numerical checkpoint editing'),model,inspect,base,tensor,index,delta,patch,result,list);
+      await refreshPatches();
+    }catch(e){body.replaceChildren(errorNode(e));}
   };
 })();
 
