@@ -63,6 +63,11 @@ def permits(proposal):
             path=Path(args.get("path",""))
             root=path.parent.parent if path.parent.name=="scripts" else path.parent
             return bool(target and native.project_folder_matches(target,root.name))
+        from .verification_capabilities import master_approval
+        scope=native.active_session(owner)
+        if scope and scope.get("bundle") not in native._DELEGATION_BLOCKED_APPS and scope.get("bundle") not in native.TCC_BUNDLES:
+            if master_approval(name,scope,args):
+                return True
         return native.delegation_allowed(owner,step,plan.get("message",""),master=True)
     return all(step.get("tool") in LOCAL_TOOLS for step in steps)
 
