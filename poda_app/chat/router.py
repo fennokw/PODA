@@ -243,7 +243,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
     selected_plugin = None
     # Resolve history before plugin/folder routing or any project mutation.
     cognition = await asyncio.to_thread(brain_context.resolve, req.message, task_message, session_id,
-        use_memory=req.use_memory, ephemeral=ephemeral, zone=unattended_timezone)
+        use_memory=req.use_memory, ephemeral=ephemeral, zone=unattended_timezone, classify=not bool(req.practice or previous_proposal))
     if not ephemeral and not previous_proposal and not (resume_hint or {}).get("block"):
         task_message, selected_plugin = await asyncio.to_thread(plugins.resolve, task_message)
     folder_reply = ""
@@ -316,7 +316,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
     if task_message and not ephemeral and not previous_proposal and not selected_plugin and not req.practice and req.session_id and not resume_hint:
         from ..agent.native_routing import resolve_followup
         from .. import computer_use as native_context
-        resolved = resolve_followup(task_message, cognition.user_turns)
+        resolved = resolve_followup(task_message, cognition.user_turns) if not (cognition.classification or {}).get("unresolved") else task_message
         if resolved != task_message and await asyncio.to_thread(native_context.intent, resolved, session_id):
             task_message = resolved
     schedule_review = bool(ephemeral and unattended_timezone and
@@ -763,7 +763,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                         workflow_mode="research" if selected_plugin and selected_plugin.name == "web" else discussion_mode,
                         allowed_tools=set(selected_plugin.tools) if selected_plugin else None,
                         tool_guard=selected_plugin.guard if selected_plugin else None,
-                        require_tool_attempt=bool(selected_plugin), native_requested=native_requested)
+                        require_tool_attempt=bool(selected_plugin), native_requested=native_requested, brain_resolution=cognition)
                 finally:
                     progress.put_nowait(None)
 

@@ -24,7 +24,7 @@ def recent(session_id,exclude_message_id=None,max_messages=12,per_message=950):
         return "[new session]"
     with closing(connect()) as db:
         found=graph.recent(db,session_id,exclude_message_id,limit=max_messages)
-    return "\n\n".join(f'{r["role"]}: {r["content"][:per_message]}' for r in reversed(found)) or "[no previous turns in this session]"
+    return "\n\n".join(f'{r["role"]}: {r["content"][:per_message]}' for r in reversed(found) if r["role"] in {"user","assistant"}) or "[no previous turns in this session]"
 
 
 def for_request(session_id,exclude_message_id,query,work_discussion):
@@ -33,7 +33,7 @@ def for_request(session_id,exclude_message_id,query,work_discussion):
     with closing(connect()) as db:
         latest=graph.recent(db,session_id,exclude_message_id,limit=24)
         if sum(len(r["content"])+15 for r in latest)<=12000 and len(latest)<24:
-            return "\n\n".join(f'{r["role"]}: {r["content"]}' for r in reversed(latest)) or "[no previous turns in this discussion]"
+            return "\n\n".join(f'{r["role"]}: {r["content"]}' for r in reversed(latest) if r["role"] in {"user","assistant"}) or "[no previous turns in this discussion]"
         recent_ids={r["id"] for r in latest[:8]}
         earlier=[r for r in graph.lexical(db,query,session_id,exclude_message_id,limit=24) if r["id"] not in recent_ids][:5]
     earlier.sort(key=lambda r:r["sequence_no"])

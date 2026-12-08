@@ -76,6 +76,8 @@ class Resolution:
     procedures: list | None = None
     active_adapter: dict | None = None
     semantic: dict | None = None
+    classification: dict | None = None
+    observations: list | None = None
 
     def recall(self, provider, limit=12, **options):
         """Use this resolution's exact evidence as semantic activation seeds.
@@ -93,7 +95,7 @@ class Resolution:
 
     def trace(self):
         return {"request_id":self.request_id,"intent":self.intent,"time_scope":self.time_scope,
-                "method":self.method,"event_ids":[r["id"] for r in self.evidence],
+                "method":self.method,"classification":self.classification,"observation_ids":[o["id"] for o in self.observations or []],"event_ids":[r["id"] for r in self.evidence],
                 "scores":[{"id":r["id"],"activation":round(r["activation"],5)} for r in self.evidence],
                 "objective_ids":[p["id"] for p in self.objectives],
                 "active_objective_id":self.objective_id,
@@ -115,6 +117,10 @@ class Resolution:
             entries.append(json.dumps({"approved_procedure":lesson["id"],"version":lesson["version"],"text":lesson["content"][:800]},ensure_ascii=False))
         for p in self.objectives[:4]:
             entries.append(json.dumps({"objective_checkpoint":p["id"],"status":p["status"],"goal":p["goal"],"receipts":p["receipts"][:4]},ensure_ascii=False,default=str))
+        if self.classification:
+            entries.append(json.dumps({"local_reference_classification":self.classification,"interpretation_only":True}))
+        for o in self.observations or []:
+            entries.append(json.dumps({"receipt":o["id"],"tool":o["tool"],"outcome":o["outcome"],"verification":o["verification"],"at":o["started_at"]},ensure_ascii=False,default=str))
         for r in self.evidence:
             entries.append(json.dumps({"event":r["id"],"at":r["occurred_at"],"role":r["role"],"text":r["content"][:650]},ensure_ascii=False,default=str))
         parts=[intro]
@@ -158,7 +164,23 @@ def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=T
                       "temporal+chronological" if scope else "lexical+chronological", (perf_counter()-start)*1000, procedures=procedures)
 
 
-def resolve(original,query,session_id,**kwargs):
+def resolve(original,query,session_id,*, classify=True, **kwargs):
     from ..runtime.db import connect
     with closing(connect()) as db:
-        return resolve_db(db,original,query,session_id,**kwargs)
+        result=resolve_db(db,original,query,session_id,**kwargs)
+        if session_id and not kwargs.get("ephemeral") and kwargs.get("use_memory",True):
+            result.observations=graph.query_rows(db,"""SELECT id,tool,outcome,verification,started_at FROM action_receipts
+                WHERE session_id=? ORDER BY started_at DESC LIMIT 6""",(session_id,))
+    if classify and kwargs.get("use_memory",True) and not kwargs.get("ephemeral"):
+        from .classifier import classify as semantic_classify
+        result.classification=semantic_classify(result)
+        if result.classification:
+            result.method+="+local_classifier"
+            ids=set(result.classification["referents"])
+            # Prioritize validated evidence for the existing deterministic router.
+            # Only user-authored same-stream history can supply executable wording.
+            selected=[r["content"] for r in result.evidence if r["id"] in ids and r["role"]=="user" and r["stream_id"]=="session:"+(session_id or "")]
+            if selected and not result.classification["unresolved"]:
+                result.user_turns=list(dict.fromkeys(selected+result.user_turns))
+            result.evidence.sort(key=lambda r:r["id"] not in ids)
+    return result

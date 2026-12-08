@@ -127,8 +127,12 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
          allowed_tools: set[str] | None = None, unattended_authorizer: Callable[[str, dict], tuple[bool, str]] | None = None,
          tool_guard: Callable[[str, dict], tuple[bool, str]] | None = None,
          execution_context: str = "", require_tool_attempt: bool = False,
-         workflow_mode: str = "", native_requested: bool = False) -> dict[str, Any]:
+         workflow_mode: str = "", native_requested: bool = False, brain_resolution=None) -> dict[str, Any]:
     """Return {needs_tools, steps, rationale, executed:[{step, receipt, result}], flagged:[...], proposal_id|None}."""
+    if brain_resolution is None:
+        from ..brain.context import resolve
+        brain_resolution=resolve(message,message,session_id or "",use_memory=not unattended,ephemeral=unattended,classify=False)
+        recalled_context += "\n"+brain_resolution.prompt(2000)
     if native_requested and not unattended:
         from . import native_workflow
         return native_workflow.plan(message,session_id,profile_model,emit,stop,continuation_of,previous_steps)

@@ -94,6 +94,8 @@ def _authorized(cfg: dict, command: str, tool: str, args: dict) -> tuple[bool, s
 def _answer(command: str, cfg: dict) -> str:
     from ...runtime import capability, inference, models
     from ...agent import orchestrator
+    from ...brain.context import resolve
+    cognition=resolve(command,command,"",use_memory=False,ephemeral=True,classify=False)
     snapshot = capability.sync_ledger()
     allowed = {'notion_agenda'}
     if cfg.get('calendar_create'):
@@ -112,7 +114,7 @@ def _answer(command: str, cfg: dict) -> str:
             return ok, reason
         plan = orchestrator.plan(command, snapshot, recalled_context=context, profile_model=models.registry()['profiles']['balanced']['model'],
                                  unattended=True, allowed_tools=allowed,
-                                 unattended_authorizer=authorize)
+                                 unattended_authorizer=authorize,brain_resolution=cognition)
         results = plan.get('executed') or []
         failures = plan.get('flagged') or []
         creates = [entry for entry in results if entry['step']['tool'] == 'notion_calendar_create']
