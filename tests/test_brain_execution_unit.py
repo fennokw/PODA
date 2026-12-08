@@ -85,3 +85,25 @@ class ExecutionTests(unittest.TestCase):
         self.assertEqual(scheduler.status(self.db,"a")["state"],"running")
         scheduler.finish(self.db,later,False,"unverified",clock)
         self.assertEqual(scheduler.status(self.db,"a")["state"],"blocked")
+
+    def test_scheduler_lease_fencing(self):
+        from poda_app.brain import scheduler
+        from datetime import datetime,timezone,timedelta
+        scheduler.install(self.db)
+        self.db.execute("INSERT INTO brain_objective_criteria VALUES(?,?,?,?,?,?,NULL)",("k","a","fs_read",'{"path":"/test"}',"sha256",'"expected"'))
+        version=execution.seal(self.db,"a",1,True)
+        clock=datetime(2026,12,8,tzinfo=timezone.utc)
+        scheduler.configure(self.db,"a",version,clock.isoformat(),None,60,3,True)
+        job=scheduler.claim(self.db,clock)
+        scheduler.assert_lease(self.db,"a",version,job["lease_token"],clock)
+        with self.assertRaises(ValueError):
+            scheduler.assert_lease(self.db,"a",version+1,job["lease_token"],clock)
+        with self.assertRaises(ValueError):
+            scheduler.assert_lease(self.db,"a",version,job["lease_token"],clock+timedelta(minutes=10))
+        later=scheduler.claim(self.db,clock+timedelta(minutes=11))
+        with self.assertRaises(ValueError):
+            scheduler.assert_lease(self.db,"a",version,job["lease_token"],clock+timedelta(minutes=11))
+        scheduler.assert_lease(self.db,"a",version,later["lease_token"],clock+timedelta(minutes=11))
+        scheduler.cancel(self.db,"a")
+        with self.assertRaises(ValueError):
+            scheduler.assert_lease(self.db,"a",version,later["lease_token"],clock+timedelta(minutes=11))
