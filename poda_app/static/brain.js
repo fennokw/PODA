@@ -84,6 +84,14 @@
           const resume=el("p",{class:"mono small"},"In chat: resume objective "+goal.id);
           apply.disabled=verify.disabled=!editable;
           policy.append(el('label',{},'Priority ',priority),el('label',{},'Requires completed objectives ',deps),apply,el('p',{class:'small'},(goal.blocked_by||[]).length?'Waiting for '+goal.blocked_by.length+' dependencies':'No unfinished dependencies'),el('pre',{class:'json'},JSON.stringify(goal.criteria||[],null,2)),tool,field,path,expected,verify,seal,readback,resume);
+          const hierarchy=el('details',{},el('summary',{},'Objective hierarchy'));
+          const parent=el('select',{},el('option',{value:''},'No parent'),...data.objectives.filter(g=>g.id!==goal.id&&['active','paused','blocked'].includes(g.state)).map(g=>el('option',{value:g.id},g.goal.slice(0,100))));
+          parent.value=goal.parent_id||'';
+          const setParent=el('button',{class:'btn btn-sm'},'Save parent objective');
+          setParent.disabled=!editable;
+          setParent.onclick=async()=>{try{const selected=data.objectives.find(g=>g.id===parent.value);await api('/brain/objectives/'+encodeURIComponent(goal.id)+'/parent',{method:'POST',body:{expected_version:goal.version,parent_id:selected?.id||null,parent_version:selected?.version||null}});await refresh();}catch(e){hierarchy.append(errorNode(e));}};
+          hierarchy.append(el('p',{class:'small'},'A parent cannot execute mutations or verify completion until its child objectives are complete.'),parent,setParent,el('p',{class:'small'},'Children: '+(goal.children||[]).map(id=>data.objectives.find(g=>g.id===id)?.goal||id).join('; ')));
+          policy.append(hierarchy);
           const schedules=el('details',{},el('summary',{},'Scheduled execution and verification'));
           const base='/brain/objectives/'+encodeURIComponent(goal.id);
           const iso=input=>{if(!input.value)throw new Error('Choose a local date and time');return new Date(input.value).toISOString();};
