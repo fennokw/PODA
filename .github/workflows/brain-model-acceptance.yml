@@ -10,13 +10,18 @@ on:
       - poda_app/brain/training_worker.py
       - poda_app/brain/checkpoint_identity.py
       - poda_app/brain/adapter_quality.py
+      - poda_app/runtime/inference.py
       - .github/workflows/brain-model-acceptance.yml
 permissions:
   contents: read
 jobs:
   real-local-model:
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        format: [f16, Q4_K_M]
     env:
       PODA_DB_KEY_HEX: '0000000000000000000000000000000000000000000000000000000000000001'
       HF_HUB_DISABLE_TELEMETRY: '1'
@@ -39,10 +44,10 @@ jobs:
           python - <<'PY'
           import os
           from huggingface_hub import snapshot_download
-          snapshot_download(repo_id="HuggingFaceTB/SmolLM2-135M-Instruct",
-              revision="12fd25f77366fa6b3b4b768ec3050bf629380bac",
+          snapshot_download(repo_id="HuggingFaceTB/SmolLM2-1.7B-Instruct",
+              revision="31b70e2e869a7173562077fd711b654946d38674",
               local_dir=os.environ["RUNNER_TEMP"]+"/public-model",
-              allow_patterns=["config.json","generation_config.json","model.safetensors","tokenizer.json","tokenizer_config.json","special_tokens_map.json","merges.txt","vocab.json"])
+              allow_patterns=["config.json","generation_config.json","*.safetensors","model.safetensors.index.json","tokenizer.json","tokenizer_config.json","special_tokens_map.json","merges.txt","vocab.json"])
           from poda_app.runtime import llama_install
           llama_install.install()
           PY
@@ -53,10 +58,18 @@ jobs:
           export PODA_TRAINING_CONVERTER="$RUNNER_TEMP/llama.cpp/convert_hf_to_gguf.py"
           export PODA_TRAINING_CONVERTER_SHA256="$(shasum -a 256 "$PODA_TRAINING_CONVERTER" | cut -d ' ' -f 1)"
           export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
-          python tools/brain_real_model_acceptance.py --source "$RUNNER_TEMP/public-model" --gguf "$RUNNER_TEMP/public-model-f16.gguf" --report "$RUNNER_TEMP/brain-model-report.json"
+          gguf="$RUNNER_TEMP/public-model-f16.gguf"
+          if [ "${{ matrix.format }}" != f16 ]; then
+            export PODA_TRAINING_QUANTIZER="$(python -c 'from poda_app.runtime import llama_install; print(llama_install.executable(tool="llama-quantize").resolve())')"
+            export PODA_TRAINING_QUANTIZER_SHA256="$(shasum -a 256 "$PODA_TRAINING_QUANTIZER" | cut -d ' ' -f 1)"
+            quantized="$RUNNER_TEMP/public-model-${{ matrix.format }}.gguf"
+            /usr/bin/sandbox-exec -p '(version 1) (allow default) (deny network*)' "$PODA_TRAINING_QUANTIZER" "$gguf" "$quantized" "${{ matrix.format }}" 1
+            gguf="$quantized"
+          fi
+          python tools/brain_real_model_acceptance.py --source "$RUNNER_TEMP/public-model" --gguf "$gguf" --cycles 2 --report "$RUNNER_TEMP/brain-model-report.json"
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: actual-model-acceptance-report
+          name: actual-model-acceptance-report-${{ matrix.format }}
           path: ${{ runner.temp }}/brain-model-report.json
           if-no-files-found: warn
