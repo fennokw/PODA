@@ -959,7 +959,7 @@ def _visual_once(key,objective,read_only=False,attempt=0):
     proposal=parse_visual_proposal(raw)
     refined_control=False
     # Capability-based refinement: the model can request a second look at any
-    # small control; an unchanged prior target can also trigger refinement.
+    # small control before input; stalled targets remain subject to recovery.
     # No app bundle, task vocabulary, or vendor-specific icon is privileged.
     from .agent.native_routing import needs_visual_refinement
     if not read_only and s["mode"]=="graphical" and needs_visual_refinement(proposal,shot.get("progress",[])):

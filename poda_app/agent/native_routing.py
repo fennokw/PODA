@@ -155,10 +155,10 @@ def needs_visual_refinement(proposal,progress):
     if proposal.get("action")!="click" or type(proposal.get("target_id")) is int:return False
     x,y=proposal.get("x"),proposal.get("y")
     if not all(type(v) in (int,float) and .01<v<.99 for v in (x,y)):return False
-    if proposal.get("refine") is True:return True
+    if proposal.get("refine") is not True:return False
     for old in (progress or [])[-3:]:
         if old.get("changed") or old.get("target_tiles_changed") or old.get("ocr_changed"):continue
         if old.get("gesture",old.get("action"))!="click":continue
         ox,oy=old.get("x"),old.get("y")
-        if type(ox) in (int,float) and type(oy) in (int,float) and abs(x-ox)<.035 and abs(y-oy)<.035:return True
-    return False
+        if type(ox) in (int,float) and type(oy) in (int,float) and abs(x-ox)<.035 and abs(y-oy)<.035:return False
+    return True

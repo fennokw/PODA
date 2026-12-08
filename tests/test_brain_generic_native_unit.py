@@ -7,5 +7,7 @@ class GenericNativeTests(unittest.TestCase):
         self.assertTrue(needs_visual_refinement(p,[]))
         self.assertFalse(needs_visual_refinement({**p,"target_id":0},[]))
         self.assertFalse(needs_visual_refinement({**p,"action":"done"},[]))
-        self.assertTrue(needs_visual_refinement({**p,"refine":False},[{"action":"click","x":.51,"y":.6,"changed":False}]))
+        self.assertFalse(needs_visual_refinement({**p,"refine":False},[{"action":"click","x":.51,"y":.6,"changed":False}]))
+        self.assertFalse(needs_visual_refinement(p,[{"action":"click","x":.51,"y":.6,"changed":False}]))
+        self.assertTrue(needs_visual_refinement(p,[{"action":"click","x":.2,"y":.6,"changed":False}]))
         self.assertFalse(needs_visual_refinement({**p,"refine":False},[{"action":"click","x":.51,"y":.6,"changed":True}]))
