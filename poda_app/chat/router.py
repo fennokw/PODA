@@ -291,6 +291,16 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
         if (prior and artifacts.requested_name(prior) and not gate.is_capability_query(prior)
                 and not gate.requested_action_intents(prior)):
             task_message = prior
+    # Resolve explicit native retries/launcher clarifications before saving this
+    # turn and before generic planning. Only previous user turns in this chat
+    # can supply the objective; assistant-generated commands cannot grant access.
+    if not ephemeral and not previous_proposal and not selected_plugin and not req.practice and req.session_id:
+        from ..agent.native_routing import resolve_followup
+        from .. import computer_use as native_context
+        prior_turns=await asyncio.to_thread(working_context.recent_user_requests,session_id)
+        resolved=resolve_followup(task_message,prior_turns)
+        if resolved!=task_message and await asyncio.to_thread(native_context.intent,resolved,session_id):
+            task_message=resolved
     lineage = await asyncio.to_thread(orchestrator.workflow_lineage, previous_proposal) if req.resume_workflow else []
     previous_steps = [step for checkpoint in lineage
                       for step in (checkpoint["plan"].get("previous_steps") or []) +

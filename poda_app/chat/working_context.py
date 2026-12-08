@@ -77,3 +77,13 @@ def for_request(session_id: str | None, exclude_message_id: str | None,
     blocks.append("Latest turns from this Work Discussion:")
     blocks.extend(f'{turn["role"]}: {turn["content"][:950]}' for turn in latest)
     return "\n\n".join(blocks)
+
+
+def recent_user_requests(session_id: str, limit: int = 12) -> list[str]:
+    """Newest-first, same-chat, user-authored requests only."""
+    db = connect()
+    try:
+        found = rows(db, "SELECT content FROM messages WHERE session_id=? AND role='user' ORDER BY rowid DESC LIMIT ?", (session_id, max(1, min(limit, 24))))
+        return [turn["content"] for turn in found if isinstance(turn["content"], str) and turn["content"].strip()]
+    finally:
+        db.close()
