@@ -43,6 +43,35 @@ def install(db):
     db.execute("INSERT INTO schema_migrations VALUES (?,?)",(VERSION,datetime.now(timezone.utc).isoformat()))
     return True
 
+EXTENDED_VERSION="single-brain-topology-lineage-v2"
+
+def extend(db):
+    """One graph projection, installed after all owning schemas exist."""
+    if db.execute("SELECT 1 FROM schema_migrations WHERE version=?",(EXTENDED_VERSION,)).fetchone():return False
+    nodes=db.execute("SELECT sql FROM sqlite_master WHERE type='view' AND name='brain_node_view'").fetchone()[0]
+    edges=db.execute("SELECT sql FROM sqlite_master WHERE type='view' AND name='brain_edge_view'").fetchone()[0]
+    db.execute("DROP VIEW brain_edge_view")
+    db.execute("DROP VIEW brain_node_view")
+    db.execute(nodes+"""
+        UNION ALL SELECT 'training:'||id,'training_job',state,created_at,state FROM brain_training_jobs
+        UNION ALL SELECT 'example:'||id,'training_example',split,created_at,'reviewed' FROM brain_training_examples
+        UNION ALL SELECT 'plan-job:'||proposal_id,'scheduled_plan',state,due_at,state FROM brain_plan_jobs
+        UNION ALL SELECT 'verify-job:'||objective_id,'scheduled_verification',state,due_at,state FROM brain_verification_jobs
+    """)
+    db.execute(edges+"""
+        UNION ALL SELECT 'objective:'||parent_id,'objective:'||child_id,'SUBGOAL',1.0 FROM brain_objective_hierarchy
+        UNION ALL SELECT 'objective:'||objective_id,'objective:'||requires_id,'REQUIRES',1.0 FROM brain_objective_dependencies
+        UNION ALL SELECT 'objective:'||objective_id,'plan-job:'||proposal_id,'SCHEDULED_EXECUTION',1.0 FROM brain_plan_jobs
+        UNION ALL SELECT 'plan-job:'||proposal_id,'proposal:'||proposal_id,'EXACT_PLAN',1.0 FROM brain_plan_jobs
+        UNION ALL SELECT 'objective:'||objective_id,'verify-job:'||objective_id,'SCHEDULED_VERIFICATION',1.0 FROM brain_verification_jobs
+        UNION ALL SELECT 'training:'||id,'procedure:'||procedure_id,'TRAINING_SOURCE',1.0 FROM brain_training_jobs
+        UNION ALL SELECT 'training:'||job_id,'example:'||example_id,'TRAINING_LINEAGE',1.0 FROM brain_training_lineage
+        UNION ALL SELECT 'example:'||id,'procedure:'||procedure_id,'EVIDENCED_BY',1.0 FROM brain_training_examples
+        UNION ALL SELECT 'adapter:'||adapter_id,'training:'||id,'TRAINED_FROM',1.0 FROM brain_training_jobs WHERE adapter_id IS NOT NULL
+    """)
+    db.execute("INSERT INTO schema_migrations VALUES (?,?)",(EXTENDED_VERSION,datetime.now(timezone.utc).isoformat()))
+    return True
+
 def neighborhood(db,node_id,limit=64):
     from .graph import query_rows
     node=query_rows(db,"SELECT * FROM brain_node_view WHERE node_id=?",(node_id,))
@@ -64,6 +93,11 @@ def detail(db,node_id):
         "objective":"SELECT o.*,e.content FROM brain_objectives o JOIN brain_experience_view e ON e.id=o.id WHERE o.id=?",
         "procedure":"SELECT p.*,e.content FROM brain_procedures p JOIN brain_experience_view e ON e.id=p.id WHERE p.id=?",
         "receipt":"SELECT id,tool,outcome,verification,started_at FROM action_receipts WHERE id=?",
+        "adapter":"SELECT id,model_id,base_sha256,adapter_sha256,procedure_id,state,version,evaluation_json,created_at FROM brain_adapters WHERE id=?",
+        "training":"SELECT id,procedure_id,model_id,base_sha256,source_sha256,state,metrics_json,adapter_id,created_at,updated_at FROM brain_training_jobs WHERE id=?",
+        "example":"SELECT id,procedure_id,input,target,split,group_id,created_at FROM brain_training_examples WHERE id=?",
+        "plan-job":"SELECT proposal_id,objective_id,objective_version,state,due_at,deadline,last_result FROM brain_plan_jobs WHERE proposal_id=?",
+        "verify-job":"SELECT objective_id,objective_version,state,due_at,deadline,attempts,last_result FROM brain_verification_jobs WHERE objective_id=?",
     }.get(kind)
     if not sql:return None
     records=query_rows(db,sql,(key,))
@@ -71,8 +105,9 @@ def detail(db,node_id):
         from . import consolidation
         records[0]["workflow_evidence"]=consolidation.evidence(db,key)
     if records and kind=="objective":
-        from . import progress
+        from . import progress,execution
         records[0].update(progress.details(db,key))
+        records[0].update(execution.policy(db,key))
     return records[0] if records else None
 
 def overlay(db,legacy,regions):
@@ -81,7 +116,7 @@ def overlay(db,legacy,regions):
     import hashlib,json
     nodes=query_rows(db,"""SELECT 'event:'||id AS node_id,'experience' AS kind,role AS label,occurred_at AS created_at,state AS trust
        FROM brain_events WHERE state!='deleted' ORDER BY rowid DESC LIMIT 60""")
-    for kind,n in (("objective",20),("procedure",15),("observation",15),("objective_checkpoint",10),("entity",15),("fact",15),("adapter",8),("feature_experiment",5)):
+    for kind,n in (("objective",20),("procedure",15),("observation",15),("objective_checkpoint",10),("entity",15),("fact",15),("adapter",8),("training_job",8),("scheduled_plan",8),("scheduled_verification",8),("feature_experiment",5)):
         nodes.extend(query_rows(db,"SELECT * FROM brain_node_view WHERE kind=? ORDER BY created_at DESC LIMIT ?",(kind,n)))
     coords={"memory:"+n["id"]:[float(n.get(k) or 0) for k in ("x","y","z")] for n in legacy}
     coords.update({"region:"+n["id"]:[float(n[k]) for k in ("x","y","z")] for n in regions})
