@@ -306,20 +306,37 @@ def notion_query(req: QueryRequest) -> dict[str, Any]:
 
 @router.post("/notion/pages")
 def notion_create_page(req: CreatePageRequest) -> dict[str, Any]:
+    from ...brain import execution
+    from ...agent import receipts
     try:
         from .client import NotionClient
         cfg = mapping.require_write("insert")
         payload: dict[str, Any] = {"parent": {"type": "data_source_id", "data_source_id": cfg["data_source_id"]}, "properties": req.properties}
         if req.children:
             payload["children"] = req.children
-        page = NotionClient().create_page(payload)
+        client = NotionClient()
+        with execution.connector_ui_dispatch("notion.create_page", cfg["data_source_id"], payload) as rid:
+            page = client.create_page(payload)
+            verified = False
+            try:
+                if page.get("id"):
+                    after = service.normalize_page(mapping.page_in_source(client, page["id"], cfg["data_source_id"]))
+                    verified = not req.children and mapping.event_matches(after, req.properties)
+            except (NotionError, ValueError, KeyError, TypeError):
+                pass
+            receipt = receipts.close_receipt(rid, "success" if verified else "unverified",
+                "re-read-after-write" if verified else None, "Notion page creation; inspect unverified effects before retrying")
     except NotionError as exc:
         raise _http(exc)
-    return {"created": True, "page": service.normalize_page(page), "raw_id": page.get("id")}
+    except ValueError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    return {"created": True, "page": service.normalize_page(page), "raw_id": page.get("id"), "verified": verified, "receipt": receipt}
 
 
 @router.patch("/notion/pages/{page_id}")
 def notion_update_page(page_id: str, req: UpdatePageRequest) -> dict[str, Any]:
+    from ...brain import execution
+    from ...agent import receipts
     try:
         from .client import NotionClient
         payload: dict[str, Any] = {"properties": req.properties}
@@ -328,10 +345,23 @@ def notion_update_page(page_id: str, req: UpdatePageRequest) -> dict[str, Any]:
         cfg = mapping.require_write("update")
         client = NotionClient()
         mapping.page_in_source(client, page_id, cfg["data_source_id"])
-        page = client.update_page(page_id, payload)
+        args = {"page_id": page_id, "data_source_id": cfg["data_source_id"], "payload": payload}
+        with execution.connector_ui_dispatch("notion.update_page", page_id, args) as rid:
+            page = client.update_page(page_id, payload)
+            verified = False
+            try:
+                after = mapping.page_in_source(client, page_id, cfg["data_source_id"])
+                verified = mapping.event_matches(service.normalize_page(after), req.properties) and (
+                    req.in_trash is None or bool(after.get("in_trash") or after.get("archived")) == req.in_trash)
+            except (NotionError, ValueError, KeyError, TypeError):
+                pass
+            receipt = receipts.close_receipt(rid, "success" if verified else "unverified",
+                "re-read-after-write" if verified else None, "Notion page update; inspect unverified effects before retrying")
     except NotionError as exc:
         raise _http(exc)
-    return {"updated": True, "page": service.normalize_page(page), "raw_id": page.get("id")}
+    except ValueError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    return {"updated": True, "page": service.normalize_page(page), "raw_id": page.get("id"), "verified": verified, "receipt": receipt}
 
 
 @router.post("/notion/events/propose")
@@ -414,11 +444,19 @@ def change_commitment(page_id: str, req: CommitmentChange) -> dict[str, Any]:
             item_types.validate_changes(props.get(names.get("type") or "Type"), {"commitment":req.commitment}, props.get(names.get("source") or "Import Source"))
         except ValueError as exc:
             raise HTTPException(422, detail=str(exc)) from exc
-        client.update_page(page_id, {"properties":{"Commitment":{"select":({"name":req.commitment} if req.commitment else None)}}})
-        after = client.page(page_id)
-        verified = normalize_page(after).get("properties",{}).get("Commitment") == req.commitment
-        if not verified:
-            raise HTTPException(502, detail="Notion update was not verified after re-reading.")
-        return {"updated":True,"verified":True,"commitment":req.commitment,"last_edited_time":after.get("last_edited_time")}
+        from ...brain import execution
+        from ...agent import receipts
+        args = {"page_id": page_id, "data_source_id": cfg["data_source_id"], "commitment": req.commitment, "expected_last_edited_time": req.expected_last_edited_time}
+        with execution.connector_ui_dispatch("notion.change_commitment", page_id, args) as rid:
+            client.update_page(page_id, {"properties":{"Commitment":{"select":({"name":req.commitment} if req.commitment else None)}}})
+            after = mapping.page_in_source(client, page_id, cfg["data_source_id"])
+            verified = normalize_page(after).get("properties",{}).get("Commitment") == req.commitment
+            receipt = receipts.close_receipt(rid, "success" if verified else "unverified",
+                "re-read-after-write" if verified else None, "Notion commitment change")
+            if not verified:
+                raise HTTPException(502, detail="Notion update was not verified after re-reading.")
+            return {"updated":True,"verified":True,"commitment":req.commitment,"last_edited_time":after.get("last_edited_time"),"receipt":receipt}
     except NotionError as exc:
         raise _http(exc)
+    except ValueError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
