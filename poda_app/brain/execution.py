@@ -23,6 +23,15 @@ def install(db):
         objective_id TEXT NOT NULL REFERENCES brain_objectives(id) ON DELETE CASCADE,
         requires_id TEXT NOT NULL REFERENCES brain_objectives(id) ON DELETE CASCADE,
         PRIMARY KEY(objective_id,requires_id),CHECK(objective_id!=requires_id))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS brain_objective_hierarchy(
+        child_id TEXT PRIMARY KEY REFERENCES brain_objectives(id) ON DELETE CASCADE,
+        parent_id TEXT NOT NULL REFERENCES brain_objectives(id) ON DELETE CASCADE,
+        CHECK(child_id!=parent_id))""")
+    db.execute("CREATE INDEX IF NOT EXISTS brain_objective_children ON brain_objective_hierarchy(parent_id)")
+    db.execute("""CREATE VIEW IF NOT EXISTS brain_objective_requirements AS
+        SELECT objective_id,requires_id FROM brain_objective_dependencies
+        UNION SELECT parent_id,child_id FROM brain_objective_hierarchy""")
+    db.execute("INSERT OR IGNORE INTO schema_migrations VALUES('single-brain-hierarchy-v1',?)",(objectives.now(),))
     db.execute("""CREATE TABLE IF NOT EXISTS brain_objective_policy(
         objective_id TEXT PRIMARY KEY REFERENCES brain_objectives(id) ON DELETE CASCADE,
         priority INTEGER NOT NULL DEFAULT 0 CHECK(priority BETWEEN -10 AND 10))""")
@@ -83,7 +92,7 @@ def compatible(db,goal,session):
 
 def blockers(db,goal):
     if not installed(db):return []
-    return [r[0] for r in db.execute("""SELECT d.requires_id FROM brain_objective_dependencies d
+    return [r[0] for r in db.execute("""SELECT d.requires_id FROM brain_objective_requirements d
         JOIN brain_objectives o ON o.id=d.requires_id WHERE d.objective_id=? AND o.state!='completed'
         ORDER BY d.requires_id""",(goal,))]
 
@@ -95,13 +104,37 @@ def configure(db,goal,version,priority,dependencies):
     for dep in deps:
         if not db.execute("SELECT 1 FROM brain_objectives WHERE id=?",(dep,)).fetchone():raise ValueError("Unknown dependency")
         cycle=db.execute("""WITH RECURSIVE upstream(id) AS (
-           SELECT ? UNION SELECT d.requires_id FROM brain_objective_dependencies d JOIN upstream u ON d.objective_id=u.id
+           SELECT ? UNION SELECT d.requires_id FROM brain_objective_requirements d JOIN upstream u ON d.objective_id=u.id
         ) SELECT 1 FROM upstream WHERE id=?""",(dep,goal)).fetchone()
         if cycle:raise ValueError("Dependency cycle")
     if db.execute("UPDATE brain_objectives SET version=version+1,updated_at=? WHERE id=? AND version=?",(objectives.now(),goal,version)).rowcount!=1:raise ValueError("Objective revision changed")
     db.execute("INSERT OR REPLACE INTO brain_objective_policy VALUES(?,?)",(goal,priority))
     db.execute("DELETE FROM brain_objective_dependencies WHERE objective_id=?",(goal,))
     db.executemany("INSERT INTO brain_objective_dependencies VALUES(?,?)",[(goal,d) for d in deps])
+    return version+1
+
+def configure_parent(db,child,version,parent,parent_version=None):
+    """Relate existing user-authored goals without creating any execution grant."""
+    current=db.execute("SELECT version,state FROM brain_objectives WHERE id=?",(child,)).fetchone()
+    if not current or current[0]!=version or current[1] in progress.TERMINAL:
+        raise ValueError("Child revision changed or is terminal")
+    previous=db.execute("SELECT parent_id FROM brain_objective_hierarchy WHERE child_id=?",(child,)).fetchone()
+    old=previous[0] if previous else None
+    if old==parent:return version
+    for pid in {p for p in (old,parent) if p}:
+        row=db.execute("SELECT version,state FROM brain_objectives WHERE id=?",(pid,)).fetchone()
+        if not row or row[1] in progress.TERMINAL or (pid==parent and row[0]!=parent_version):
+            raise ValueError("Parent revision changed or is terminal")
+    if parent:
+        cycle=db.execute("""WITH RECURSIVE upstream(id) AS (
+          SELECT ? UNION SELECT d.requires_id FROM brain_objective_requirements d JOIN upstream u ON d.objective_id=u.id
+          ) SELECT 1 FROM upstream WHERE id=?""",(child,parent)).fetchone()
+        if cycle:raise ValueError("Objective hierarchy would create a dependency cycle")
+    db.execute("DELETE FROM brain_objective_hierarchy WHERE child_id=?",(child,))
+    if parent:db.execute("INSERT INTO brain_objective_hierarchy VALUES (?,?)",(child,parent))
+    for identifier in {p for p in (child,old,parent) if p}:
+        db.execute("UPDATE brain_objectives SET version=version+1,updated_at=? WHERE id=?",(objectives.now(),identifier))
+        db.execute("UPDATE brain_objective_criteria SET receipt_id=NULL WHERE objective_id=?",(identifier,))
     return version+1
 
 def policy(db,goal):
@@ -111,7 +144,8 @@ def policy(db,goal):
     sealed=db.execute("SELECT sealed FROM brain_objective_review WHERE objective_id=?",(goal,)).fetchone()
     from .scheduler import status as schedule_status
     from .plan_jobs import status as plan_status
-    return {"schedule":schedule_status(db,goal),"scheduled_plans":plan_status(db,goal),"criteria_sealed":bool(sealed and sealed[0]),"priority":p[0] if p else 0,"dependencies":[r[0] for r in db.execute("SELECT requires_id FROM brain_objective_dependencies WHERE objective_id=?",(goal,))],
+    parent=db.execute("SELECT parent_id FROM brain_objective_hierarchy WHERE child_id=?",(goal,)).fetchone()
+    return {"parent_id":parent[0] if parent else None,"children":[r[0] for r in db.execute("SELECT child_id FROM brain_objective_hierarchy WHERE parent_id=? ORDER BY child_id",(goal,))],"schedule":schedule_status(db,goal),"scheduled_plans":plan_status(db,goal),"criteria_sealed":bool(sealed and sealed[0]),"priority":p[0] if p else 0,"dependencies":[r[0] for r in db.execute("SELECT requires_id FROM brain_objective_dependencies WHERE objective_id=?",(goal,))],
             "blocked_by":blockers(db,goal),"criteria":query_rows(db,"SELECT * FROM brain_objective_criteria WHERE objective_id=? ORDER BY rowid",(goal,))}
 
 def ready(db,session=None):
