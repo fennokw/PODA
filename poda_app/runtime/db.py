@@ -10,6 +10,8 @@ Design:
 from __future__ import annotations
 
 import json
+import re
+import uuid
 import os
 import shutil
 import sqlite3
@@ -490,6 +492,49 @@ def set_setting(key: str, value: str, conn=None) -> None:
             conn.close()
 
 
+def encrypted_migration_snapshot(conn, destination: Path, key: str) -> Path:
+    """Export directly from SQLCipher into SQLCipher, never via plaintext.
+
+    The backup uses the same local DB key. Restore only offline while PODA
+    is stopped, keeping the key and the current database as separate backups.
+    """
+    if not sqlcipher_available() or not isinstance(key,str) or not re.fullmatch(r"[0-9a-fA-F]{64}",key):
+        raise RuntimeError("Encrypted migration backup requires a valid local SQLCipher key")
+    destination=Path(destination)
+    if destination.exists():
+        raise FileExistsError(destination)
+    destination.parent.mkdir(parents=True,exist_ok=True)
+    temp=destination.with_name(destination.name+"."+uuid.uuid4().hex+".partial")
+    attached=False
+    try:
+        fd=os.open(temp,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
+        os.close(fd)
+        conn.execute("ATTACH DATABASE ? AS brain_backup KEY \"x'"+key+"'\"", (str(temp),))
+        attached=True
+        conn.execute("SELECT sqlcipher_export('brain_backup')").fetchone()
+        conn.execute("DETACH DATABASE brain_backup")
+        attached=False
+        check=_raw_connect(temp,key)
+        try:
+            if check.execute("PRAGMA integrity_check").fetchone()[0]!="ok":
+                raise RuntimeError("Migration backup integrity check failed")
+            source={r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            copied={r[0] for r in check.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if not source.issubset(copied):
+                raise RuntimeError("Migration backup missing tables")
+        finally:
+            check.close()
+        if file_is_plaintext(temp) is not False:
+            raise RuntimeError("Migration backup is not encrypted")
+        os.replace(temp,destination)
+        return destination
+    finally:
+        if attached:
+            conn.execute("DETACH DATABASE brain_backup")
+        if temp.exists():
+            temp.unlink()
+
+
 def init_database() -> dict[str, Any]:
     """Startup entrypoint: migrate encryption if possible, then apply schema migrations."""
     config.ensure_dirs()
@@ -502,8 +547,21 @@ def init_database() -> dict[str, Any]:
         report["encryption"] = migrate_plaintext_to_encrypted()
     conn = connect()
     try:
-        report["schema"] = init_schema(conn)
-        conn.commit()
+        # Snapshot a real legacy database before any schema write. New DBs
+        # and explicit plaintext test profiles do not need this backup.
+        if encryption_enabled() and conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages'").fetchone():
+            has_markers=conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'").fetchone()
+            versions={r[0] for r in conn.execute("SELECT version FROM schema_migrations")} if has_markers else set()
+            if not {"single-brain-experiences-v1","single-brain-context-v1","single-brain-objectives-v1","single-brain-learning-v1","single-brain-associations-v1","single-brain-neural-v1"}.issubset(versions):
+                destination=config.BACKUP_DIR / ("pre-single-brain-"+datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")+"-"+uuid.uuid4().hex[:8]+".sqlcipher")
+                report["brain_migration_backup"]=str(encrypted_migration_snapshot(conn,destination,db_key()))
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            report["schema"] = init_schema(conn)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
     finally:
         conn.close()
     report["encryption_status"] = encryption_status()

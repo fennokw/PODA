@@ -83,6 +83,29 @@ class ContextTests(unittest.TestCase):
         self.assertLess(second["c"],first["c"])
         self.assertLessEqual(sum(second.values()),1.000001)
 
+    def test_semantic_provider_uses_exact_context_evidence(self):
+        self.msg("source","Use the custom launcher")
+        self.msg("question","Launch it again")
+        r=context.resolve_db(self.db,"Launch it again","Launch it again","s",request_id="question")
+        def provider(query,limit,**kwargs):
+            seed=context.RECALL_EVIDENCE.get()
+            self.assertIn("source",seed)
+            self.assertNotIn("question",seed)
+            linked={"id":"memory-a","source_message_id":"source"}
+            stale={"id":"stale","source_message_id":"source","superseded_by":"new"}
+            boost=context.episode_boost(linked,seed)
+            self.assertGreater(boost,0)
+            self.assertEqual(context.episode_boost(stale,seed),0)
+            return {"results":[{**linked,"score":boost,"factors":{"episode_boost":boost}}]}
+        r.recall(provider)
+        self.assertIsNone(context.RECALL_EVIDENCE.get())
+        self.assertEqual(r.trace()["semantic_nodes"][0]["source_message_id"],"source")
+        def failed(*args,**kwargs):
+            raise RuntimeError("provider failed")
+        with self.assertRaises(RuntimeError):
+            r.recall(failed)
+        self.assertIsNone(context.RECALL_EVIDENCE.get())
+
     def test_timezone_dst(self):
         now=datetime(2026,3,9,12,tzinfo=ZoneInfo("America/New_York"))
         self.assertEqual(graph.temporal_scope("yesterday",now),["2026-03-08T05:00:00+00:00","2026-03-09T04:00:00+00:00"])

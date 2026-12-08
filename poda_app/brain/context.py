@@ -7,11 +7,21 @@ historical text is automatically turned into an action by this resolver.
 from __future__ import annotations
 from dataclasses import dataclass
 from contextlib import closing
+from contextvars import ContextVar
 import json
 import re
 from time import perf_counter
 
 from . import graph
+
+RECALL_EVIDENCE=ContextVar('brain_recall_evidence',default=None)
+
+
+def episode_boost(row, evidence):
+    if not evidence or row.get('superseded_by') or row.get('valid_until'):
+        return 0.
+    return min(.22,.8*max(evidence.get(row.get('source_message_id'),0.),evidence.get(row.get('response_message_id'),0.)))
+
 
 HISTORY=re.compile(r"\b(?:remember|recall|previous(?:ly)?|earlier|last time|we discussed|yesterday|last (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|before (?:that|this|i asked)|unfinished|what did we work on)\b",re.I)
 RESUME=re.compile(r"\b(?:resume|continue|finish|pick up|retry)\b",re.I)
@@ -65,6 +75,21 @@ class Resolution:
     objective_id: str | None = None
     procedures: list | None = None
     active_adapter: dict | None = None
+    semantic: dict | None = None
+
+    def recall(self, provider, limit=12, **options):
+        """Use this resolution's exact evidence as semantic activation seeds.
+
+        ContextVar is request-local (including concurrent worker threads) and
+        reset even when the provider raises. Standalone memory APIs retain
+        their compatibility behavior without inheriting another request.
+        """
+        token=RECALL_EVIDENCE.set({r['id']:r['activation'] for r in self.evidence})
+        try:
+            self.semantic=provider(self.query,limit,**options)
+            return self.semantic
+        finally:
+            RECALL_EVIDENCE.reset(token)
 
     def trace(self):
         return {"request_id":self.request_id,"intent":self.intent,"time_scope":self.time_scope,
@@ -74,6 +99,7 @@ class Resolution:
                 "active_objective_id":self.objective_id,
                 "procedure_ids":[p["id"] for p in self.procedures or []],
                 "active_adapter":self.active_adapter,
+                "semantic_nodes":[{"id":r.get("id"),"score":r.get("score"),"source_message_id":r.get("source_message_id"),"response_message_id":r.get("response_message_id"),"factors":r.get("factors",{})} for r in (self.semantic or {}).get("results",[])[:14]],
                 "receipt_ids":[r["id"] for p in self.objectives for r in p["receipts"]],
                 "requires_state_refresh":self.intent=="resume",
                 "semantic_enabled":self.semantic_enabled,"elapsed_ms":round(self.elapsed_ms,2)}

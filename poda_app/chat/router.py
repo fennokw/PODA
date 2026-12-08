@@ -612,7 +612,10 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
         if not direct and cognition.semantic_enabled:
             yield frame("status", {"message": "recalling", "model": model})
             depth = "deep" if req.thinking_level == "deep" else "auto"
-            recalled = await asyncio.to_thread(lambda: retrieval.recall(task_message, 12, depth=depth, thinking_level=req.thinking_level))
+            cognition.query=task_message
+            recalled = await asyncio.to_thread(cognition.recall,retrieval.recall,12,depth=depth,thinking_level=req.thinking_level)
+            if not ephemeral:
+                yield frame("brain_context",cognition.trace())
             yield frame("recall", {"mode": recalled.get("mode"), "weights": recalled.get("weights"), "depth_used": recalled.get("depth_used", depth),
                                  "in_depth_loaded": recalled.get("in_depth_loaded", depth == "deep"), "surfaces": recalled.get("surfaces", []), "knowledge_facts": recalled.get("knowledge_facts", []), "graph_ms": recalled.get("graph_ms"),
                                  "results": [{k: r.get(k) for k in ("id", "title", "provenance", "score", "factors", "parent_id", "memory_kind", "speaker", "source_message_id",

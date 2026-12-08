@@ -190,6 +190,8 @@ def recall(query: str, limit: int = 18, conn=None, depth: str = "auto", thinking
                     total += w
                 geo_scores[nid] = weighted / total if total else 0.0
         geo_default = (sum(geo_scores.values()) / len(geo_scores)) if geo_scores else 0.0
+        from ..brain.context import RECALL_EVIDENCE, episode_boost
+        evidence=RECALL_EVIDENCE.get()
         scored: dict[str, tuple[float, dict[str, Any]]] = {}
         for nid, row in node_rows.items():
             is_surface = row["node_type"] == "surface"
@@ -219,7 +221,8 @@ def recall(query: str, limit: int = 18, conn=None, depth: str = "auto", thinking
             base = weight_text * text_signal + weight_geo * geo
             provenance_penalty = (1.0 - provenance_weight) * 0.25
             hindsight_boost = (0.20 / (1+enhanced_ids.index(nid))) if nid in enhanced_ids else 0.0
-            final = base + trigger + hindsight_boost + 0.04 * importance + 0.03 * recency - provenance_penalty
+            episodic=episode_boost(row,evidence)
+            final = base + trigger + hindsight_boost + episodic + 0.04 * importance + 0.03 * recency - provenance_penalty
             if superseded:
                 final -= 0.15
             if final <= 0.0:
@@ -227,7 +230,7 @@ def recall(query: str, limit: int = 18, conn=None, depth: str = "auto", thinking
             scored[nid] = (final, {"text_cosine": round(text_cos, 3), "self_cosine": round(self_cos, 3), "unified_context": round(unified, 3), "surface_score": round(surf_score, 3),
                                    "surface_id": sid, "lexical_bm25": round(lex, 3), "geometry_cosine": round(geo, 3), "trigger_boost": round(trigger, 3),
                                    "provenance_weight": provenance_weight, "provenance_penalty": round(provenance_penalty, 3), "importance": round(importance, 2),
-                                   "recency": round(recency, 3), "hindsight_boost":round(hindsight_boost,3), "superseded": superseded, "geometry_estimated": geo_estimated, "provenance": provenance})
+                                   "recency": round(recency, 3), "episode_boost":round(episodic,6), "hindsight_boost":round(hindsight_boost,3), "superseded": superseded, "geometry_estimated": geo_estimated, "provenance": provenance})
         # Existing semantic scores seed the common graph. Actual committed links
         # propagate influence; do not revive superseded/inhibited candidates.
         from ..brain.graph import semantic_activation
