@@ -221,3 +221,57 @@ def brain_region_rename(identifier:str,body:RegionEdit):
         with closing(connect()) as db,db:regions.rename(db,identifier,body.expected_revision,body.label,body.locked)
     except ValueError as exc:raise HTTPException(409,str(exc)) from exc
     return {"revision":body.expected_revision+1}
+
+
+from . import training
+
+@router.get("/training")
+def brain_training_status(response:Response):
+    response.headers["Cache-Control"]="no-store"
+    with closing(connect()) as db:return training.status(db)
+
+class TrainingExample(BaseModel):
+    procedure_id:str
+    input:str=Field(min_length=1,max_length=1200)
+    target:str=Field(min_length=1,max_length=1200)
+    split:str
+    group:str=Field(min_length=1,max_length=120)
+    consent:bool=False
+
+@router.post("/training/examples")
+def brain_training_example(body:TrainingExample):
+    try:
+        with closing(connect()) as db,db:return {"id":training.add_example(db,body.procedure_id,body.input,body.target,body.split,body.group,body.consent)}
+    except (ValueError,OSError) as exc:raise HTTPException(409,str(exc)) from exc
+
+@router.delete("/training/examples/{identifier}")
+def brain_training_delete_example(identifier:str):
+    with closing(connect()) as db,db:
+        db.execute("DELETE FROM brain_training_examples WHERE id=?",(identifier,))
+    return {"deleted":True}
+
+@router.get("/training/source-fingerprint")
+def brain_training_fingerprint(path:str=Query(...,max_length=4096)):
+    try:return {"sha256":training.source_hash(path)}
+    except (ValueError,OSError) as exc:raise HTTPException(409,str(exc)) from exc
+
+class TrainingStart(BaseModel):
+    procedure_id:str
+    model_id:str
+    base_sha256:str=Field(pattern="^[a-f0-9]{64}$")
+    source:str=Field(max_length=4096)
+    source_sha256:str=Field(pattern="^[a-f0-9]{64}$")
+    steps:int=Field(ge=1,le=200)
+    consent:bool=False
+
+@router.post("/training/start")
+def brain_training_start(body:TrainingStart):
+    try:
+        with closing(connect()) as db,db:
+            return {"id":training.stage(db,body.procedure_id,body.model_id,body.base_sha256,body.source,body.source_sha256,body.steps,body.consent)}
+    except (ValueError,OSError) as exc:raise HTTPException(409,str(exc)) from exc
+
+@router.post("/training/{identifier}/cancel")
+def brain_training_cancel(identifier:str):
+    with closing(connect()) as db,db:training.cancel(db,identifier)
+    return {"cancel_requested":True}

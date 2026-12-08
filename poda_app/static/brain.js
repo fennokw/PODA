@@ -132,7 +132,7 @@
         register.disabled=!data.capability.supported||!proc.options.length||!select.options.length;
         register.onclick=async()=>{if(!(await confirmDialog({title:'Register experimental adapter?',body:'Only register adapters whose source and base checkpoint you trust. Encrypted at rest; llama.cpp must temporarily materialize the artifact in a private file while loading. The file is removed after verification.',confirmLabel:'Register'})))return;
           register.disabled=true;try{await api('/brain/neural/register',{method:'POST',body:{model_id:select.value,base_sha256:fingerprint.value,procedure_id:proc.value,adapter_path:path.value,confirm_local_artifact:true}});await refresh();}catch(e){output.replaceChildren(errorNode(e));register.disabled=false;}};
-        body.replaceChildren(el('p',{class:'muted small'},'Actual local LoRA loading and comparison, not graph-weight editing. Training and feature steering are not implemented. Deployment only affects matching ordinary replies, not tools.'),el('pre',{class:'json'},JSON.stringify(data.capability,null,2)),select,inspect,fingerprint,path,proc,register,output);
+        body.replaceChildren(el('p',{class:'muted small'},'Actual local LoRA loading and comparison, not graph-weight editing. Optional local training is available in Training; feature steering remains experimental. Deployment only affects matching ordinary replies, not tools.'),el('pre',{class:'json'},JSON.stringify(data.capability,null,2)),select,inspect,fingerprint,path,proc,register,output);
         for(const a of data.adapters){
           const detail=el('div',{}),prompt=el('textarea',{class:'input',placeholder:'Non-sensitive evaluation prompt',rows:3});
           const compare=el('button',{class:'btn'},'Run actual baseline vs adapter');
@@ -170,7 +170,48 @@
       }catch(e){body.replaceChildren(errorNode(e));}
     }await refresh();
   };
+  $('#brainTraining').onclick=async()=>{
+    const body=modal('Local neural training');
+    async function refresh(){
+      try{
+        const [data,learn,neural]=await Promise.all([api('/brain/training'),api('/brain/learning'),api('/brain/neural')]);
+        const proc=el('select',{class:'input','aria-label':'Approved source procedure'},...learn.procedures.filter(p=>p.state==='approved').map(p=>el('option',{value:p.id},p.content.slice(0,100))));
+        const model=el('select',{class:'input','aria-label':'Installed Llama base'},...neural.models.map(m=>el('option',{value:m.id},m.label)));
+        const input=el('textarea',{class:'input',placeholder:'Reviewed input prompt'});
+        const target=el('textarea',{class:'input',placeholder:'Verified expected answer'});
+        const split=el('select',{class:'input','aria-label':'Dataset split'},...['train','eval','control'].map(s=>el('option',{value:s},s)));
+        const group=el('input',{class:'input',placeholder:'Independent example group'});
+        const add=el('button',{class:'btn'},'Approve training example');
+        const source=el('input',{class:'input',placeholder:'Absolute local source checkpoint directory'});
+        const srcSha=el('input',{class:'input',placeholder:'Source SHA-256'});
+        const baseSha=el('input',{class:'input',placeholder:'Installed GGUF SHA-256'});
+        const steps=el('input',{class:'input',type:'number',min:1,max:200,value:30,'aria-label':'Training steps'});
+        const hash=el('button',{class:'btn'},'Inspect source / base fingerprints');
+        const run=el('button',{class:'btn btn-primary'},'Queue actual local training');
+        const out=el('div',{});
+        add.onclick=async()=>{if(!(await confirmDialog({title:'Approve this training example?',body:'Confirm the expected answer is verified and you consent to local training on this text. Do not include secrets.',confirmLabel:'Approve'})))return;
+          try{await api('/brain/training/examples',{method:'POST',body:{procedure_id:proc.value,input:input.value,target:target.value,split:split.value,group:group.value,consent:true}});await refresh();}catch(e){out.replaceChildren(errorNode(e));}};
+        hash.onclick=async()=>{try{const [s,b]=await Promise.all([api('/brain/training/source-fingerprint?path='+encodeURIComponent(source.value)),api('/brain/neural/inspect?model_id='+encodeURIComponent(model.value))]);srcSha.value=s.sha256;baseSha.value=b.base_sha256;}catch(e){out.replaceChildren(errorNode(e));}};
+        run.disabled=!data.capability.supported||!proc.options.length;
+        run.onclick=async()=>{if(!(await confirmDialog({title:'Start local gradient training?',body:'Confirm source checkpoint matches the installed GGUF. Approved examples and numerical artifacts will temporarily exist in a private local directory while training, then be cleaned up. Training uses a network-denied worker; chat inference may be busy. Do not use sensitive data without disk encryption.',confirmLabel:'Queue training'})))return;
+          try{await api('/brain/training/start',{method:'POST',body:{procedure_id:proc.value,model_id:model.value,base_sha256:baseSha.value,source:source.value,source_sha256:srcSha.value,steps:Number(steps.value),consent:true}});await refresh();}catch(e){out.replaceChildren(errorNode(e));}};
+        const reload=el('button',{class:'btn'},'Refresh jobs');reload.onclick=refresh;
+        body.replaceChildren(el('p',{class:'muted small'},'Actual gradient updates on a small local Llama model. A successful job creates a candidate GGUF LoRA, never an automatically deployed model. Held-out and control losses must pass; evaluate actual GGUF output in Neural before deployment.'),el('pre',{class:'json'},JSON.stringify(data.capability,null,2)),proc,input,target,split,group,add,model,source,srcSha,baseSha,steps,hash,run,reload,out);
+        for(const e of data.examples){
+          const del=el('button',{class:'btn btn-sm'},'Remove example / retire dependent adapters');
+          del.onclick=async()=>{if(await confirmDialog({title:'Remove training example?',body:'Dependent adapters are retired. This cannot guarantee erasure from backups or separately exported files.',confirmLabel:'Remove'})){await api('/brain/training/examples/'+e.id,{method:'DELETE'});await refresh();}};
+          body.append(el('article',{class:'notice'},el('strong',{},e.split+' · '+e.group_id),el('p',{},e.input),el('p',{},e.target),del));
+        }
+        for(const j of data.jobs){
+          const cancel=el('button',{class:'btn'},'Cancel');cancel.disabled=!['queued','running'].includes(j.state);
+          cancel.onclick=async()=>{await api('/brain/training/'+j.id+'/cancel',{method:'POST'});await refresh();};
+          body.append(el('article',{class:'notice'},el('strong',{},j.state+' · '+j.model_id),el('pre',{class:'json'},JSON.stringify(j,null,2)),cancel));
+        }
+      }catch(e){body.replaceChildren(errorNode(e));}
+    }await refresh();
+  };
 })();
+
 
 
 

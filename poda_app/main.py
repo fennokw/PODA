@@ -74,6 +74,8 @@ async def lifespan(app: FastAPI):
     print(f"[PODA] v{config.VERSION} build {config.BUILD_ID} data={config.DATA_DIR} encryption={STARTUP_REPORT.get('encryption_status', {}).get('database_encrypted_on_disk')}")
     from .brain import learning as brain_learning
     sleep_runner = asyncio.create_task(brain_learning.scheduler(), name="poda-brain-sleep")
+    from .brain import training as brain_training
+    training_runner = asyncio.create_task(brain_training.scheduler(), name="poda-brain-training")
     runner = asyncio.create_task(daily_service.scheduler(), name='poda-daily-scheduler')
     surface_runner = asyncio.create_task(surface.maintenance_scheduler(),name="poda-memory-maintenance")
     memory_runner = asyncio.create_task(background_sync(),name='poda-hindsight-sync')
@@ -83,6 +85,7 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        training_runner.cancel()
         sleep_runner.cancel()
         runner.cancel()
         surface_runner.cancel()
@@ -90,7 +93,7 @@ async def lifespan(app: FastAPI):
         message_runner.cancel()
         notification_runner.cancel()
         capability_runner.cancel()
-        for running in (sleep_runner, runner, surface_runner, memory_runner, message_runner, notification_runner, capability_runner):
+        for running in (training_runner, sleep_runner, runner, surface_runner, memory_runner, message_runner, notification_runner, capability_runner):
             try: await running
             except asyncio.CancelledError: pass
         await asyncio.to_thread(stop_computer_use)

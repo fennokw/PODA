@@ -129,7 +129,7 @@ def capability():
     import sys
     return {"supported":sys.platform=="darwin" and not config.WINDOWS and db.encryption_enabled() and bool(llama_install.executable()),
             "runtime":llama_install.RELEASE,"limit_bytes":MAX_ADAPTER,
-            "training":"not implemented","feature_steering":"not implemented",
+            "training":"optional small Llama local gradient worker; see Learning","feature_steering":"not implemented",
             "direct_weight_editing":"offline F32/F16 copy experiment; not semantic or automatically deployed","tensor_inspection":"GGUF descriptors and F32/F16 samples",
             "notes":"Experimental LoRA; explicit review required. No training provenance is inferred."}
 
@@ -208,6 +208,10 @@ def evaluate(identifier,model_id,prompt):
 def deploy(db,identifier,version,state):
     if state not in {"deployed","retired"}:raise ValueError("Invalid state")
     if state=="deployed":
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_training_jobs'").fetchone():
+            job=db.execute("SELECT state,metrics_json FROM brain_training_jobs WHERE adapter_id=?",(identifier,)).fetchone()
+            if job and (job[0]!="succeeded" or not job[1] or not json.loads(job[1]).get("gate_passed")):
+                raise ValueError("Training evaluation or regression gate did not pass")
         row=db.execute("""SELECT a.evaluation_json FROM brain_adapters a JOIN brain_procedures p ON p.id=a.procedure_id
               WHERE a.id=? AND a.state='evaluated' AND p.state='approved'""",(identifier,)).fetchone()
         if not row or not row[0] or not json.loads(row[0]).get("output_changed"):

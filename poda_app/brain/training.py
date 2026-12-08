@@ -1,0 +1,206 @@
+"""Reviewed encrypted dataset and actual optional local gradient worker.
+
+One job at a time. Training requires explicit temporary-file consent and
+a local small source checkpoint; no download, installation or cloud fallback.
+"""
+from __future__ import annotations
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
+import hashlib
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from threading import Lock
+
+from . import neural
+VERSION="single-brain-training-v1"
+_LOCK=Lock()
+MAX_SOURCE=4*1024**3
+
+def now():return datetime.now(timezone.utc).isoformat()
+
+def install(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS brain_training_examples(
+      id TEXT PRIMARY KEY,procedure_id TEXT NOT NULL REFERENCES brain_procedures(id) ON DELETE CASCADE,
+      input TEXT NOT NULL,target TEXT NOT NULL,split TEXT NOT NULL CHECK(split IN ('train','eval','control')),
+      group_id TEXT NOT NULL,source_hash TEXT NOT NULL,created_at TEXT NOT NULL,
+      UNIQUE(procedure_id,input))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS brain_training_jobs(
+      id TEXT PRIMARY KEY,procedure_id TEXT NOT NULL REFERENCES brain_procedures(id) ON DELETE CASCADE,
+      model_id TEXT NOT NULL,base_sha256 TEXT NOT NULL,source_sha256 TEXT NOT NULL,
+      config_json TEXT NOT NULL,state TEXT NOT NULL,progress_json TEXT,metrics_json TEXT,
+      adapter_id TEXT REFERENCES brain_adapters(id) ON DELETE SET NULL,error TEXT,
+      created_at TEXT NOT NULL,updated_at TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS brain_training_lineage(
+      job_id TEXT NOT NULL REFERENCES brain_training_jobs(id) ON DELETE CASCADE,
+      example_id TEXT NOT NULL REFERENCES brain_training_examples(id) ON DELETE CASCADE,
+      PRIMARY KEY(job_id,example_id))""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS brain_training_example_forget BEFORE DELETE ON brain_training_examples BEGIN
+      UPDATE brain_adapters SET state='retired',version=version+1 WHERE id IN
+      (SELECT j.adapter_id FROM brain_training_jobs j JOIN brain_training_lineage l ON l.job_id=j.id WHERE l.example_id=OLD.id);
+      UPDATE brain_training_jobs SET state='retired',config_json='{}',metrics_json=NULL,progress_json=NULL,error='Source example removed'
+      WHERE id IN (SELECT job_id FROM brain_training_lineage WHERE example_id=OLD.id);
+      END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS brain_training_procedure_retire AFTER UPDATE OF state ON brain_procedures WHEN NEW.state='retired' BEGIN
+      UPDATE brain_training_jobs SET state='retired',config_json='{}',metrics_json=NULL,progress_json=NULL WHERE procedure_id=NEW.id;
+      END""")
+    return bool(db.execute("INSERT OR IGNORE INTO schema_migrations VALUES (?,?)",(VERSION,now())).rowcount)
+
+def available():
+    required=("torch","transformers","safetensors")
+    missing=[x for x in required if importlib.util.find_spec(x) is None]
+    return {"supported":neural.capability()["supported"] and not missing and Path("/usr/bin/sandbox-exec").is_file(),
+            "missing":missing,"architecture":"llama","max_source_bytes":MAX_SOURCE,
+            "description":"Optional PyTorch local gradient training on final attention output projection; small Llama text model only"}
+
+def source_hash(path):
+    path=Path(path).expanduser()
+    if not path.is_absolute() or path.is_symlink() or not path.is_dir():raise ValueError("Choose a local regular source checkpoint directory")
+    relevant=sorted(p for p in path.iterdir() if p.suffix in {".json",".safetensors",".model",".jinja"} or p.name=="tokenizer.model")
+    if not any(p.name=="config.json" for p in relevant) or not any(p.suffix==".safetensors" for p in relevant):raise ValueError("Local config and safetensors are required")
+    if any(p.is_symlink() or not p.is_file() for p in relevant):raise ValueError("Checkpoint contains nonregular files")
+    if sum(p.stat().st_size for p in relevant)>MAX_SOURCE:raise ValueError("Source checkpoint exceeds 4 GiB training limit")
+    h=hashlib.sha256()
+    for p in relevant:
+        h.update(p.name.encode()+b"\0"+neural.fingerprint(p).encode()+b"\n")
+    return h.hexdigest()
+
+def add_example(db,procedure_id,input_text,target,split,group,consent):
+    from ..security.redact import redact_text
+    if not consent:raise ValueError("Explicit training consent is required")
+    if split not in {"train","eval","control"} or not group.strip() or len(group)>120:raise ValueError("Invalid dataset split or group")
+    if not input_text.strip() or not target.strip() or len(input_text)>1200 or len(target)>1200:raise ValueError("Examples must be nonempty and at most 1200 characters each")
+    if redact_text(input_text)!=input_text or redact_text(target)!=target:raise ValueError("Recognized secret in training example")
+    row=db.execute("""SELECT e.content FROM brain_procedures p JOIN brain_experience_view e ON e.id=p.id
+        WHERE p.id=? AND p.state='approved' AND e.role='user' AND e.state!='deleted'""",(procedure_id,)).fetchone()
+    if not row:raise ValueError("Choose an approved user-authored procedure")
+    if db.execute("SELECT 1 FROM brain_training_examples WHERE procedure_id=? AND group_id=? AND split!=?",(procedure_id,group,split)).fetchone():
+        raise ValueError("An evidence group cannot cross dataset splits")
+    identifier=uuid.uuid4().hex
+    db.execute("INSERT INTO brain_training_examples VALUES(?,?,?,?,?,?,?,?)",(identifier,procedure_id,input_text,target,split,group,hashlib.sha256(row[0].encode()).hexdigest(),now()))
+    return identifier
+
+def dataset(db,procedure_id):
+    from .graph import query_rows
+    rows=query_rows(db,"SELECT * FROM brain_training_examples WHERE procedure_id=? ORDER BY created_at,id",(procedure_id,))
+    if len(rows)>100:raise ValueError("Dataset exceeds 100 reviewed examples")
+    counts={k:sum(r["split"]==k for r in rows) for k in ("train","eval","control")}
+    if counts["train"]<2 or counts["eval"]<1 or counts["control"]<1:raise ValueError("At least 2 training, 1 held-out evaluation and 1 regression control examples required")
+    source=db.execute("SELECT content FROM brain_experience_view WHERE id=? AND state!='deleted'",(procedure_id,)).fetchone()
+    if not source or any(r["source_hash"]!=hashlib.sha256(source[0].encode()).hexdigest() for r in rows):raise ValueError("Training source changed; review examples again")
+    return rows
+
+def stage(db,procedure_id,model_id,base_sha,source,source_sha,steps,consent):
+    if not consent or not available()["supported"]:raise ValueError("Optional encrypted local training runtime and explicit temporary-file consent required")
+    if not 1<=steps<=200:raise ValueError("Steps must be between 1 and 200")
+    item=neural.model_item(model_id)
+    if neural.fingerprint(item["path"])!=base_sha or source_hash(source)!=source_sha:raise ValueError("Checkpoint fingerprint mismatch")
+    metadata=neural.inspect_gguf(item["path"])
+    if metadata["metadata"].get("general.architecture")!="llama":raise ValueError("Only standard Llama GGUF is supported")
+    src=Path(source).expanduser().resolve()
+    cfg=json.loads((src/"config.json").read_text())
+    if cfg.get("model_type")!="llama" or cfg.get("auto_map") or cfg.get("num_hidden_layers",0)<1:raise ValueError("Unsupported source architecture")
+    layer=cfg["num_hidden_layers"]-1
+    tensor=next((t for t in metadata["tensors"] if t["name"]==f"blk.{layer}.attn_output.weight"),None)
+    if not tensor or len(tensor["shape"])!=2:raise ValueError("Expected projection is unavailable in installed GGUF")
+    examples=dataset(db,procedure_id)
+    identifier=uuid.uuid4().hex
+    job={"source":str(src),"steps":steps,"seed":42,"rank":4,"learning_rate":.0003,"max_tokens":384,
+         "layers":cfg["num_hidden_layers"],"dimensions":tensor["shape"],"temporary_consent":True,
+         "source_provenance":"User-confirmed equivalent source checkpoint; exact quantized equivalence not established"}
+    db.execute("INSERT INTO brain_training_jobs(id,procedure_id,model_id,base_sha256,source_sha256,config_json,state,created_at,updated_at) VALUES(?,?,?,?,?,?,'queued',?,?)",
+               (identifier,procedure_id,model_id,base_sha,source_sha,json.dumps(job),now(),now()))
+    db.executemany("INSERT INTO brain_training_lineage VALUES(?,?)",[(identifier,e["id"]) for e in examples])
+    return identifier
+
+def status(db):
+    from .graph import query_rows
+    return {"capability":available(),"examples":query_rows(db,"SELECT * FROM brain_training_examples ORDER BY created_at DESC LIMIT 100"),
+            "jobs":query_rows(db,"SELECT id,procedure_id,model_id,state,progress_json,metrics_json,adapter_id,error,created_at,updated_at FROM brain_training_jobs ORDER BY created_at DESC LIMIT 30")}
+
+def cancel(db,id):
+    db.execute("UPDATE brain_training_jobs SET state='cancelled',updated_at=? WHERE id=? AND state IN ('queued','running')",(now(),id))
+
+def next_job():
+    from ..runtime.db import connect
+    from ..runtime import inference
+    if not _LOCK.acquire(blocking=False):return
+    slot=False
+    try:
+        if not available()["supported"]:return
+        # Hold the production inference lease for heavy work; queued chats
+        # do not see trained weights. Users may cancel the worker in Learning.
+        slot=inference._chat.lock.acquire(blocking=False)
+        if not slot:return
+        with closing(connect()) as db,db:
+            row=db.execute("SELECT * FROM brain_training_jobs WHERE state='queued' ORDER BY created_at LIMIT 1").fetchone()
+            if not row:return
+            job=dict(row)
+            if db.execute("UPDATE brain_training_jobs SET state='running',updated_at=? WHERE id=? AND state='queued'",(now(),job["id"])).rowcount!=1:return
+            examples=dataset(db,job["procedure_id"])
+            ids={r[0] for r in db.execute("SELECT example_id FROM brain_training_lineage WHERE job_id=?",(job["id"],))}
+            if ids!={e["id"] for e in examples}:raise ValueError("Dataset changed after staging")
+        inference._chat.stop()
+        cfg=json.loads(job["config_json"])
+        if source_hash(cfg["source"])!=job["source_sha256"]:raise ValueError("Source checkpoint changed")
+        with tempfile.TemporaryDirectory(prefix="poda-brain-train-") as d:
+            root=Path(d);os.chmod(root,0o700)
+            cfg.update({"examples":[{k:e[k] for k in ("input","target","split")} for e in examples],
+                        "progress":str(root/"progress.json"),"metrics":str(root/"metrics.json"),"output":str(root/"adapter.gguf")})
+            path=root/"job.json"
+            with os.fdopen(os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),"w") as f:json.dump(cfg,f)
+            env={**os.environ,"HF_HUB_OFFLINE":"1","TRANSFORMERS_OFFLINE":"1","HF_HUB_DISABLE_TELEMETRY":"1","TOKENIZERS_PARALLELISM":"false","PYTHONDONTWRITEBYTECODE":"1"}
+            worker=Path(__file__).with_name("training_worker.py")
+            proc=subprocess.Popen(["/usr/bin/sandbox-exec","-p","(version 1) (allow default) (deny network*)",sys.executable,str(worker),str(path)],
+                                  cwd=root,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            began=time.monotonic()
+            try:
+                while proc.poll() is None:
+                    with closing(connect()) as db,db:
+                        state=db.execute("SELECT state FROM brain_training_jobs WHERE id=?",(job["id"],)).fetchone()
+                        if not state or state[0]!="running":return
+                        try:
+                            progress=json.loads(Path(cfg["progress"]).read_text())
+                            db.execute("UPDATE brain_training_jobs SET progress_json=?,updated_at=? WHERE id=?",(json.dumps(progress),now(),job["id"]))
+                        except (OSError,ValueError):pass
+                    if time.monotonic()-began>1800:raise RuntimeError("Training time budget exceeded")
+                    time.sleep(1)
+                if proc.returncode!=0:raise RuntimeError("Local trainer failed; check model, optional dependencies and resource budget")
+                metrics=json.loads(Path(cfg["metrics"]).read_text())
+                metrics["elapsed_s"]=round(time.monotonic()-began,3)
+                with closing(connect()) as db,db:
+                    db.execute("BEGIN IMMEDIATE")
+                    state=db.execute("SELECT state FROM brain_training_jobs WHERE id=?",(job["id"],)).fetchone()
+                    if not state or state[0]!="running":return
+                    if ids!={e["id"] for e in dataset(db,job["procedure_id"])}:raise ValueError("Dataset changed")
+                    if source_hash(cfg["source"])!=job["source_sha256"]:raise ValueError("Source checkpoint changed")
+                    adapter=neural.register(db,job["model_id"],job["base_sha256"],job["procedure_id"],cfg["output"])
+                    db.execute("UPDATE brain_training_jobs SET state='succeeded',metrics_json=?,adapter_id=?,updated_at=? WHERE id=?",(json.dumps(metrics),adapter,now(),job["id"]))
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:proc.kill();proc.wait()
+    except Exception as exc:
+        if "job" in locals():
+            with closing(connect()) as db,db:
+                db.execute("UPDATE brain_training_jobs SET state='failed',error=?,updated_at=? WHERE id=? AND state='running'",(type(exc).__name__,now(),job["id"]))
+    finally:
+        if slot:inference._chat.lock.release()
+        _LOCK.release()
+
+async def scheduler():
+    import asyncio
+    from ..runtime.db import connect
+    with closing(connect()) as db,db:
+        db.execute("UPDATE brain_training_jobs SET state='interrupted',error='Restarted before completion',updated_at=? WHERE state='running'",(now(),))
+    while True:
+        await asyncio.sleep(8)
+        await asyncio.to_thread(next_job)
