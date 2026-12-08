@@ -56,6 +56,52 @@ def finalize(db,res,allow_history=True):
 def apply_native_target(res,message,apps):
     """Match exact name only against freshly observed OS records."""
     from ..agent.native_routing import exact_app_name,contextual_app_matches
+    if res and res.unresolved_references:
+        return []
     if res and res.target_label and res.routing_hint=="native_lookup":
         return [a for a in apps if exact_app_name(res.target_label,a) and (not res.target_bundle or a.get("bundle")==res.target_bundle)]
     return contextual_app_matches(message,apps)
+
+
+def native_requested(res,message,session,*,plugin=None,previous=None,ephemeral=False,practice=False,intent=None):
+    """One native routing decision; discovery is a capability, not authority.
+
+    Explicit UI selection and reviewed continuation are stronger than inferred
+    routing. An ambiguous reference may never select a previous application.
+    """
+    if ephemeral or practice or not message or res.unresolved_references:
+        return False
+    if plugin:
+        return plugin=="desktop"
+    if previous:
+        return bool(previous.get("plan",{}).get("native"))
+    if res.refresh_only:
+        return True
+    if res.operation_mode=="answer":
+        return False
+    if res.routing_hint=="native_lookup" and res.target_label:
+        return True
+    from ..agent import native_routing
+    if native_routing.launcher_request(message) or native_routing.project_launcher_name(message):
+        return True
+    if intent is None:
+        from ..computer_use import intent
+    return bool(intent(message,session))
+
+
+def native_followup(res,message,session,*,intent=None):
+    """Resolve explicit retry/launcher clarification using only scoped user evidence."""
+    if res.unresolved_references or res.operation_mode=="answer":
+        return message
+    from ..agent.native_routing import resolve_followup
+    resolved=resolve_followup(message,res.user_turns)
+    return resolved if resolved!=message and native_requested(res,resolved,session,intent=intent) else message
+
+
+def native_read_only(res,message):
+    if res and res.refresh_only:
+        return True
+    if res and res.operation_mode in {"answer","read","mutate"}:
+        return res.operation_mode!="mutate"
+    return bool(re.search(r"\b(?:inspect|read|show|look at|check)\b",message,re.I) and
+        not re.search(r"\b(?:play|edit|click|change|modify|adjust|type|control|load|select|drag|scroll|write)\b",message,re.I))
