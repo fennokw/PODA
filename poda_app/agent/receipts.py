@@ -9,7 +9,7 @@ from ..runtime.db import connect, now_iso, rows, one
 from ..security.redact import redact_obj
 
 
-def open_receipt(tool: str, target: str | None, args: dict[str, Any] | None, approved: bool = False, session_id: str | None = None) -> str:
+def open_receipt(tool: str, target: str | None, args: dict[str, Any] | None, approved: bool = False, session_id: str | None = None, *, mutating: bool | None = None) -> str:
     rid = str(uuid.uuid4())
     conn = connect()
     try:
@@ -17,7 +17,7 @@ def open_receipt(tool: str, target: str | None, args: dict[str, Any] | None, app
                      (rid, tool, target, json.dumps(redact_obj(args or {}), ensure_ascii=False, default=str), "running", None, 1 if approved else 0, session_id, now_iso()))
         from ..brain.execution import open_dispatch
         from .tools import TOOLS
-        open_dispatch(conn,rid,tool,session_id,bool(TOOLS.get(tool,{}).get("mutating",False)),args)
+        open_dispatch(conn,rid,tool,session_id,bool(TOOLS.get(tool,{}).get("mutating",False)) if mutating is None else mutating,args)
         conn.commit()
     finally:
         conn.close()
