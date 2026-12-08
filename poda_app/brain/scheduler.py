@@ -113,7 +113,8 @@ def tick():
 
 async def scheduler():
     while True:
-        try:await asyncio.to_thread(tick)
+        from . import plan_jobs
+        try:await asyncio.gather(asyncio.to_thread(tick),asyncio.to_thread(plan_jobs.tick))
         except Exception:
             # A database outage is not permission to run a job without its lease.
             pass
