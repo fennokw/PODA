@@ -35,6 +35,7 @@ def refresh_pending(limit: int = 24) -> dict[str, Any]:
     """Embed missing text with NO transaction open. Validate hash before applying results."""
     conn = connect()
     refreshed, error = 0, None
+    from ..brain import memory_index
     try:
         jobs = rows(conn, "SELECT node_id, content_hash FROM memory_embedding_jobs ORDER BY updated_at LIMIT ?", (max(1, min(limit, 128)),))
         for job in jobs:
@@ -69,9 +70,12 @@ def refresh_pending(limit: int = 24) -> dict[str, Any]:
                 ON CONFLICT(node_id) DO UPDATE SET model=excluded.model,text_hash=excluded.text_hash,
                 vector_json=excluded.vector_json,updated_at=excluded.updated_at""",
                 (job["node_id"], config.EMBED_MODEL, digest, json.dumps(vector), now_iso()))
+            if memory_index.installed(conn):memory_index.index(conn,job["node_id"],config.EMBED_MODEL,vector)
             conn.execute("DELETE FROM memory_embedding_jobs WHERE node_id=?", (job["node_id"],))
             conn.commit(); refreshed += 1
-        if refreshed:
+        memory_index.backfill(conn,128)
+        conn.commit()
+        if refreshed and not memory_index.large(conn):
             # Cached vectors only; geometric and semantic links remain usable even when llama.cpp drops out.
             vectors = store.ensure_embeddings(conn, allow_network=False)
             layout.refresh_semantic_links(conn, vectors)

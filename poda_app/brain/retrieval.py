@@ -138,31 +138,47 @@ def recall(query: str, limit: int = 18, conn=None, depth: str = "auto", thinking
         hindsight_tables(conn)
         inactive={r["poda_node_id"] for r in rows(conn,
           "SELECT poda_node_id FROM poda_memory_feedback WHERE assessment IN ('incorrect','outdated')")}
-        node_rows = {r["id"]: r for r in rows(conn, "SELECT * FROM memory_nodes WHERE node_type IN ('memory','surface')")
-                     if r["id"] not in inactive}
         graph_facts, graph_ms = knowledge.timed_recall(conn, query)
         enhanced_ids=recall_node_ids(query) if hindsight_enabled() else []
+        from . import memory_index
+        from ..brain.context import RECALL_EVIDENCE
+        bounded=memory_index.large(conn)
+        lexical=lexical_scores(conn,query,limit=120 if bounded else 60)
+        qvec=[]
+        if bounded:
+            try:qvec=normalize(inference.embed([query[:7000]],purpose="search_query")[0])
+            except Exception:pass
+            ids=memory_index.select_ids(conn,query,config.EMBED_MODEL,qvec,lexical,RECALL_EVIDENCE.get(),enhanced_ids)
+            node_rows={r["id"]:r for r in rows(conn,"SELECT * FROM memory_nodes WHERE node_type IN ('memory','surface') AND id IN (SELECT value FROM json_each(?))",(json.dumps(ids),)) if r["id"] not in inactive}
+        else:
+            node_rows={r["id"]:r for r in rows(conn,"SELECT * FROM memory_nodes WHERE node_type IN ('memory','surface')") if r["id"] not in inactive}
         if not node_rows:
             return {"query": query, "results": [], "mode": "empty", "depth_used": depth, "surfaces": [],
                     "knowledge_facts": graph_facts, "graph_ms": graph_ms}
         surface_ids = [i for i, r in node_rows.items() if r["node_type"] == "surface"]
         member_ids = [i for i, r in node_rows.items() if r["node_type"] == "memory"]
-        lexical = lexical_scores(conn, query)
-        mode = "hybrid"
+        mode = "indexed_hybrid" if bounded else "hybrid"
         vectors: dict[str, list[float]] = {}
         direct: dict[str, float] = {}
         try:
-            vectors = ensure_embeddings(conn)
-            if own:
-                conn.commit()
-            qvec = normalize(inference.embed([query[:7000]], purpose="search_query")[0])
+            if bounded:
+                for e in rows(conn,"SELECT node_id,vector_json,text_hash FROM memory_embeddings WHERE model=? AND node_id IN (SELECT value FROM json_each(?))",(config.EMBED_MODEL,json.dumps(list(node_rows)))):
+                    from ..memory.store import embedding_text
+                    import hashlib
+                    if hashlib.sha256(embedding_text(node_rows[e["node_id"]]).encode("utf-8","ignore")).hexdigest()==e["text_hash"]:
+                        vectors[e["node_id"]]=normalize(json.loads(e["vector_json"]))
+                if not qvec:raise ValueError("Embedding runtime unavailable")
+            else:
+                vectors = ensure_embeddings(conn)
+                if own:conn.commit()
+                qvec = normalize(inference.embed([query[:7000]], purpose="search_query")[0])
             direct = {nid: (cosine(qvec, vec) + 1.0) / 2.0 for nid, vec in vectors.items() if nid in node_rows}
         except Exception as exc:
             mode = f"lexical_only ({exc.__class__.__name__})"
         # Surface graph propagation (unified context across surfaces).
         neighbor_map: dict[str, list[str]] = {}
         if direct and surface_ids:
-            links = rows(conn, "SELECT source_id, target_id FROM memory_links WHERE relation='semantic_neighbor'")
+            links = rows(conn, "SELECT source_id, target_id FROM memory_links WHERE relation='semantic_neighbor' AND source_id IN (SELECT value FROM json_each(?))",(json.dumps(surface_ids),))
             sset = set(surface_ids)
             for l in links:
                 if l["source_id"] in sset and l["target_id"] in sset:
@@ -286,7 +302,7 @@ def recall(query: str, limit: int = 18, conn=None, depth: str = "auto", thinking
                 "weights": {"text": weight_text, "geometry": weight_geo, "unified_self": w_self, "unified_surface": w_surface},
                 "knowledge_facts": graph_facts, "graph_ms": graph_ms,
                 "embedding_model": config.EMBED_MODEL, "embedded": len(vectors), "lexical_hits": len(lexical),
-                "in_depth_loaded": depth == "deep", "hindsight_matched_nodes":len(enhanced_ids)}
+                "in_depth_loaded": depth == "deep", "hindsight_matched_nodes":len(enhanced_ids),"candidate_count":len(node_rows),"bounded_candidates":bounded}
     finally:
         if own:
             conn.close()
