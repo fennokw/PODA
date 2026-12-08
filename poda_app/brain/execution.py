@@ -277,11 +277,24 @@ def direct_scope(tool,args,session=None,goal=None,*,artifact=False):
     parent=ACTIVE.get()
     if artifact and (not parent or parent.origin!="resolved" or parent.session!=session_key(session) or parent.unresolved or tool!="sandbox_write"):
         raise ValueError("Missing resolved artifact request")
+    if parent and not artifact:raise ValueError("Direct UI scope cannot replace an active cognitive contract")
     if artifact:goal=parent.objective
     value=ExecutionContract(uuid.uuid4().hex,session_key(session),goal,
         "mutate" if tools.TOOLS[tool]["mutating"] else "read","artifact" if artifact else "direct",
         parent.request if artifact else None,False,(call_key(tool,clean),))
     with _activate(value):yield value
+
+@contextmanager
+def rendered_artifact_scope(db,session,message_id,args):
+    """Exact local upload of an existing user-requested diagram response."""
+    if ACTIVE.get():raise ValueError("Rendered upload cannot replace an active contract")
+    row=db.execute("SELECT 1 FROM messages WHERE id=? AND session_id=? AND role='assistant' AND model='diagram-image'",(message_id,session)).fetchone()
+    if not row or args.get("message_id")!=message_id:raise ValueError("Unknown rendered response")
+    goal=db.execute("""SELECT l.objective_id FROM brain_objective_events l JOIN brain_objectives o ON o.id=l.objective_id
+        WHERE l.event_id=? AND o.state IN ('active','blocked')""",(message_id,)).fetchall()
+    objective=goal[0][0] if len(goal)==1 and compatible(db,goal[0][0],session) else None
+    with _activate(ExecutionContract(uuid.uuid4().hex,session_key(session),objective,"mutate","artifact",message_id,False,(call_key("sandbox_write",args),))) as contract:
+        yield contract
 
 # Legacy structured Notion UI operations are not exposed as model-callable tools.
 # They use the same durable dispatch contract and locks as registered tools.
