@@ -127,9 +127,18 @@ def assert_lease(db,job,clock=None):
         raise ValueError("Scheduled plan lease, objective or immutable proposal is no longer valid")
 
 def finish(db,job,executed,reason):
+    t=stamp(now())
+    row=db.execute("""SELECT j.lease_until,j.deadline,o.version,o.state
+      FROM brain_plan_jobs j JOIN brain_objectives o ON o.id=j.objective_id
+      WHERE j.proposal_id=? AND j.state='running' AND j.lease_token=?""",
+      (job["proposal_id"],job["lease_token"])).fetchone()
+    if not row:return
+    if not row[0] or row[0]<=t or row[1]<t or row[2]!=job["objective_version"] or row[3]!="active":
+        executed=False
+        reason="Plan authority expired or objective changed; inspect effects before preparing another plan"
     db.execute("""UPDATE brain_plan_jobs SET state=?,last_result=?,lease_token=NULL,lease_until=NULL,updated_at=?
       WHERE proposal_id=? AND state='running' AND lease_token=?""",
-      ("executed" if executed else "blocked",reason,stamp(now()),job["proposal_id"],job["lease_token"]))
+      ("executed" if executed else "blocked",reason,t,job["proposal_id"],job["lease_token"]))
 
 def tick():
     from ..runtime.db import connect
