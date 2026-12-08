@@ -150,7 +150,7 @@ def test_tools_registered_and_gated(apple):
     assert avail["mail_list"]["available"] and not avail["mail_mark"]["available"] and not avail["mail_send"]["available"]
     res = tools.TOOLS["mail_read"]["handler"](service.list_messages(acct)["messages"][0]["id"], acct)
     assert res["ok"] and "untrusted_email_content" in res["result"] and "<<<EMAIL_CONTENT>>>" in res["result"]["untrusted_email_content"]
-    blocked = tools.execute("mail_mark", {"message_id": "x", "action": "flag"}, approved=False)
+    blocked = tools.execute_direct("mail_mark", {"message_id": "x", "action": "flag"}, approved=False)
     assert blocked["receipt"]["outcome"] == "blocked"
 
 

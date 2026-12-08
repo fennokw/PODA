@@ -37,7 +37,7 @@ def test_bulk_apply_is_only_allowed_with_approved_proposal(monkeypatch,client):
     preview=bulk.preview("Undergraduate Admissions","UA emails")
     assert operations==[]
     # Mutating tool cannot run outside explicit approval.
-    blocked=tools.execute("mail_bulk_apply",{"preview_id":preview["preview_id"]},approved=False)
+    blocked=tools.execute_direct("mail_bulk_apply",{"preview_id":preview["preview_id"]},approved=False)
     assert blocked["receipt"]["outcome"]=="blocked"
     assert operations==[]
     # The service apply path carries a single-use token.

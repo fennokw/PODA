@@ -453,6 +453,9 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
                                      "rationale": out["rationale"], "model": model,
                                      "continuation_of": continuation_of,
                                  }, default=str), "[]"))
+            if saved.rowcount:
+                from ..brain.execution import bind_proposal
+                bind_proposal(conn,pid)
             conn.commit()
         finally:
             conn.close()

@@ -159,14 +159,26 @@ def _sandbox_files_for_chat(message: str, session_id: str) -> tuple[bool, str | 
 def _materialize_attachment(name: str, source: tuple[str, str] | None, session_id: str) -> dict:
     if source is None:
         return {"error": f"PODA could not create {name} from the response."}
-    rid = receipts.open_receipt("sandbox_write", name, {"path": name}, approved=True, session_id=session_id)
+    from ..brain import execution
+    from contextlib import closing
+    args={"path":name}
     try:
-        saved = sandbox_files.save_content(name, source[0], encoding=source[1], unique=True)
-    except (OSError, ValueError, csv.Error, ImportError) as exc:
-        receipts.close_receipt(rid, "failed", error=str(exc))
-        return {"error": f"PODA could not save {name} in PODA Sandbox."}
-    receipts.close_receipt(rid, "succeeded", "Read back the exact saved bytes.", detail=json.dumps(saved))
-    return saved
+        with execution.direct_scope("sandbox_write",args,session_id,artifact=True),execution.arbitration("sandbox_write") as acquired:
+            if not acquired:return {"error":"Sandbox is busy; no attachment was written."}
+            rid=receipts.open_receipt("sandbox_write",name,args,approved=True,session_id=session_id)
+            with closing(connect()) as db,db:
+                reason=execution.before_dispatch(db,rid,"sandbox_write",True,args)
+            if reason:
+                receipts.close_receipt(rid,"blocked","No attachment dispatched",error=reason)
+                return {"error":reason}
+            try:
+                saved=sandbox_files.save_content(name,source[0],encoding=source[1],unique=True)
+            except (OSError,ValueError,csv.Error,ImportError) as exc:
+                receipts.close_receipt(rid,"failed",error=str(exc))
+                return {"error":f"PODA could not save {name} in PODA Sandbox."}
+            receipts.close_receipt(rid,"succeeded","Read back the exact saved bytes.",detail=json.dumps(saved))
+            return saved
+    except ValueError as exc:return {"error":str(exc)}
 
 
 def _sandbox_receipt_data(receipt: dict) -> dict:
@@ -1067,13 +1079,15 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
 
     async def traced_generate():
         try:
-            async for item in generate():
-                if item.startswith("event: done\n"):
-                    try:
-                        await asyncio.to_thread(trace.save)
-                    except Exception:
-                        pass
-                yield item
+            from ..brain.execution import scope
+            with scope(cognition):
+                async for item in generate():
+                    if item.startswith("event: done\n"):
+                        try:
+                            await asyncio.to_thread(trace.save)
+                        except Exception:
+                            pass
+                    yield item
         finally:
             try:
                 await asyncio.to_thread(trace.save)

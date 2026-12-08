@@ -32,7 +32,7 @@ def read_only(tmp_path):
 
 
 def test_no_grant_blocks_with_receipt(tmp_path):
-    out = tools.execute("fs_read", {"path": str(tmp_path / "x.txt")})
+    out = tools.execute_direct("fs_read", {"path": str(tmp_path / "x.txt")})
     assert out["receipt"]["outcome"] == "blocked" and out["result"]["ok"] is False
     assert "grant" in out["result"]["error"].lower()
     with pytest.raises(PermissionError):
@@ -55,20 +55,20 @@ def test_path_traversal_and_symlink_escape_refused(granted, tmp_path):
 def test_write_readback_sha_and_overwrite_rules(granted):
     folder, _ = granted
     target = folder / "hello.txt"
-    out = tools.execute("fs_write", {"path": str(target), "content": "hello world\n"}, approved=True)
+    out = tools.execute_direct("fs_write", {"path": str(target), "content": "hello world\n"}, approved=True)
     assert out["receipt"]["outcome"] == "succeeded"
     assert out["result"]["result"]["sha256"] == hashlib.sha256(b"hello world\n").hexdigest()
     assert target.read_text() == "hello world\n"
-    again = tools.execute("fs_write", {"path": str(target), "content": "new"}, approved=True)
+    again = tools.execute_direct("fs_write", {"path": str(target), "content": "new"}, approved=True)
     assert again["receipt"]["outcome"] == "failed" and "overwrite=false" in again["result"]["error"]
     assert target.read_text() == "hello world\n"
-    ow = tools.execute("fs_write", {"path": str(target), "content": "new\n", "overwrite": True}, approved=True)
+    ow = tools.execute_direct("fs_write", {"path": str(target), "content": "new\n", "overwrite": True}, approved=True)
     assert ow["receipt"]["outcome"] == "succeeded" and ow["result"]["result"]["backup"] and Path(ow["result"]["result"]["backup"]).read_text() == "hello world\n"
 
 
 def test_mutating_requires_approval(granted):
     folder, _ = granted
-    out = tools.execute("fs_write", {"path": str(folder / "a.txt"), "content": "x"}, approved=False)
+    out = tools.execute_direct("fs_write", {"path": str(folder / "a.txt"), "content": "x"}, approved=False)
     assert out["receipt"]["outcome"] == "blocked" and not (folder / "a.txt").exists()
 
 
@@ -92,7 +92,7 @@ def test_run_python_real_exit_code_and_bounded_output(granted, monkeypatch):
     folder, _ = granted
     script = folder / "exit3.py"
     script.write_text("import sys\nprint('x' * 100000)\nsys.exit(3)\n")
-    out = tools.execute("run_python", {"cwd": str(folder), "path": str(script)}, approved=True)
+    out = tools.execute_direct("run_python", {"cwd": str(folder), "path": str(script)}, approved=True)
     res = out["result"]["result"]
     assert res["exit_code"] == 3 and out["receipt"]["outcome"] == "failed"
     assert len(res["stdout"]) <= exec_tools.MAX_OUTPUT and res["stdout_truncated"] is True
@@ -157,14 +157,14 @@ def test_acceptance_create_poda_test_on_desktop_standin(tmp_path):
     desktop = tmp_path / "Desktop"
     desktop.mkdir()
     target = desktop / "PODA Test 1.py"
-    blocked = tools.execute("fs_write", {"path": str(target), "content": "print('hello from PODA')\n"}, approved=True)
+    blocked = tools.execute_direct("fs_write", {"path": str(target), "content": "print('hello from PODA')\n"}, approved=True)
     assert blocked["receipt"]["outcome"] == "blocked" and not target.exists()
     g = grants.add_grant(str(desktop), "edit", "desktop")
     try:
-        done = tools.execute("fs_write", {"path": str(target), "content": "print('hello from PODA')\n"}, approved=True)
+        done = tools.execute_direct("fs_write", {"path": str(target), "content": "print('hello from PODA')\n"}, approved=True)
         assert done["receipt"]["outcome"] == "succeeded" and done["receipt"]["verification"].startswith("wrote")
         assert target.read_text() == "print('hello from PODA')\n"
-        back = tools.execute("fs_read", {"path": str(target)})
+        back = tools.execute_direct("fs_read", {"path": str(target)})
         assert back["result"]["result"]["sha256"] == done["result"]["result"]["sha256"]
         # root bypasses chmod; this assertion tests normal-user DAC only.
         if os.geteuid() == 0:
@@ -174,7 +174,7 @@ def test_acceptance_create_poda_test_on_desktop_standin(tmp_path):
         ro.mkdir()
         os.chmod(ro, stat.S_IRUSR | stat.S_IXUSR)
         try:
-            fail = tools.execute("fs_write", {"path": str(ro / "x.py"), "content": "x"}, approved=True)
+            fail = tools.execute_direct("fs_write", {"path": str(ro / "x.py"), "content": "x"}, approved=True)
             assert fail["receipt"]["outcome"] == "failed" and fail["result"]["ok"] is False
             assert fail["receipt"]["error"]
         finally:

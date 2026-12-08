@@ -17,7 +17,7 @@ def open_receipt(tool: str, target: str | None, args: dict[str, Any] | None, app
                      (rid, tool, target, json.dumps(redact_obj(args or {}), ensure_ascii=False, default=str), "running", None, 1 if approved else 0, session_id, now_iso()))
         from ..brain.execution import open_dispatch
         from .tools import TOOLS
-        open_dispatch(conn,rid,tool,session_id,bool(TOOLS.get(tool,{}).get("mutating",False)))
+        open_dispatch(conn,rid,tool,session_id,bool(TOOLS.get(tool,{}).get("mutating",False)),args)
         conn.commit()
     finally:
         conn.close()

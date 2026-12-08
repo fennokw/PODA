@@ -24,7 +24,10 @@ class ExecutionTests(unittest.TestCase):
         execution.seal(self.db,"a",1,True)
         for rid,tool in (("w","fs_write"),("r","fs_read"),("other","fs_read")):
             self.db.execute("INSERT INTO action_receipts VALUES(?,?,?,?,?,?)",(rid,"s",tool,"succeeded","observed","2026-12-06"))
-        with execution.scope(goal="a",session="s"):
+        from poda_app.brain.context import resolve_db
+        resolution=resolve_db(self.db,"Write and verify","Write and verify","s")
+        resolution.objective_id="a";resolution.operation_mode="mutate"
+        with execution.scope(resolution):
             execution.open_dispatch(self.db,"w","fs_write","s",True)
             self.assertIsNone(execution.before_dispatch(self.db,"w","fs_write",True))
             execution.observe(self.db,"w","fs_write",{},{"ok":True},True)
@@ -45,3 +48,17 @@ class ExecutionTests(unittest.TestCase):
         self.assertFalse(execution.check_value("desktop_native_observe","element",expected,{},dict(payload,identity={"bundle":"other","window_title":"Mixer"})))
         self.assertFalse(execution.check_value("desktop_native_observe","element",expected,{},dict(payload,elements=payload["elements"]*2)))
         self.assertFalse(execution.check_value("mail_read","read",True,{"message_id":"m","account_id":"a"},{"id":"m","account_id":"b","read":True}))
+
+    def test_missing_mismatched_and_reused_contract_fail_closed(self):
+        from poda_app.brain.context import resolve_db
+        self.db.execute("INSERT INTO action_receipts VALUES(?,?,?,?,?,?)",("x","s","fs_read","running",None,"2026"))
+        self.assertIn("Missing",execution.open_dispatch(self.db,"x","fs_read","s",False,{}))
+        self.assertIn("Missing",execution.before_dispatch(self.db,"x","fs_read",False,{}))
+        res=resolve_db(self.db,"Read file","Read file","s");res.operation_mode="read"
+        with execution.scope(res):
+            self.assertIsNotNone(execution.open_dispatch(self.db,"x","fs_read","other",False,{}))
+            self.assertIsNone(execution.open_dispatch(self.db,"x","fs_read","s",False,{"path":"a"}))
+            self.assertIsNotNone(execution.before_dispatch(self.db,"x","fs_read",False,{"path":"b"}))
+            self.assertIsNone(execution.before_dispatch(self.db,"x","fs_read",False,{"path":"a"}))
+            self.assertIsNotNone(execution.before_dispatch(self.db,"x","fs_read",False,{"path":"a"}))
+        self.assertIsNotNone(execution.before_dispatch(self.db,"x","fs_read",False,{"path":"a"}))

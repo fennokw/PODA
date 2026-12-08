@@ -148,6 +148,10 @@ def test_proposal_only_runs_once_when_two_approvals_overlap(client, monkeypatch)
     with connect() as db:
         db.execute("INSERT INTO agent_proposals VALUES (?,?,?,?,?,?,?)",
                    (proposal_id, None, now_iso(), "pending", json.dumps(plan), "[]", None))
+        from poda_app.brain import execution,context
+        res=context.resolve_db(db,"Run tests","Run tests","",use_memory=False,ephemeral=True)
+        res.operation_mode="mutate"
+        with execution.scope(res):execution.bind_proposal(db,proposal_id)
 
     def execute(tool, *args, **kwargs):
         calls.append(tool)
@@ -226,9 +230,9 @@ def test_sandbox_pdf_from_chat_persists_and_can_be_revised(client, monkeypatch):
     first = client.get(url)
     assert "Version one." in pypdf.PdfReader(io.BytesIO(first.content)).pages[0].extract_text()
     assert (sandbox_files.root() / name).read_bytes() == first.content
-    read = tools.execute("sandbox_read", {"path": name})["result"]["result"]
+    read = tools.execute_direct("sandbox_read", {"path": name})["result"]["result"]
     assert "Version one." in read["content"]
-    updated = tools.execute("sandbox_write", {"path": name, "content": "# PODA Sandbox\nVersion two.",
+    updated = tools.execute_direct("sandbox_write", {"path": name, "content": "# PODA Sandbox\nVersion two.",
                                               "expected_sha256": read["sha256"]}, approved=True)
     assert updated["receipt"]["outcome"] == "succeeded"
     assert "Version two." in pypdf.PdfReader(io.BytesIO(client.get(url).content)).pages[0].extract_text()
@@ -246,17 +250,17 @@ def test_sandbox_raw_upload_and_edit_stay_inside_workspace(client, tmp_path):
     url = f"/agent/sandbox/download/{name}"
     assert client.get(url).content == original
     assert client.get(url, headers={"Origin": "https://other.test"}).status_code == 403
-    old = tools.execute("sandbox_read", {"path": name})["result"]["result"]
+    old = tools.execute_direct("sandbox_read", {"path": name})["result"]["result"]
     assert old["encoding"] == "base64" and base64.b64decode(old["content"]) == original
     new = b"\0\xff\x11"
     args = {"path": name, "content": base64.b64encode(new).decode(), "encoding": "base64"}
-    assert not tools.execute("sandbox_write", args, approved=True)["result"]["ok"]
-    assert tools.execute("sandbox_write", {**args, "expected_sha256": old["sha256"]}, approved=True)["result"]["ok"]
+    assert not tools.execute_direct("sandbox_write", args, approved=True)["result"]["ok"]
+    assert tools.execute_direct("sandbox_write", {**args, "expected_sha256": old["sha256"]}, approved=True)["result"]["ok"]
     assert client.get(url).content == new
-    assert not tools.execute("sandbox_write", {**args, "expected_sha256": old["sha256"]}, approved=True)["result"]["ok"]
+    assert not tools.execute_direct("sandbox_write", {**args, "expected_sha256": old["sha256"]}, approved=True)["result"]["ok"]
     outside = tmp_path / "outside"
     for path in (str(outside), "../outside", "CON.txt"):
-        assert not tools.execute("sandbox_write", {**args, "path": path}, approved=True)["result"]["ok"]
+        assert not tools.execute_direct("sandbox_write", {**args, "path": path}, approved=True)["result"]["ok"]
     assert not outside.exists()
     assert client.post("/agent/sandbox/upload", files={"file": ("../escape", original)}).status_code == 400
 
@@ -417,7 +421,7 @@ def test_previous_zip_checkpoint_reports_receipts_and_packs_saved_bytes(client, 
     task = "Create a short Python script in a ZIP file named checkpoint.zip."
     store.save_message("user", task, session_id=sid, defer_memory=True)
     store.save_message("assistant", "The script needs approval.", session_id=sid, defer_memory=True)
-    run = tools.execute("sandbox_write", {"path": filename, "content": content}, approved=True, session_id=sid)
+    run = tools.execute_direct("sandbox_write", {"path": filename, "content": content}, approved=True, session_id=sid)
     plan = {"message": task, "steps": [{"tool": "sandbox_write", "args": {"path": filename, "content": content}}]}
     db = connect()
     try:

@@ -95,7 +95,7 @@ def test_chat_direct_native_untitled_window_no_dashboard(client,driver,monkeypat
     assert preview["image"]==SHOT["image"]
     # A different chat and a changed coordinate must fail before native input.
     for owner, altered in [("wrong-chat",args),(sid,{**args,"x":.9})]:
-        denied=tools.execute("desktop_native_point",altered,approved=True,session_id=owner)
+        denied=tools.execute_direct("desktop_native_point",altered,approved=True,session_id=owner)
         assert not denied["result"]["ok"]
     assert not any(x["op"]=="point" for x in driver)
     history=client.get(f"/chat/session/{sid}/messages").json()

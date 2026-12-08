@@ -92,6 +92,9 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                     "message":message[:30000],"steps":[step],"rationale":summary,
                     "model":model,"continuation_of":continuation_of,"native":True,
                     "brain_refresh":{"target_label":brain_resolution.target_label,"target_bundle":brain_resolution.target_bundle} if refresh_only else None}),"[]"))
+            if saved.rowcount:
+                from ..brain.execution import bind_proposal
+                bind_proposal(db,pid)
             db.commit()
             if saved.rowcount:
                 out["proposal_id"]=pid

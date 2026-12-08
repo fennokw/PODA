@@ -96,9 +96,9 @@ def test_tool_registration_and_availability(fake_repo):
     software.set_grant("demo", enabled=True); software._CACHE["catalog"] = None; software.refresh_tools()
     assert tools.availability()["software_query"]["available"] is True
     assert "demo" in tools.TOOLS["software_query"]["description"]
-    res = tools.execute("software_query", {"name": "demo", "args": ["info"]})
+    res = tools.execute_direct("software_query", {"name": "demo", "args": ["info"]})
     assert res["receipt"]["outcome"] == "succeeded"
-    res = tools.execute("software_query", {"name": "demo", "args": ["export", "x"]})
+    res = tools.execute_direct("software_query", {"name": "demo", "args": ["export", "x"]})
     assert res["receipt"]["outcome"] == "blocked"
     software.revoke_grant("demo"); software._CACHE["catalog"] = None; software.refresh_tools()
     assert tools.availability()["software_query"]["available"] is False

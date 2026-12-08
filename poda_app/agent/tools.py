@@ -403,6 +403,14 @@ def execute(name: str, args: Any, approved: bool = False, session_id: str | None
     if not avail["available"]:
         receipt = receipts.close_receipt(rid, "blocked", "prerequisite missing", error=avail["reason"])
         return {"receipt": receipt, "result": {"ok": False, "result": None, "error": avail["reason"], "verification": "not executed"}}
+    # Check before checkpoint reuse as well as before actual dispatch.
+    from ..brain import execution
+    from contextlib import closing
+    with closing(connect()) as db:
+        reason=execution.check_dispatch(db,rid,name,spec["mutating"],clean)
+    if reason:
+        receipt=receipts.close_receipt(rid,"blocked","No handler dispatched",error=reason)
+        return {"receipt":receipt,"result":{"ok":False,"result":None,"error":reason,"verification":"not executed"}}
     from ..daily_updates import checkpoints
     active = checkpoints.ACTIVE.get()
     if active and session_id == "daily-" + active[0]:
@@ -419,6 +427,17 @@ def execute(name: str, args: Any, approved: bool = False, session_id: str | None
         finally:
             CHAT_SCOPE.reset(token)
     return _invoke_handler(name, clean, spec, rid)
+
+
+def execute_direct(name,args,approved=False,session_id=None,objective_id=None):
+    """Structured interactive UI entry, not a model-callable tool."""
+    from ..brain.execution import direct_scope
+    try:
+        with direct_scope(name,args,session_id,objective_id):
+            return execute(name,args,approved=approved,session_id=session_id)
+    except ToolValidationError:
+        # Invalid arguments are still recorded as blocked by the normal validator.
+        return execute(name,args,approved=approved,session_id=session_id)
 
 
 def _invoke_handler(name, clean, spec, rid):

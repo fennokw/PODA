@@ -6,6 +6,8 @@ force. Receipt IDs are linked before external dispatch, including across a crash
 """
 from contextlib import contextmanager,closing
 from contextvars import ContextVar
+from dataclasses import dataclass
+import uuid
 from functools import wraps
 from inspect import signature
 from threading import Lock,RLock
@@ -37,6 +39,18 @@ def install(db):
         objective_id TEXT NOT NULL REFERENCES brain_objectives(id) ON DELETE CASCADE,
         domain TEXT NOT NULL,mutating INTEGER NOT NULL CHECK(mutating IN (0,1)))""")
     db.execute("CREATE INDEX IF NOT EXISTS brain_dispatch_objective ON brain_dispatch(objective_id)")
+    db.execute("""CREATE TABLE IF NOT EXISTS brain_dispatch_contracts(
+        receipt_id TEXT PRIMARY KEY REFERENCES action_receipts(id) ON DELETE CASCADE,
+        contract_id TEXT NOT NULL, session_id TEXT NOT NULL, objective_id TEXT REFERENCES brain_objectives(id) ON DELETE CASCADE,
+        origin TEXT NOT NULL, mode TEXT NOT NULL, request_id TEXT, tool TEXT NOT NULL,
+        args_hash TEXT NOT NULL, mutating INTEGER NOT NULL CHECK(mutating IN (0,1)),
+        state TEXT NOT NULL CHECK(state IN ('prepared','dispatched')), created_at TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS brain_proposal_contracts(
+        proposal_id TEXT PRIMARY KEY REFERENCES agent_proposals(id) ON DELETE CASCADE,
+        contract_id TEXT NOT NULL, session_id TEXT NOT NULL,
+        objective_id TEXT REFERENCES brain_objectives(id) ON DELETE CASCADE,
+        request_id TEXT, mode TEXT NOT NULL, plan_hash TEXT NOT NULL, created_at TEXT NOT NULL)""")
+    db.execute("INSERT OR IGNORE INTO schema_migrations VALUES('single-brain-contract-enforcement-v1',?)",(objectives.now(),))
     # A deleted verifier invalidates completion, not just its display.
     db.execute("""CREATE TRIGGER IF NOT EXISTS brain_verify_receipt_removed BEFORE DELETE ON action_receipts BEGIN
         UPDATE brain_objectives SET state='blocked',version=version+1,updated_at=STRFTIME('%Y-%m-%dT%H:%M:%fZ','now')
@@ -46,7 +60,7 @@ def install(db):
     return bool(db.execute("INSERT OR IGNORE INTO schema_migrations VALUES(?,?)",(VERSION,objectives.now())).rowcount)
 
 def installed(db):
-    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_dispatch'").fetchone())
+    return db.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('brain_dispatch','brain_dispatch_contracts','brain_proposal_contracts')").fetchone()[0]==3
 
 def domain(tool):
     if tool.startswith("desktop"):return "desktop"
@@ -158,17 +172,70 @@ def add_criterion(db,goal,version,tool,args,field,expected):
     db.execute("INSERT INTO brain_objective_criteria(id,objective_id,tool,args_json,field,expected_json) VALUES(?,?,?,?,?,?)",(identifier,goal,tool,canonical(clean),field,canonical(expected)))
     return identifier
 
+@dataclass(frozen=True)
+class ExecutionContract:
+    id: str
+    session: str
+    objective: str | None
+    mode: str
+    origin: str
+    request: str | None = None
+    unresolved: bool = False
+    exact: tuple = ()
+
+MODES={"answer","read","mutate","unknown"}
+ORIGINS={"resolved","direct","approved","verification","artifact"}
+
+def session_key(session):
+    return session or ""
+
+def args_hash(args):
+    return hashlib.sha256(canonical(args or {}).encode()).hexdigest()
+
+def call_key(tool,args):
+    return (tool,args_hash(args))
+
+@contextmanager
+def _activate(contract):
+    token=ACTIVE.set(contract)
+    try:yield contract
+    finally:ACTIVE.reset(token)
+
 @contextmanager
 def scope(resolution=None,goal=None,session=None):
-    existing=ACTIVE.get()
+    """Only the actual resolver or explicit readback scope can enter here."""
+    from .context import Resolution
     if resolution is not None:
-        value=(resolution.objective_id,resolution.session_id,resolution.operation_mode,resolution)
-    elif goal:
-        value=(goal,session,"unknown",None)
-    else:value=existing
-    token=ACTIVE.set(value)
-    try:yield value
-    finally:ACTIVE.reset(token)
+        if not isinstance(resolution,Resolution) or resolution.operation_mode not in MODES or not resolution.method:
+            raise ValueError("Invalid Brain resolution")
+        value=ExecutionContract(uuid.uuid4().hex,session_key(resolution.session_id),resolution.objective_id,
+            resolution.operation_mode,"resolved",resolution.request_id,bool(resolution.unresolved_references))
+        existing=ACTIVE.get()
+        if existing and existing.origin=="resolved" and (existing.session,existing.objective,existing.mode,existing.request,existing.unresolved)==(value.session,value.objective,value.mode,value.request,value.unresolved):
+            value=existing
+    elif goal and session:
+        value=ExecutionContract(uuid.uuid4().hex,session_key(session),goal,"read","verification")
+    else:
+        raise ValueError("No cognitive resolution or verified objective supplied")
+    with _activate(value):yield value
+
+@contextmanager
+def direct_scope(tool,args,session=None,goal=None,*,artifact=False):
+    """An explicit typed UI operation, bound to exactly one tool and argument set.
+
+    Never call this from the model planner as a fallback for missing resolution.
+    Artifact creation is a bounded child of an actual resolved chat request.
+    """
+    from ..agent import tools
+    clean=tools.validate_args(tool,args) if not artifact else args
+    parent=ACTIVE.get()
+    if artifact and (not parent or parent.origin!="resolved" or parent.session!=session_key(session) or parent.unresolved or tool!="sandbox_write"):
+        raise ValueError("Missing resolved artifact request")
+    if artifact:goal=parent.objective
+    value=ExecutionContract(uuid.uuid4().hex,session_key(session),goal,
+        "mutate" if tools.TOOLS[tool]["mutating"] else "read","artifact" if artifact else "direct",
+        parent.request if artifact else None,False,(call_key(tool,clean),))
+    with _activate(value):yield value
 
 def resolved_plan(fn):
     """Common entry for standalone, remote, scheduled and chat planners."""
@@ -177,53 +244,110 @@ def resolved_plan(fn):
     def run(*args,**kwargs):
         bound=sig.bind_partial(*args,**kwargs)
         res=bound.arguments.get("brain_resolution")
+        session=bound.arguments.get("session_id")
         if res is None:
             from .context import resolve
             message=bound.arguments["message"]
             unattended=bool(bound.arguments.get("unattended"))
-            res=resolve(message,message,bound.arguments.get("session_id") or "",use_memory=not unattended,ephemeral=unattended)
+            res=resolve(message,message,session_key(session),use_memory=not unattended,ephemeral=unattended)
             bound.arguments["brain_resolution"]=res
             if "recalled_context" in sig.parameters:
                 bound.arguments["recalled_context"]=(bound.arguments.get("recalled_context") or "")+"\n"+res.prompt(2500)
+        if session_key(res.session_id)!=session_key(session):raise ValueError("Cognitive scope belongs to another session")
         with scope(res):return fn(*bound.args,**bound.kwargs)
     return run
+
+def bind_proposal(db,pid):
+    """Commit the contract together with the exact plan, before emitting a proposal."""
+    current=ACTIVE.get()
+    if not installed(db) or not current or current.origin!="resolved":raise ValueError("Proposal lacks resolved cognitive contract")
+    row=db.execute("SELECT session_id,plan_json FROM agent_proposals WHERE id=?",(pid,)).fetchone()
+    if not row or session_key(row[0])!=current.session:raise ValueError("Proposal session mismatch")
+    if current.unresolved:raise ValueError("Unresolved target cannot produce an actionable proposal")
+    if current.objective:
+        if not compatible(db,current.objective,row[0]):raise ValueError("Objective is not attached to this session")
+        objectives.link(db,current.objective,"proposal",pid)
+        if objectives.by_proposal(db,pid)!=current.objective:raise ValueError("Failed objective binding")
+    db.execute("INSERT INTO brain_proposal_contracts VALUES(?,?,?,?,?,?,?,?)",
+        (pid,current.id,current.session,current.objective,current.request,current.mode,hashlib.sha256(row[1].encode()).hexdigest(),objectives.now()))
 
 def approved_plan(fn):
     @wraps(fn)
     def run(proposal_id,*args,**kwargs):
         from ..runtime.db import connect
         with closing(connect()) as db:
-            row=db.execute("""SELECT l.objective_id,p.session_id FROM brain_objective_checkpoints l
-                JOIN agent_proposals p ON p.id=l.proposal_id WHERE p.id=?""",(proposal_id,)).fetchone()
-        if row:
-            with scope(goal=row[0],session=row[1]):return fn(proposal_id,*args,**kwargs)
-        return fn(proposal_id,*args,**kwargs)
+            if not installed(db):raise ValueError("Brain contract schema unavailable")
+            proposal=db.execute("SELECT session_id,plan_json,status FROM agent_proposals WHERE id=?",(proposal_id,)).fetchone()
+            if not proposal:raise KeyError("Proposal not found")
+            row=db.execute("""SELECT contract_id,session_id,objective_id,request_id,mode,plan_hash
+                  FROM brain_proposal_contracts WHERE proposal_id=?""",(proposal_id,)).fetchone()
+            if not row:raise ValueError("This proposal predates cognitive enforcement. Prepare a new proposal; do not replay it.")
+            if session_key(proposal[0])!=row[1] or hashlib.sha256(proposal[1].encode()).hexdigest()!=row[5]:raise ValueError("Proposal identity or plan changed; review a new proposal")
+            if row[2] and (not compatible(db,row[2],proposal[0]) or objectives.by_proposal(db,proposal_id)!=row[2]):
+                raise ValueError("Proposal objective lineage changed")
+            plan=json.loads(proposal[1])
+            exact=tuple(call_key(step["tool"],step["args"]) for step in plan["steps"])
+            value=ExecutionContract(row[0],row[1],row[2],row[4],"approved",row[3],False,exact)
+        with _activate(value):return fn(proposal_id,*args,**kwargs)
     return run
 
-def open_dispatch(db,rid,tool,session,mutating):
+def validate_scope(db,tool,session,mutating,args=None):
     current=ACTIVE.get()
-    if not current or current[1]!=session or not installed(db) or not compatible(db,current[0],session):return
-    goal=current[0]
-    objectives.link(db,goal,"receipt",rid)
-    db.execute("INSERT OR IGNORE INTO brain_dispatch VALUES(?,?,?,?)",(rid,goal,domain(tool),int(mutating)))
+    if not installed(db):return "Brain execution contract schema unavailable."
+    if not isinstance(current,ExecutionContract) or current.origin not in ORIGINS or current.mode not in MODES:return "Missing validated cognitive execution contract."
+    if current.session!=session_key(session):return "Cognitive contract belongs to a different session."
+    if current.objective and not compatible(db,current.objective,session):return "Objective lineage is missing or incompatible."
+    if current.unresolved and mutating:return "Unresolved cognitive target; no mutation dispatched."
+    if current.exact and call_key(tool,args) not in current.exact:return "Operation is outside the exact cognitive contract."
+    if current.origin=="verification" and mutating:return "Verification cannot dispatch mutations."
+    if current.mode in ("answer","read") and mutating and tool not in {"desktop_native_connect","desktop_native_launch","desktop_native_launch_script"}:
+        return "Resolved operation is read/answer only; no mutation dispatched."
+    if current.mode in ("answer","read") and tool=="desktop_native_connect" and (args or {}).get("mode")!="observe":
+        return "Read-only resolution cannot authorize window editing."
+    return None
+
+def open_dispatch(db,rid,tool,session,mutating,args=None):
+    """Bind a dispatch to a verified scope. Unbound audit receipts never authorize handlers."""
+    reason=validate_scope(db,tool,session,mutating,args)
+    if reason:return reason
+    current=ACTIVE.get()
+    if current.objective:
+        objectives.link(db,current.objective,"receipt",rid)
+        if not db.execute("SELECT 1 FROM brain_objective_receipts WHERE objective_id=? AND receipt_id=?",(current.objective,rid)).fetchone():
+            return "Failed to bind receipt to objective."
+        db.execute("INSERT INTO brain_dispatch VALUES(?,?,?,?)",(rid,current.objective,domain(tool),int(mutating)))
+    db.execute("INSERT INTO brain_dispatch_contracts VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+               (rid,current.id,current.session,current.objective,current.origin,current.mode,current.request,tool,args_hash(args),int(mutating),"prepared",objectives.now()))
+    return None
+
+def check_dispatch(db,rid,tool,mutating,args=None):
+    if not installed(db):return "Brain execution contract schema unavailable."
+    row=db.execute("""SELECT contract_id,session_id,objective_id,origin,mode,tool,args_hash,mutating,state
+        FROM brain_dispatch_contracts WHERE receipt_id=?""",(rid,)).fetchone()
+    if not row:return "Missing durable cognitive dispatch binding."
+    current=ACTIVE.get()
+    if not current:return "Missing active cognitive scope."
+    reason=validate_scope(db,tool,current.session,mutating,args)
+    if reason:return reason
+    if tuple(row[:8])!=(current.id,current.session,current.objective,current.origin,current.mode,tool,args_hash(args),int(mutating)):
+        return "Cognitive dispatch identity changed."
+    if row[8]!="prepared":return "This dispatch was already claimed; inspect the effect before retrying."
+    if current.objective:
+        goal=current.objective
+        state=db.execute("SELECT state FROM brain_objectives WHERE id=?",(goal,)).fetchone()
+        if not state or state[0] in progress.TERMINAL:return "Objective is terminal."
+        if mutating and state[0]=="paused":return "Objective is paused. Resume it explicitly before making changes."
+        if mutating and blockers(db,goal):return "Objective has unfinished dependencies."
+    return None
 
 def before_dispatch(db,rid,tool,mutating,args=None):
-    """Called after ordinary grants/approval validation, before actual handler."""
-    if not installed(db):return None
-    current=ACTIVE.get()
-    if current and current[2] in ("answer","read") and mutating and tool not in {"desktop_native_connect","desktop_native_launch","desktop_native_launch_script"}:
-        return "Resolved operation is read/answer only; no mutation dispatched."
-    if current and current[2] in ("answer","read") and tool=="desktop_native_connect" and (args or {}).get("mode")!="observe":
-        return "Read-only resolution cannot authorize window editing."
-    row=db.execute("SELECT objective_id FROM brain_dispatch WHERE receipt_id=?",(rid,)).fetchone()
-    if not row:return None
-    goal=row[0]
-    state=db.execute("SELECT state FROM brain_objectives WHERE id=?",(goal,)).fetchone()
-    if not state or state[0] in progress.TERMINAL:return "Objective is terminal."
-    if mutating and state[0]=="paused":return "Objective is paused. Resume it explicitly before making changes."
-    if mutating and blockers(db,goal):return "Objective has unfinished dependencies."
-    if mutating:
-        # Any new mutation invalidates previously measured goal criteria.
+    """Atomic claim immediately before the handler, after independent security checks."""
+    reason=check_dispatch(db,rid,tool,mutating,args)
+    if reason:return reason
+    if db.execute("UPDATE brain_dispatch_contracts SET state='dispatched' WHERE receipt_id=? AND state='prepared'",(rid,)).rowcount!=1:
+        return "Dispatch already claimed."
+    goal=ACTIVE.get().objective
+    if mutating and goal:
         db.execute("UPDATE brain_objective_criteria SET receipt_id=NULL WHERE objective_id=?",(goal,))
         db.execute("DELETE FROM brain_goal_verifications WHERE objective_id=?",(goal,))
     return None
