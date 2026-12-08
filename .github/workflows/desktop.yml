@@ -82,7 +82,9 @@ jobs:
           runtime="$(find "$RUNNER_TEMP/poda-mac-smoke/desktop-runtime" -name .ready -print -quit)"
           export PODA_NATIVE_TEST_HELPER="$PWD/dist/desktop/PODA-darwin-arm64/PODA.app/Contents/Resources/backend/PODA Native.app/Contents/MacOS/poda-native"
           "${runtime%/.ready}/bin/python" -m pytest -q tests
-          node --test tests/*.test.cjs
+          # Test-only dependency; never bundled in the application.
+          npm install --prefix "$RUNNER_TEMP/poda-js-test" --no-save --ignore-scripts jsdom@26.1.0
+          NODE_PATH="$RUNNER_TEMP/poda-js-test/node_modules" node --test tests/*.test.cjs
       - name: Verify managed Hindsight memory on macOS
         env:
           PODA_TEST_NATIVE_HINDSIGHT: '1'

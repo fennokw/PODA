@@ -12,6 +12,8 @@ from functools import lru_cache
 import hashlib
 import json
 import math
+import os
+import shutil
 from pathlib import Path
 import struct
 import uuid
@@ -102,7 +104,7 @@ def inspect_gguf(path):
                 f.seek(start)
                 t["sample"]=list(struct.unpack("<"+("f" if itemsize==4 else "e")*min(n,4),read(min(n,4)*itemsize)))
                 t["sample"]=[v if math.isfinite(v) else None for v in t["sample"]]
-        return {"metadata":meta,"tensor_count":nt,"tensors":tensors}
+        return {"metadata":meta,"tensor_count":nt,"data_offset":data,"tensors":tensors}
 
 @lru_cache(maxsize=8)
 def _hash(path,size,mtime,ctime,inode):
@@ -128,7 +130,7 @@ def capability():
     return {"supported":sys.platform=="darwin" and not config.WINDOWS and db.encryption_enabled() and bool(llama_install.executable()),
             "runtime":llama_install.RELEASE,"limit_bytes":MAX_ADAPTER,
             "training":"not implemented","feature_steering":"not implemented",
-            "direct_weight_editing":"not implemented","tensor_inspection":"GGUF descriptors and F32/F16 samples",
+            "direct_weight_editing":"offline F32/F16 copy experiment; not semantic or automatically deployed","tensor_inspection":"GGUF descriptors and F32/F16 samples",
             "notes":"Experimental LoRA; explicit review required. No training provenance is inferred."}
 
 def register(db,model_id,base_sha256,procedure_id,adapter_path):
@@ -215,3 +217,72 @@ def deploy(db,identifier,version,state):
     if result.rowcount!=1:raise ValueError("Adapter revision changed")
     revision(db,identifier,state)
     return version+1
+
+
+def perturb_copy(source, destination, tensor, index, delta, expected_sha256):
+    """Actual bounded float parameter edit on a separate GGUF artifact.
+
+    Explicitly selected unquantized tensor and flat index only. No interpretation
+    of a quantized block, no model/adapter deployment, no network access.
+    """
+    source=Path(source)
+    destination=Path(destination)
+    if source.is_symlink() or not source.is_file() or source.suffix.lower()!=".gguf":
+        raise ValueError("Source must be a regular GGUF")
+    if destination.suffix.lower()!=".gguf" or destination.exists() or destination.is_symlink() or source.resolve()==destination.resolve():
+        raise ValueError("Destination must be a new GGUF file")
+    if type(index) is not int or index<0 or not math.isfinite(delta) or not 0<abs(delta)<=1.0:
+        raise ValueError("Specify a non-negative index and a finite nonzero delta with magnitude <=1")
+    base=fingerprint(source)
+    if base!=expected_sha256.lower():
+        raise ValueError("Source fingerprint mismatch")
+    description=inspect_gguf(source)
+    matches=[t for t in description["tensors"] if t["name"]==tensor]
+    if len(matches)!=1:
+        raise ValueError("Tensor name must identify exactly one tensor")
+    t=matches[0]
+    if t["ggml_type"] not in (0,1) or index>=math.prod(t["shape"]):
+        raise ValueError("Only an in-range F32/F16 tensor parameter is supported")
+    fmt="<f" if t["ggml_type"]==0 else "<e"
+    width=struct.calcsize(fmt)
+    offset=description["data_offset"]+t["offset"]+width*index
+    with source.open("rb") as original:
+        original.seek(offset)
+        old=struct.unpack(fmt,original.read(width))[0]
+    if not math.isfinite(old):
+        raise ValueError("Non-finite parameter")
+    try:
+        patch=struct.pack(fmt,old+delta)
+    except (OverflowError,struct.error) as exc:
+        raise ValueError("Delta exceeds tensor precision") from exc
+    new=struct.unpack(fmt,patch)[0]
+    if not math.isfinite(new) or new==old:
+        raise ValueError("Delta is not representable at this precision")
+    if shutil.disk_usage(destination.parent).free<source.stat().st_size+1024*1024:
+        raise ValueError("Not enough free disk space for a separate checkpoint")
+    created=False
+    try:
+        fd=os.open(destination,os.O_CREAT|os.O_EXCL|os.O_RDWR,0o600)
+        created=True
+        with os.fdopen(fd,"w+b") as out,source.open("rb") as original:
+            shutil.copyfileobj(original,out,length=1024*1024)
+            out.flush()
+            # Detect concurrent source changes before applying the edit.
+            if fingerprint(destination)!=base or fingerprint(source)!=base:
+                raise ValueError("Source changed while copying")
+            out.seek(offset)
+            out.write(patch)
+            out.flush()
+            os.fsync(out.fileno())
+            out.seek(offset)
+            if out.read(width)!=patch:
+                raise RuntimeError("Parameter verification failed")
+        digest=fingerprint(destination)
+        if digest==base or fingerprint(source)!=base:
+            raise RuntimeError("Checkpoint integrity verification failed")
+        return {"base_sha256":base,"edited_sha256":digest,"tensor":tensor,"index":index,
+                "before":old,"after":new,"actual_delta":new-old,"automatically_deployed":False}
+    except BaseException:
+        if created:
+            destination.unlink(missing_ok=True)
+        raise

@@ -440,7 +440,7 @@ async def execute(run_id:str,task:dict[str,Any]):
             await asyncio.to_thread(checkpoints.prune,run_id)
             return
         # The same chat tools and model are used, but messages never enter
-        # chat history, working context, summaries or the second-brain graph.
+        # chat history, working context, summaries or the Brain graph.
         # Only the explicitly authorized calendar target may be mutated.
         req=ChatRequest(message=task["prompt"],session_id=session_id,
                         mode="auto",thinking_level="balanced",use_memory=False)

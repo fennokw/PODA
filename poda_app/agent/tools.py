@@ -135,7 +135,7 @@ TOOLS: dict[str, dict[str, Any]] = {
                   "handler": exec_tools.run_tests, "schema": _schema({"cwd": _str("Project directory"), "args": {"type": "array", "items": {"type": "string"}, "description": "pytest args"}, "timeout": _int("Seconds", 1, 120)}, ["cwd"])},
     "run_npm_script": {"description": "Run an exact existing npm script in a granted JavaScript or TypeScript workspace. Returns real exit code and bounded output from the regular execution sandbox.", "mutating": True, "requires_confirmation": True, "needs": "execute",
                        "handler": exec_tools.run_npm_script, "schema": _schema({"cwd": _str("Approved workspace folder with package.json"), "script": _str("Exact existing named script, for example test, lint or build"), "timeout": _int("Seconds", 1, 120)}, ["cwd", "script"])},
-    "memory_search": {"description": "Search PODA's local second brain (hybrid lexical + semantic).", "mutating": False, "requires_confirmation": False, "needs": None,
+    "memory_search": {"description": "Search PODA's local Brain knowledge (hybrid lexical + semantic).", "mutating": False, "requires_confirmation": False, "needs": None,
                       "handler": _memory_search, "schema": _schema({"query": _str("Search text"), "limit": _int("Max results", 1, 30)}, ["query"])},
     "memory_dive": {"description": "Read the full question→response exchanges stored inside one surface memory (by surface_id, or the best surface for a query). Use when a surface memory is relevant but too compressed.",
                     "mutating": False, "requires_confirmation": False, "needs": None, "handler": _memory_dive,
