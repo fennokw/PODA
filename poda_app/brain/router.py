@@ -453,3 +453,29 @@ def cancel_verification(identifier:str):
     from . import scheduler
     objectives.call(scheduler.cancel,identifier)
     return {"schedule":objectives.call(scheduler.status,identifier)}
+
+
+class PlanSchedule(BaseModel):
+    expected_version:int=Field(ge=1)
+    proposal_id:str=Field(min_length=1,max_length=128)
+    due_at:str
+    deadline:str
+    confirm:bool=False
+
+@router.post("/objectives/{identifier}/schedule-plan")
+def schedule_plan(identifier:str,body:PlanSchedule):
+    from . import plan_jobs
+    try:
+        with closing(connect()) as db,db:
+            db.execute("BEGIN IMMEDIATE")
+            plan_jobs.configure(db,identifier,body.expected_version,body.proposal_id,body.due_at,body.deadline,body.confirm)
+            return {"scheduled_plans":plan_jobs.status(db,identifier)}
+    except (ValueError,KeyError) as exc:raise HTTPException(409,str(exc)) from exc
+
+@router.delete("/objectives/{identifier}/schedule-plan/{proposal_id}")
+def cancel_plan(identifier:str,proposal_id:str):
+    from . import plan_jobs
+    with closing(connect()) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        plan_jobs.cancel(db,identifier,proposal_id)
+        return {"scheduled_plans":plan_jobs.status(db,identifier)}
