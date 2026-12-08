@@ -431,7 +431,7 @@ def bind_proposal(db,pid):
         (pid,current.id,current.session,current.objective,current.request,current.mode,hashlib.sha256(row[1].encode()).hexdigest(),objectives.now()))
     if current.objective:
         version,state=db.execute("SELECT version,state FROM brain_objectives WHERE id=?",(current.objective,)).fetchone()
-        if state!="active":raise ValueError("Objective must be active to review a new plan")
+        if state not in {"active","blocked"}:raise ValueError("Resume the objective before reviewing a new plan")
         db.execute("INSERT INTO brain_proposal_revisions VALUES(?,?)",(pid,version))
 
 def proposal_revision(db,pid,goal):
@@ -439,7 +439,7 @@ def proposal_revision(db,pid,goal):
     row=db.execute("""SELECT r.objective_version,o.version,o.state
         FROM brain_proposal_revisions r JOIN brain_proposal_contracts c ON c.proposal_id=r.proposal_id
         JOIN brain_objectives o ON o.id=c.objective_id WHERE r.proposal_id=? AND o.id=?""",(pid,goal)).fetchone()
-    if not row or row[0]!=row[1] or row[2]!="active":raise ValueError("Objective changed after proposal review; prepare a fresh plan")
+    if not row or row[0]!=row[1] or row[2] not in {"active","blocked"}:raise ValueError("Objective changed after proposal review; prepare a fresh plan")
     return row[0]
 
 def approved_plan(fn):
@@ -472,7 +472,7 @@ def validate_scope(db,tool,session,mutating,args=None):
     if current.objective and not compatible(db,current.objective,session):return "Objective lineage is missing or incompatible."
     if current.objective and current.objective_version is not None:
         row=db.execute("SELECT version,state FROM brain_objectives WHERE id=?",(current.objective,)).fetchone()
-        if not row or tuple(row)!=(current.objective_version,"active"):return "Objective revision changed after review."
+        if not row or row[0]!=current.objective_version or row[1] not in {"active","blocked"}:return "Objective revision changed after review."
     if current.unresolved and mutating:return "Unresolved cognitive target; no mutation dispatched."
     if current.exact and call_key(tool,args) not in current.exact:return "Operation is outside the exact cognitive contract."
     if current.origin=="verification" and mutating:return "Verification cannot dispatch mutations."
