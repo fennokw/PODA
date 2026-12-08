@@ -107,3 +107,75 @@ class ExecutionTests(unittest.TestCase):
         scheduler.cancel(self.db,"a")
         with self.assertRaises(ValueError):
             scheduler.assert_lease(self.db,"a",version,later["lease_token"],clock+timedelta(minutes=11))
+
+    def test_reviewed_plan_scheduler_no_replay_or_stale_dispatch(self):
+        import json
+        from datetime import datetime,timezone,timedelta
+        from unittest.mock import patch
+        from poda_app.brain import plan_jobs
+        from poda_app.brain.context import resolve_db
+        plan_jobs.install(self.db)
+        args={"path":"example.txt","content":"example"}
+        plan={"steps":[{"tool":"sandbox_write","args":args,"mutating":True}],"message":"Write a file"}
+        self.db.execute("INSERT INTO agent_proposals VALUES(?,?,?,?,?,?)",("p","s","pending","2026",json.dumps(plan),"[]"))
+        res=resolve_db(self.db,"Write file","Write file","s")
+        res.objective_id="a";res.operation_mode="mutate";res.unresolved_references=[]
+        with execution.scope(res):
+            execution.bind_proposal(self.db,"p")
+        version=self.db.execute("SELECT version FROM brain_objectives WHERE id='a'").fetchone()[0]
+        clock=datetime(2026,12,8,tzinfo=timezone.utc)
+        with patch("poda_app.brain.plan_jobs.now",return_value=clock):
+            with self.assertRaises(ValueError):
+                plan_jobs.configure(self.db,"a",version,"p",clock.isoformat(),(clock+timedelta(hours=1)).isoformat(),False)
+            plan_jobs.configure(self.db,"a",version,"p",clock.isoformat(),(clock+timedelta(hours=1)).isoformat(),True)
+            job=plan_jobs.claim(self.db,clock)
+            self.assertEqual(job["proposal_id"],"p")
+            self.assertIsNone(plan_jobs.claim(self.db,clock))
+            self.db.execute("UPDATE agent_proposals SET status='running' WHERE id='p'")
+            progress.reconcile(self.db,"p")
+            self.assertEqual(self.db.execute("SELECT state FROM brain_objectives WHERE id='a'").fetchone()[0],"active")
+            plan_jobs.assert_lease(self.db,job,clock)
+            self.db.execute("INSERT INTO action_receipts VALUES(?,?,?,?,?,?)",("scheduled","s","sandbox_write","running",None,"2026"))
+            contract=execution.ExecutionContract(job["contract_id"],"s","a","mutate","approved",exact=(execution.call_key("sandbox_write",args),))
+            with execution._activate(contract):
+                token=plan_jobs.ACTIVE_PLAN.set(job)
+                try:
+                    self.assertIsNone(execution.open_dispatch(self.db,"scheduled","sandbox_write","s",True,args))
+                    plan_jobs.cancel(self.db,"a","p")
+                    self.assertIn("no longer valid",execution.before_dispatch(self.db,"scheduled","sandbox_write",True,args))
+                finally:plan_jobs.ACTIVE_PLAN.reset(token)
+            plan_jobs.finish(self.db,job,True,"stale completion")
+            self.assertEqual(plan_jobs.status(self.db,"a")[0]["state"],"cancelled")
+            self.assertIsNone(plan_jobs.claim(self.db,clock+timedelta(minutes=20)))
+
+    def test_reviewed_plan_scheduler_expired_write_never_requeued(self):
+        from datetime import datetime,timezone,timedelta
+        from unittest.mock import patch
+        from poda_app.brain import plan_jobs
+        from poda_app.brain.context import resolve_db
+        import json
+        plan_jobs.install(self.db)
+        self.db.execute("INSERT INTO agent_proposals VALUES(?,?,?,?,?,?)",("p","s","pending","2026",json.dumps({"steps":[{"tool":"sandbox_write","args":{"path":"x","content":"x"}}]}),"[]"))
+        res=resolve_db(self.db,"Write file","Write file","s");res.objective_id="a";res.operation_mode="mutate";res.unresolved_references=[]
+        with execution.scope(res):execution.bind_proposal(self.db,"p")
+        clock=datetime(2026,12,8,tzinfo=timezone.utc)
+        with patch("poda_app.brain.plan_jobs.now",return_value=clock):
+            plan_jobs.configure(self.db,"a",1,"p",clock.isoformat(),(clock+timedelta(hours=1)).isoformat(),True)
+            job=plan_jobs.claim(self.db,clock)
+            self.assertIsNotNone(job)
+            self.assertIsNone(plan_jobs.claim(self.db,clock+timedelta(minutes=16)))
+            self.assertEqual(plan_jobs.status(self.db,"a")[0]["state"],"blocked")
+            with self.assertRaises(ValueError):plan_jobs.assert_lease(self.db,job,clock+timedelta(minutes=16))
+
+    def test_structured_connector_contract_exact_and_no_model_bypass(self):
+        from poda_app.brain.context import resolve_db
+        args={"page_id":"p","data_source_id":"source","confirm":True}
+        self.db.execute("INSERT INTO action_receipts VALUES(?,?,?,?,?,?)",("notion","s","notion.archive_event","running",None,"2026"))
+        with execution.connector_ui_scope("notion.archive_event",args,"s"):
+            self.assertIsNone(execution.open_dispatch(self.db,"notion","notion.archive_event","s",True,args))
+            self.assertIsNotNone(execution.before_dispatch(self.db,"notion","notion.archive_event",True,{**args,"page_id":"other"}))
+            self.assertIsNone(execution.before_dispatch(self.db,"notion","notion.archive_event",True,args))
+        res=resolve_db(self.db,"Read calendar","Read calendar","s")
+        with execution.scope(res):
+            with self.assertRaises(ValueError):
+                with execution.connector_ui_scope("notion.archive_event",args,"s"):pass
