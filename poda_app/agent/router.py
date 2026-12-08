@@ -31,17 +31,15 @@ def add_grant(req: GrantRequest) -> dict[str, Any]:
         grant = grants.add_grant(req.root_path, req.mode, req.label, req.allow_execute, req.ttl_minutes)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    capability.sync_ledger()
-    return {"grant": grant, "capability": grants.filesystem_capability()}
+    return {"grant": grant, "capability": capability.sync_filesystem_ledger()}
 
 
 @router.delete("/agent/grants/{grant_id}")
 def revoke_grant(grant_id: str) -> dict[str, Any]:
     ok = grants.revoke_grant(grant_id)
-    capability.sync_ledger()
     if not ok:
         raise HTTPException(status_code=404, detail="Grant not found or already revoked")
-    return {"revoked": True, "capability": grants.filesystem_capability()}
+    return {"revoked": True, "capability": capability.sync_filesystem_ledger()}
 
 
 @router.get("/agent/receipts")

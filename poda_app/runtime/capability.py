@@ -96,6 +96,19 @@ def sync_ledger(snapshot: dict[str, Any] | None = None) -> dict[str, Any]:
     return state
 
 
+def sync_filesystem_ledger() -> dict[str, Any]:
+    """Refresh the affected live capability only; grants must not wait for
+    unrelated model, email, calendar, or application discovery probes."""
+    fs=filesystem_capability()
+    state={"filesystem":{**fs,"poda_sandbox":{"can_read":True,"can_create":True,"can_edit":True},
+                         "managed_internal_paths":[str(config.DATA_DIR),str(config.STATIC_DIR)]},
+           "code":{"can_generate_code_text":True,"can_create_user_code_files":fs["general_user_file_create"],
+                   "can_execute_user_code":fs["code_execution"],"can_run_shell_commands":False,
+                   "detail":"Scoped filesystem/code tools require independent folder grants."}}
+    sync_ledger(state)
+    return fs
+
+
 def ledger_context(cap: dict[str, Any]) -> str:
     """Concise system-state memory injected into every normal model request."""
     models = cap.get("inference", {}).get("models") or []
@@ -125,7 +138,7 @@ def ledger_context(cap: dict[str, Any]) -> str:
         email_line,
         notion_line,
         f"Active calendar: {cap.get('calendar',{}).get('provider')}; read={cap.get('calendar',{}).get('can_read_calendar')}; write={cap.get('calendar',{}).get('can_write_calendar')}. Calendar tools target ONLY this provider.",
-        f"Memory: local second brain, {cap.get('memory', {}).get('memory_nodes', 0)} memory nodes; encrypted at rest: {cap.get('memory', {}).get('encrypted_at_rest')}.",
+        f"Memory: unified local cognitive experience, {cap.get('memory', {}).get('memory_nodes', 0)} memory nodes; encrypted at rest: {cap.get('memory', {}).get('encrypted_at_rest')}.",
         f"Projects: priority engine active; {cap.get('projects', {}).get('projects_tracked', 0)} tracked.",
         f"Network: offline_mode={cap.get('offline_mode')}; connector-specific hosts are allowlisted for outbound requests; no cloud models, no telemetry.",
         "A completed side effect may ONLY be claimed when an action receipt exists for it.",
