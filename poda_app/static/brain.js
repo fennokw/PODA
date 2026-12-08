@@ -150,6 +150,27 @@
       }catch(e){body.replaceChildren(errorNode(e));}
     }await refresh();
   };
+  $('#brainRegions').onclick=async()=>{
+    const body=modal('Overlapping semantic regions');
+    async function refresh(){
+      try{
+        const data=await api('/brain/regions');
+        const build=el('button',{class:'btn btn-primary'},'Enrich next batch');
+        build.onclick=async()=>{build.disabled=true;try{await api('/brain/regions/refresh',{method:'POST'});await refresh();}catch(e){body.append(errorNode(e));build.disabled=false;}};
+        body.replaceChildren(el('p',{class:'muted small'},'Regions are derived from actual local embeddings, independently of chat streams and display coordinates. Outliers may be unassigned.'),build);
+        for(const r of data.regions){
+          const name=el('input',{class:'input',value:r.label,'aria-label':'Region label'});
+          const save=el('button',{class:'btn'},'Commit label');
+          const details=el('div',{});
+          save.onclick=async()=>{try{await api('/brain/regions/'+r.id+'/rename',{method:'POST',body:{label:name.value,expected_revision:r.revision,locked:true}});await refresh();}catch(e){details.replaceChildren(errorNode(e));}};
+          const members=el('button',{class:'btn'},'Inspect members');
+          members.onclick=async()=>{try{const d=await api('/brain/regions/'+r.id);details.replaceChildren(...d.members.map(m=>el('p',{class:'small'},m.kind+' · '+m.label+' · '+m.membership.toFixed(3)+' · '+m.node_id)));}catch(e){details.replaceChildren(errorNode(e));}};
+          body.append(el('article',{class:'notice'},el('strong',{},(r.level?'Subregion':'Region')+' · '+r.members+' members'),el('p',{class:'mono small'},r.id+(r.parent_id?' · parent '+r.parent_id:'')),name,save,members,details));
+        }
+      }catch(e){body.replaceChildren(errorNode(e));}
+    }await refresh();
+  };
 })();
+
 
 

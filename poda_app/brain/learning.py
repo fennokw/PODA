@@ -108,6 +108,8 @@ async def scheduler():
         try:
             if await asyncio.to_thread(get_setting,"brain_sleep_enabled","0")=="1":
                 await asyncio.to_thread(call,run_batch,100)
+                from . import regions
+                await asyncio.to_thread(regions.refresh,16)
         except Exception:
             # A failed transaction leaves the cursor available for retry.
             import logging

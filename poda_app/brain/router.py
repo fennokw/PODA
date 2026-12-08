@@ -188,3 +188,36 @@ def brain_adapter_state(identifier:str,body:AdapterDeployment):
         with closing(connect()) as db,db:
             return {"version":neural.deploy(db,identifier,body.expected_version,body.state)}
     except ValueError as exc:raise HTTPException(409,str(exc)) from exc
+
+
+from . import regions
+
+@router.get("/regions")
+def brain_regions(response:Response):
+    response.headers["Cache-Control"]="no-store"
+    with closing(connect()) as db:return {"regions":regions.list_regions(db)}
+
+@router.get("/regions/{identifier}")
+def brain_region_members(identifier:str,response:Response):
+    response.headers["Cache-Control"]="no-store"
+    with closing(connect()) as db:
+        return {"members":rows(db,"""SELECT m.node_id,m.membership,n.label,n.kind FROM brain_region_members m
+            JOIN brain_node_view n ON n.node_id=m.node_id WHERE m.region_id=?
+            ORDER BY m.membership DESC LIMIT 100""",(identifier,))}
+
+@router.post("/regions/refresh")
+def brain_regions_refresh():
+    try:return regions.refresh(32)
+    except (ValueError,RuntimeError,OSError) as exc:raise HTTPException(409,str(exc)) from exc
+
+class RegionEdit(BaseModel):
+    label:str=Field(min_length=1,max_length=120)
+    expected_revision:int=Field(ge=1)
+    locked:bool=False
+
+@router.post("/regions/{identifier}/rename")
+def brain_region_rename(identifier:str,body:RegionEdit):
+    try:
+        with closing(connect()) as db,db:regions.rename(db,identifier,body.expected_revision,body.label,body.locked)
+    except ValueError as exc:raise HTTPException(409,str(exc)) from exc
+    return {"revision":body.expected_revision+1}

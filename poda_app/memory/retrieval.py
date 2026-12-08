@@ -236,7 +236,8 @@ def recall(query: str, limit: int = 18, conn=None, depth: str = "auto", thinking
         from ..brain.graph import semantic_activation
         eligible = {nid: score for nid, (score, factors) in sorted(scored.items(), key=lambda x: -x[1][0])
                     if not factors.get("superseded")}
-        activation = semantic_activation(conn, eligible)
+        from ..brain.cognition import rank
+        activation = rank(conn, eligible, {nid for nid,row in node_rows.items() if not row.get('superseded_by') and not row.get('valid_until')}, evidence)
         for nid, value in activation.items():
             if nid in scored:
                 score, factors = scored[nid]
@@ -256,7 +257,7 @@ def recall(query: str, limit: int = 18, conn=None, depth: str = "auto", thinking
                 chosen.append(nid)
             elif depth == "deep" and (row.get("surface_id") in top_surface_ids or score >= third_surface):
                 chosen.append(nid)
-            elif not has_surface and (score >= third_surface or not surfaces_ranked):
+            elif not has_surface or activation.get(nid,0)>0.012 or (depth!="surface" and score>=third_surface):
                 chosen.append(nid)  # not yet distilled into a surface; must remain reachable
         seen: set[str] = set()
         ordered = []

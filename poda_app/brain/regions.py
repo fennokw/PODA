@@ -1,0 +1,175 @@
+"""Rebuildable semantic topology over canonical experiences and knowledge.
+
+Online centroid assignment is bounded (64 coarse + 128 fine regions per model).
+No conversation IDs or layout coordinates enter clustering. Memberships are
+overlapping, and source deletion/edit invalidates derived assignments.
+"""
+from __future__ import annotations
+from collections import Counter
+from contextlib import closing
+from datetime import datetime, timezone
+import hashlib
+import json
+import math
+import re
+import uuid
+
+VERSION="single-brain-regions-v1"
+SCHEMA=(
+    """CREATE TABLE IF NOT EXISTS brain_event_vectors(
+        event_id TEXT PRIMARY KEY REFERENCES brain_events(id) ON DELETE CASCADE,
+        model TEXT NOT NULL, content_hash TEXT NOT NULL, vector_json TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS brain_regions(
+        id TEXT PRIMARY KEY, model TEXT NOT NULL, level INTEGER NOT NULL,
+        label TEXT NOT NULL, locked INTEGER NOT NULL DEFAULT 0,
+        parent_id TEXT REFERENCES brain_regions(id) ON DELETE SET NULL,
+        anchor_id TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1,
+        centroid_json TEXT NOT NULL, updated_at TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS brain_region_members(
+        region_id TEXT NOT NULL REFERENCES brain_regions(id) ON DELETE CASCADE,
+        node_id TEXT NOT NULL, membership REAL NOT NULL, source_hash TEXT NOT NULL,
+        PRIMARY KEY(region_id,node_id))""",
+    "CREATE INDEX IF NOT EXISTS brain_region_member_node ON brain_region_members(node_id)",
+    """CREATE TRIGGER IF NOT EXISTS brain_region_event_forget AFTER UPDATE OF state ON brain_events
+        WHEN NEW.state='deleted' BEGIN
+        DELETE FROM brain_region_members WHERE node_id='event:'||NEW.id;
+        DELETE FROM brain_event_vectors WHERE event_id=NEW.id;
+        DELETE FROM brain_regions WHERE anchor_id='event:'||NEW.id;
+        END""",
+    """CREATE TRIGGER IF NOT EXISTS brain_region_event_edit AFTER UPDATE OF content ON messages BEGIN
+        DELETE FROM brain_region_members WHERE node_id='event:'||NEW.id;
+        DELETE FROM brain_event_vectors WHERE event_id=NEW.id;
+        DELETE FROM brain_regions WHERE anchor_id='event:'||NEW.id;
+        END""",
+    """CREATE TRIGGER IF NOT EXISTS brain_region_archive_redaction AFTER UPDATE OF archived_content ON brain_events
+        WHEN NEW.state='archived' AND NEW.redacted=1 BEGIN
+        DELETE FROM brain_region_members WHERE node_id='event:'||NEW.id;
+        DELETE FROM brain_event_vectors WHERE event_id=NEW.id;
+        DELETE FROM brain_regions WHERE anchor_id='event:'||NEW.id;
+        END""",
+    """CREATE TRIGGER IF NOT EXISTS brain_region_memory_delete AFTER DELETE ON memory_nodes BEGIN
+        DELETE FROM brain_region_members WHERE node_id='memory:'||OLD.id;
+        DELETE FROM brain_regions WHERE anchor_id='memory:'||OLD.id;
+        END""",
+    """CREATE TRIGGER IF NOT EXISTS brain_region_memory_edit AFTER UPDATE OF title,summary,content ON memory_nodes BEGIN
+        DELETE FROM brain_region_members WHERE node_id='memory:'||NEW.id;
+        DELETE FROM brain_regions WHERE anchor_id='memory:'||NEW.id;
+        END""",
+)
+
+def install(db):
+    for sql in SCHEMA:db.execute(sql)
+    return bool(db.execute("INSERT OR IGNORE INTO schema_migrations VALUES (?,?)",(VERSION,stamp())).rowcount)
+
+def stamp():return datetime.now(timezone.utc).isoformat()
+
+def unit(v):
+    v=[float(x) for x in v]
+    n=math.sqrt(sum(x*x for x in v))
+    if not v or not math.isfinite(n) or n<=1e-12 or len(v)>8192:raise ValueError("Invalid embedding")
+    return [x/n for x in v]
+
+def cos(a,b):
+    return sum(x*y for x,y in zip(a,b)) if len(a)==len(b) else -1.
+
+def digest(s):return hashlib.sha256(s.encode("utf-8")).hexdigest()
+
+def label(text):
+    stop={"this","that","what","with","from","about","have","please","there","would","could","your","their","then","when","will","should","been","were","into","just","also","only","because","using","use","poda"}
+    words=Counter(w for w in re.findall(r"[A-Za-z][A-Za-z0-9_-]{3,}",text.lower()) if w not in stop)
+    return " / ".join(w for w,_ in words.most_common(4)) or "Unclassified"
+
+def source(db,identifier):
+    kind,_,key=identifier.partition(":")
+    if kind=="event":
+        row=db.execute("SELECT content FROM brain_experience_view WHERE id=? AND state!='deleted'",(key,)).fetchone()
+        return row[0] if row else None
+    if kind=="memory":
+        row=db.execute("SELECT title,summary,content FROM memory_nodes WHERE id=?",(key,)).fetchone()
+        return "\n".join(x or "" for x in row) if row else None
+    return None
+
+def assign(db,node_id,model,vector,text,source_hash):
+    """Two-level overlapping membership; stable anchor-based region IDs.
+    Reassignment changes derived memberships, never original vectors.
+    """
+    v=unit(vector)
+    db.execute("DELETE FROM brain_region_members WHERE node_id=?",(node_id,))
+    assigned=[]
+    parent=None
+    for level,threshold,cap in ((0,.55,64),(1,.76,128)):
+        regions=[dict(r) for r in db.execute("SELECT * FROM brain_regions WHERE model=? AND level=?",(model,level))]
+        ranked=sorted(((cos(v,json.loads(r["centroid_json"])),r) for r in regions),key=lambda x:(-x[0],x[1]["id"]))
+        matches=[(s,r) for s,r in ranked if s>=threshold][:3]
+        if not matches and len(regions)<cap:
+            rid=uuid.uuid4().hex
+            db.execute("INSERT INTO brain_regions(id,model,level,label,parent_id,anchor_id,centroid_json,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+                       (rid,model,level,label(text),parent,node_id,json.dumps(v),stamp()))
+            matches=[(1.,{"id":rid})]
+        # A genuine outlier remains unassigned rather than being forced into an unrelated cluster.
+        for score,r in matches:
+            rid=r["id"]
+            db.execute("INSERT INTO brain_region_members VALUES(?,?,?,?)",(rid,node_id,max(0.,min(1.,score)),source_hash))
+            assigned.append(rid)
+        if level==0 and matches:parent=matches[0][1]["id"]
+    return assigned
+
+def refresh(limit=16):
+    """Local embedding inference outside the DB write transaction; check source
+    identity again before committing. Retry unavailable models without losing data."""
+    from ..runtime import config,inference
+    from ..runtime.db import connect
+    from ..security.redact import redact_text
+    limit=max(1,min(64,int(limit)))
+    model=config.EMBED_MODEL
+    with closing(connect()) as db:
+        events=[dict(r) for r in db.execute("""SELECT e.id,e.content FROM brain_experience_view e
+            LEFT JOIN brain_event_vectors v ON v.event_id=e.id AND v.model=?
+            WHERE e.state!='deleted' AND e.content IS NOT NULL AND v.event_id IS NULL
+            ORDER BY e.recorded_at DESC LIMIT ?""",(model,limit))]
+        memories=[dict(r) for r in db.execute("""SELECT n.id,n.title,n.summary,n.content,v.vector_json,v.text_hash
+            FROM memory_nodes n JOIN memory_embeddings v ON v.node_id=n.id AND v.model=?
+            WHERE n.node_type IN ('memory','surface') AND n.superseded_by IS NULL AND n.valid_until IS NULL
+            AND NOT EXISTS(SELECT 1 FROM brain_region_members m WHERE m.node_id='memory:'||n.id AND m.source_hash=v.text_hash)
+            ORDER BY n.updated_at DESC LIMIT ?""",(model,limit))]
+    texts=[redact_text(e["content"])[:12000] for e in events]
+    vectors=inference.embed(texts,model=model) if texts else []
+    if len(vectors)!=len(events):raise ValueError("Embedding count mismatch")
+    count=0
+    with closing(connect()) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        for e,v in zip(events,vectors):
+            current=source(db,"event:"+e["id"])
+            if current!=e["content"]:continue
+            v=unit(v);h=digest(current)
+            db.execute("INSERT OR REPLACE INTO brain_event_vectors VALUES(?,?,?,?)",(e["id"],model,h,json.dumps(v)))
+            assign(db,"event:"+e["id"],model,v,redact_text(current),h);count+=1
+        for m in memories:
+            identifier="memory:"+m["id"]
+            current=source(db,identifier)
+            expected="\n".join(m[k] or "" for k in ("title","summary","content"))
+            latest=db.execute("SELECT text_hash FROM memory_embeddings WHERE node_id=? AND model=?",(m["id"],model)).fetchone()
+            if current!=expected or not latest or latest[0]!=m["text_hash"]:continue
+            assign(db,identifier,model,json.loads(m["vector_json"]),redact_text(current),m["text_hash"]);count+=1
+        db.execute("DELETE FROM brain_regions WHERE locked=0 AND NOT EXISTS(SELECT 1 FROM brain_region_members m WHERE m.region_id=brain_regions.id)")
+    return {"processed":count,"model":model}
+
+def neighbors(db,node_ids,limit=96):
+    """Source-linked semantic neighborhood; caller enforces eligibility/scope."""
+    if not node_ids:return []
+    marks=",".join("?" for _ in node_ids)
+    return [dict(r) for r in db.execute(f"""SELECT a.node_id AS src,b.node_id AS dst,
+        MAX(a.membership*b.membership) AS weight FROM brain_region_members a
+        JOIN brain_region_members b ON b.region_id=a.region_id
+        WHERE a.node_id IN ({marks}) AND a.node_id!=b.node_id
+        GROUP BY a.node_id,b.node_id ORDER BY weight DESC,src,dst LIMIT ?""",(*node_ids,limit))]
+
+def list_regions(db):
+    return [dict(r) for r in db.execute("""SELECT r.id,r.label,r.level,r.parent_id,r.locked,r.revision,r.anchor_id,r.model,
+        (SELECT COUNT(*) FROM brain_region_members m WHERE m.region_id=r.id) AS members
+        FROM brain_regions r ORDER BY level,label LIMIT 192""")]
+
+def rename(db,rid,revision,name,locked):
+    if not name.strip() or len(name)>120:raise ValueError("Invalid region label")
+    if db.execute("UPDATE brain_regions SET label=?,locked=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?",
+                  (name.strip(),int(locked),stamp(),rid,revision)).rowcount!=1:raise ValueError("Region revision changed")
