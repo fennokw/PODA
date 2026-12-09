@@ -97,10 +97,30 @@ class _Session:
         if typ != "OK":
             raise MailError("not_found", f"Mailbox {mailbox} not found", status=404)
         _log("IMAP", IMAP_HOST, mailbox, 200)
+        # UID values are only stable within the selected mailbox generation.
+        self.generation=None
+        try:
+            _,values=self.conn.response("UIDVALIDITY")
+            value=values[0].decode() if isinstance(values[0],bytes) else str(values[0])
+            if re.fullmatch(r"[1-9][0-9]*",value):self.generation=value
+        except (AttributeError,TypeError,IndexError,ValueError):
+            pass
         try:
             return int(data[0])
         except Exception:
             return 0
+
+
+    def bound_uid(self,opaque):
+        match=re.fullmatch(r"([1-9][0-9]*):([1-9][0-9]*)",str(opaque))
+        if not match or not self.generation or match[1]!=self.generation:
+            raise MailError("validation","Mailbox generation changed or is unavailable. Refresh the message list and select the message again.",status=409)
+        return match[2]
+
+    def message_identity(self,uid):
+        if not self.generation or not re.fullmatch(r"[1-9][0-9]*",str(uid)):
+            raise MailError("provider","Mailbox did not report a stable message identity.",status=502)
+        return self.generation+":"+str(uid)
 
 
 def _quote(name: str) -> str:
@@ -219,7 +239,8 @@ def list_messages(address: str, account_id: str, mailbox: str = "INBOX", limit: 
                     uid = re.search(r"UID (\d+)", meta)
                     read, flagged = _flags_from(meta)
                     name, addr = split_sender(_hdr(hdr.get("From")))
-                    rows.append({"id": encode_id(PROVIDER, address, mailbox, uid.group(1) if uid else "?"), "account_id": account_id, "mailbox": mailbox,
+                    if not uid:continue
+                    rows.append({"id": encode_id(PROVIDER, address, mailbox, s.message_identity(uid.group(1))), "account_id": account_id, "mailbox": mailbox,
                                  "subject": _hdr(hdr.get("Subject")) or "(no subject)", "from_name": name or mask_address(addr), "from_address_masked": mask_address(addr),
                                  "to_masked": [mask_address(a) for a in _hdr(hdr.get("To")).split(",") if a.strip()][:5], "date": _received_at(meta) or _date(hdr.get("Date")),
                                  "read": read, "flagged": flagged, "snippet": None, "has_attachments": None, "message_id": (hdr.get("Message-ID") or "").strip()})
@@ -230,6 +251,7 @@ def list_messages(address: str, account_id: str, mailbox: str = "INBOX", limit: 
 def read_message(address: str, account_id: str, mailbox: str, uid: str) -> dict[str, Any]:
     with _Session(address) as s:
         s.select(mailbox)
+        opaque=uid;uid=s.bound_uid(opaque)
         typ, data = s.conn.uid("FETCH", uid, "(FLAGS INTERNALDATE BODY.PEEK[])")
         if typ != "OK" or not data or not isinstance(data[0], tuple):
             raise MailError("not_found", "Message not found", status=404)
@@ -237,7 +259,7 @@ def read_message(address: str, account_id: str, mailbox: str, uid: str) -> dict[
         read, flagged = _flags_from(meta)
         parsed = _parse_message(data[0][1])
         name, addr = split_sender(parsed["from"])
-        return {"id": encode_id(PROVIDER, address, mailbox, uid), "account_id": account_id, "mailbox": mailbox, "subject": parsed["subject"],
+        return {"id": encode_id(PROVIDER, address, mailbox, opaque), "account_id": account_id, "mailbox": mailbox, "subject": parsed["subject"],
                 "from_name": name or mask_address(addr), "from_address_masked": mask_address(addr), "to_masked": [mask_address(a) for a in parsed["to"]],
                 "date": _received_at(meta) or parsed["date"], "sent_at": parsed["date"], "sender_timezone_known": True, "read": read, "flagged": flagged, "snippet": snippet(parsed["body"]), "has_attachments": bool(parsed["attachments"]),
                 "message_id": parsed["message_id"], "body_text": parsed["body"], "attachments": parsed["attachments"],
@@ -259,6 +281,7 @@ from ...brain.provider_dispatch import mail_transport
 def set_flags(address: str, mailbox: str, uid: str, read: bool | None = None, flagged: bool | None = None) -> dict[str, Any]:
     with _Session(address) as s:
         s.select(mailbox, readonly=False)
+        uid=s.bound_uid(uid)
         if read is not None:
             s.conn.uid("STORE", uid, "+FLAGS" if read else "-FLAGS", "(\\Seen)")
         if flagged is not None:
@@ -271,6 +294,7 @@ def set_flags(address: str, mailbox: str, uid: str, read: bool | None = None, fl
 def move(address: str, mailbox: str, uid: str, target: str) -> dict[str, Any]:
     with _Session(address) as s:
         s.select(mailbox, readonly=False)
+        uid=s.bound_uid(uid)
         caps = s.conn.capabilities or ()
         if "MOVE" in caps:
             typ, _ = s.conn.uid("MOVE", uid, _quote(target))
@@ -320,8 +344,8 @@ def draft(address: str, to: list[str], subject: str, body: str, cc: list[str] | 
         if typ != "OK":
             raise MailError("provider", "Gmail refused to store the draft", status=502)
         text = data[0].decode(errors="replace") if data and isinstance(data[0], bytes) else str(data)
-        uid = re.search(r"APPENDUID \d+ (\d+)", text)
-        return {"saved": True, "draft_id": encode_id(PROVIDER, address, "[Gmail]/Drafts", uid.group(1) if uid else msg["Message-ID"]), "message_id": msg["Message-ID"]}
+        uid = re.search(r"APPENDUID ([1-9]\d*) ([1-9]\d*)", text)
+        return {"saved": True, "draft_id": encode_id(PROVIDER, address, "[Gmail]/Drafts", uid[1]+":"+uid[2]) if uid else None, "message_id": msg["Message-ID"]}
 
 
 @mail_transport("mail_imap")

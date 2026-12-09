@@ -622,6 +622,7 @@ def _gmail_raw_sender(address: str, mailbox: str, uid: str) -> str:
     import email as _email
     with gmail_imap._Session(address) as s:
         s.select(mailbox)
+        uid=s.bound_uid(uid)
         typ, data = s.conn.uid("FETCH", uid, "(BODY.PEEK[HEADER.FIELDS (FROM REPLY-TO)])")
         if typ != "OK" or not data or not isinstance(data[0], tuple):
             return ""

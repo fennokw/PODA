@@ -197,6 +197,7 @@ class FakeIMAP:
     """Minimal imaplib stand-in for Gmail paths."""
     instances: list = []
     capabilities = ("IMAP4rev1", "MOVE")
+    generation = b"1"
 
     def __init__(self, host, port, timeout=None):
         self.flags = {b"7": "\\Seen"}
@@ -210,6 +211,9 @@ class FakeIMAP:
 
     def select(self, mailbox, readonly=True):
         return "OK", [b"2"]
+
+    def response(self, name):
+        return name,[self.generation]
 
     def list(self):
         return "OK", [b'(\\HasNoChildren) "/" "INBOX"', b'(\\HasNoChildren \\All) "/" "[Gmail]/All Mail"']
@@ -298,3 +302,21 @@ def test_raw_native_and_imap_mutations_require_claim(client):
         gmail_imap.move("person@example.test","INBOX","11","Archive")
     with pytest.raises(PermissionError):
         gmail_imap.send("person@example.test",["a@example.test"],"subject","body")
+
+
+def test_gmail_stale_mailbox_generation_cannot_mutate(gmail,monkeypatch):
+    acct=service.connect_gmail("person@example.test","good-app-password",allow_modify=True)["account"]["id"]
+    message=service.list_messages(acct,"INBOX")["messages"][0]["id"]
+    assert decode_id(message)["native_id"].startswith("1:")
+    monkeypatch.setattr(FakeIMAP,"generation",b"2")
+    with pytest.raises(MailError,match="Mailbox generation changed"):
+        service.act(acct,message,"flag",direct=True)
+    assert FakeIMAP.instances[-1].flags=={b"7":"\\Seen"}
+    legacy=encode_id("gmail_imap","person@example.test","INBOX","7")
+    with pytest.raises(MailError,match="Mailbox generation changed"):
+        service.act(acct,legacy,"flag",direct=True)
+    with pytest.raises(MailError,match="Mailbox generation changed"):
+        service.read_message(acct,message)
+    fresh=service.list_messages(acct,"INBOX")["messages"][0]["id"]
+    assert decode_id(fresh)["native_id"].startswith("2:")
+    assert service.act(acct,fresh,"flag",direct=True)["receipt"]["outcome"]=="succeeded"
