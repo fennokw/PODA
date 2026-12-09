@@ -434,7 +434,10 @@ def execute_direct(name,args,approved=False,session_id=None,objective_id=None):
     """Structured interactive UI entry, not a model-callable tool."""
     from ..brain.execution import direct_scope
     try:
-        with direct_scope(name,args,session_id,objective_id):
+        from contextlib import nullcontext
+        from ..connectors.calendar import service as calendar
+        destination=calendar.bound(calendar.binding()) if name in {"notion_calendar_create","notion_calendar_update","notion_calendar_archive"} else nullcontext()
+        with direct_scope(name,args,session_id,objective_id),destination:
             return execute(name,args,approved=approved,session_id=session_id)
     except ToolValidationError:
         # Invalid arguments are still recorded as blocked by the normal validator.

@@ -165,3 +165,39 @@ def test_pending_calendar_proposal_cannot_cross_provider():
     p=service.propose_event({'title':'Review','start':'2027-02-05T14:00:00Z'})
     service.activate('notion')
     with pytest.raises(ValueError, match='Calendar'): orchestrator.approve(p['proposal_id'])
+
+
+def test_raw_provider_mutations_and_wrong_calendar_target_are_blocked(monkeypatch):
+    from poda_app.brain import provider_dispatch as dispatch
+    from poda_app.connectors.notion.client import NotionClient
+    with pytest.raises(PermissionError):
+        google._request("POST","calendars/other/events",{})
+    with pytest.raises(PermissionError):
+        NotionClient(token="test-only").request("PATCH","/pages/other",{"in_trash":True})
+    set_setting("calendar_provider_v1",json.dumps({"provider":"google","calendar_id":"selected@example.test","allow_write":True}))
+    monkeypatch.setattr(google,"connected",lambda:True)
+    request={"source":service.binding(),"args":{"page_id":"selected-event"}}
+    with dispatch.dispatch("calendar.archive","selected-event",request,request,direct=True):
+        with pytest.raises(PermissionError):
+            with dispatch.wire_effect("google_calendar","DELETE","calendars/other/events/selected-event?sendUpdates=none",None):pass
+        with pytest.raises(PermissionError):
+            with dispatch.wire_effect("google_calendar","DELETE","calendars/selected%40example.test/events/other?sendUpdates=none",None):pass
+        path="calendars/selected%40example.test/events/selected-event?sendUpdates=none"
+        with dispatch.wire_effect("google_calendar","DELETE",path,None):
+            dispatch.consume_wire("google_calendar","DELETE",path,None)
+            with pytest.raises(PermissionError):dispatch.consume_wire("google_calendar","DELETE",path,None)
+        with pytest.raises(PermissionError):
+            with dispatch.wire_effect("google_calendar","DELETE",path,None):pass
+
+
+def test_direct_calendar_ui_and_registered_parent_share_contract(client):
+    from poda_app.agent import tools
+    from poda_app.runtime.db import connect
+    assert not service.create_calendar_event("Unbound","2027-03-01")["ok"]
+    out=tools.execute_direct("notion_calendar_create",{"title":"Bound direct tool","start":"2027-03-01"},approved=True)
+    assert out["result"]["ok"],out
+    conn=connect()
+    try:
+        row=conn.execute("SELECT parent_receipt_id FROM brain_provider_dispatches WHERE operation='calendar.create' AND parent_receipt_id=?",(out["receipt"]["id"],)).fetchone()
+        assert row is not None
+    finally:conn.close()

@@ -107,6 +107,18 @@ def inspect_relations(client: NotionClient, properties: dict[str, Any]) -> list[
 
 
 # ---------------------------------------------------------------------------------- connect
+from functools import wraps
+
+
+def _calendar_configuration_lock(fn):
+    @wraps(fn)
+    def run(*args,**kwargs):
+        from ..calendar import service as calendar
+        with calendar._lock:return fn(*args,**kwargs)
+    return run
+
+
+@_calendar_configuration_lock
 def connect_data_source(data_source_id: str, database_id: str | None = None) -> dict[str, Any]:
     client = NotionClient()
     me = identity_summary(client.me())
@@ -257,6 +269,7 @@ def all_test_pages() -> list[dict[str, Any]]:
         conn.close()
 
 
+@_calendar_configuration_lock
 def verify_write() -> dict[str, Any]:
     cfg = state.get_config()
     if not cfg or not cfg.get("data_source_id"):
@@ -357,6 +370,7 @@ def _touch_success() -> None:
         conn.close()
 
 
+@_calendar_configuration_lock
 def disconnect() -> dict[str, Any]:
     deleted = keychain.keychain_delete(config.NOTION_KEYCHAIN_SERVICE, config.NOTION_KEYCHAIN_ACCOUNT)
     conn = connect()
@@ -371,6 +385,7 @@ def disconnect() -> dict[str, Any]:
     return {"connected": False, "token_deleted": deleted, "status": "DISCONNECTED"}
 
 
+@_calendar_configuration_lock
 def delete_token() -> dict[str, Any]:
     deleted = keychain.keychain_delete(config.NOTION_KEYCHAIN_SERVICE, config.NOTION_KEYCHAIN_ACCOUNT)
     if state.get_config():

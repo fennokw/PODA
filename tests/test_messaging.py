@@ -459,3 +459,9 @@ def test_delivery_occurrence_exact_and_no_replay(client,monkeypatch):
             with pytest.raises(PermissionError):service.send('apple','a','test')
         assert sent==[('a','test')]
     finally:set_setting(service._KEY,'{}')
+
+
+def test_raw_groupme_and_apple_sends_rejected(client,monkeypatch):
+    monkeypatch.setattr(service.egress,"guarded_request",lambda *a,**kw:pytest.fail("unexpected network effect"))
+    with pytest.raises(PermissionError):service._groupme_request("POST","groups/42/messages",{"message":{"text":"test"}})
+    with pytest.raises(PermissionError):apple.send("chat-a","test")
