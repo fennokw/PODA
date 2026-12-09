@@ -8,10 +8,12 @@ from typing import Any
 from . import mapping, event_defaults, item_types
 from .client import NotionClient, NotionError
 from .service import normalize_page, query_pages
+from ...brain.provider_dispatch import calendar_operation, notion_create, notion_update
 
 _create_lock = Lock()
 
 
+@calendar_operation("calendar.create",notion_only=True)
 def create_calendar_event(title: str, start: str, end: str = "", notes: str = "", commitment: str = "", area: str = "") -> dict[str, Any]:
     try:
         cfg = mapping.require_write("insert")
@@ -53,7 +55,7 @@ def create_calendar_event(title: str, start: str, end: str = "", notes: str = ""
                 return {"ok": True, "result":{"created":False,"duplicate":True,"matches":duplicates[:3]},
                         "verification":"duplicate found; no write"}
             payload = {"parent":{"type":"data_source_id","data_source_id":cfg["data_source_id"]},"properties":props}
-            created = client.create_page(payload)
+            created = notion_create(client,payload)
         expected = props
         verification_error = None
         try:
@@ -68,6 +70,7 @@ def create_calendar_event(title: str, start: str, end: str = "", notes: str = ""
     except (ValueError, NotionError, KeyError) as exc:
         return {"ok":False,"result":None,"error":str(exc),"verification":"not confirmed"}
 
+@calendar_operation("calendar.update",notion_only=True)
 def update_calendar_event(page_id: str, title: str = "", start: str = "", end: str = "", commitment: str = "", area: str = "", completed: bool | None = None, task_kind: str | None = None, event_kind: str | None = None) -> dict[str, Any]:
     """Validate and update selected fields on one page in the bound source."""
     try:
@@ -119,7 +122,7 @@ def update_calendar_event(page_id: str, title: str = "", start: str = "", end: s
             props[name] = {'checkbox': completed}
         if not props:
             raise ValueError("Specify title, start, commitment, area, completed or a matching kind")
-        client.update_page(page_id,{"properties":props})
+        notion_update(client,page_id,{"properties":props})
         after = normalize_page(mapping.page_in_source(client, page_id, cfg["data_source_id"]))
         ok = mapping.event_matches(after, props)
         return {"ok":ok,"result":{"updated":True,"verified":ok,"page_id":page_id},
@@ -129,6 +132,7 @@ def update_calendar_event(page_id: str, title: str = "", start: str = "", end: s
         return {"ok":False,"result":None,"error":str(exc),"verification":"not confirmed"}
 
 
+@calendar_operation("calendar.archive",notion_only=True)
 def archive_calendar_event(page_id: str) -> dict[str, Any]:
     """Archive one item in the currently authorized calendar."""
     try:
@@ -137,7 +141,7 @@ def archive_calendar_event(page_id: str) -> dict[str, Any]:
         cfg = mapping.require_write("update")
         client = NotionClient()
         mapping.page_in_source(client, page_id, cfg["data_source_id"])
-        client.update_page(page_id,{"in_trash":True})
+        notion_update(client,page_id,{"in_trash":True})
         after = mapping.page_in_source(client, page_id, cfg["data_source_id"])
         ok=bool(after.get("in_trash") or after.get("archived"))
         return {"ok":ok,"result":{"archived":ok,"page_id":page_id},
@@ -146,6 +150,7 @@ def archive_calendar_event(page_id: str) -> dict[str, Any]:
         return {"ok":False,"result":None,"error":str(exc),"verification":"not confirmed"}
 
 
+@calendar_operation("calendar.fill_missing",notion_only=True)
 def fill_missing_event_fields(page_id: str) -> dict[str, Any]:
     """Repair one selected event, preserving existing values and date."""
     try:
@@ -154,7 +159,7 @@ def fill_missing_event_fields(page_id: str) -> dict[str, Any]:
         defaults,provisional,missing=event_defaults.resolve(schema,active['mapping'],cfg['data_source_id'],{'type':before['properties'].get(active['mapping'].get('type'))})
         props={k:v for k,v in defaults.items() if not before['properties'].get(k)}
         fields=event_defaults.fields(schema,active['mapping']);provisional={k:v for k,v in provisional.items() if fields.get(k) in props}
-        if props:client.update_page(page_id,{'properties':props})
+        if props:notion_update(client,page_id,{'properties':props})
         after=normalize_page(mapping.page_in_source(client,page_id,cfg['data_source_id']));ok=mapping.event_matches(after,props)
         return {'ok':ok,'result':{'page_id':page_id,'verified':ok,'updated_fields':list(props),'review_question':event_defaults.review(provisional,missing)},
                 'error':None if ok else 'Saved properties did not match. Check Notion before retrying.'}

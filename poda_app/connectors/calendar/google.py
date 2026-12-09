@@ -90,7 +90,16 @@ def disconnect():
     with _lock:_pending=None;_flow_status='idle';keychain.keychain_delete(_SERVICE,'tokens')
 
 
+class CalendarHTTPError(ValueError):
+    def __init__(self,status):
+        self.status=status
+        super().__init__(f'Google Calendar returned HTTP {status}. Check access or reconnect; no automatic write retry was made.')
+
+
 def _request(method,path,body=None):
+    if method!='GET':
+        from ...brain.provider_dispatch import consume_wire
+        consume_wire('google_calendar',method,path,body)
     with _lock:
         tokens=_get('tokens')
         if not tokens.get('refresh_token'):raise ValueError('Connect Google Calendar first.')
@@ -102,8 +111,14 @@ def _request(method,path,body=None):
                                 headers={'Authorization':'Bearer '+tokens['access_token']},json_body=body,purpose='Google Calendar '+method)
     except Exception as exc:
         raise ValueError('Google Calendar could not be reached. '+('The write may have completed; check before retrying.' if method!='GET' else 'Check Offline mode and your connection.')) from exc
-    if not r.ok:raise ValueError(f'Google Calendar returned HTTP {r.status_code}. Check access or reconnect; no automatic write retry was made.')
+    if not r.ok:raise CalendarHTTPError(r.status_code)
     return r.json() if r.content else {}
+
+
+def _write_request(method,path,body=None):
+    from ...brain.provider_dispatch import wire_effect
+    with wire_effect('google_calendar',method,path,body):
+        return _request(method,path,body)
 
 
 def _pages(path):
@@ -145,7 +160,7 @@ def events(start,end):
 
 def _verify(ident,expected,result):
     try:
-        raw=_request('GET',_path(ident));ok=True
+        raw=_request('GET',_path(ident));ok=raw.get('id')==ident and raw.get('status')!='cancelled'
         for key,value in expected.items():
             if key in {'start','end'} and 'date' in value:ok &= raw.get(key,{}).get('date')==value['date']
             elif key in {'start','end'}:ok &= datetime.fromisoformat(raw[key]['dateTime'].replace('Z','+00:00'))==datetime.fromisoformat(value['dateTime'].replace('Z','+00:00'))
@@ -163,7 +178,8 @@ def create(event):
           'extendedProperties':{'private':{'poda_commitment':event['commitment'],'poda_area':event['area'][0]}}}
     if event['all_day']:
         body['start']={'date':event['start']};body['end']={'date':(date.fromisoformat(event['end'])+timedelta(days=1)).isoformat()}
-    saved=_request('POST',_path()+'?sendUpdates=none',body)
+    saved=_write_request('POST',_path()+'?sendUpdates=none',body)
+    if saved.get('id')!=event['page_id']:raise ValueError('Google returned a different event ID; inspect before retrying.')
     return _verify(saved['id'],body,{'created':True,'provisional_fields':event['provisional_fields'],'review_question':event['review_question']})
 
 
@@ -184,10 +200,17 @@ def update(ident,title='',start='',end='',commitment='',area=''):
         if area:meta['poda_area']=area
         data['extendedProperties']={'private':meta}
     if not data:raise ValueError('Specify a field to update.')
-    _request('PATCH',_path(ident)+'?sendUpdates=none',data)
+    _write_request('PATCH',_path(ident)+'?sendUpdates=none',data)
     return _verify(ident,data,{'updated':True})
 
 
 def archive(ident):
-    _request('DELETE',_path(ident)+'?sendUpdates=none')
-    return {'ok':True,'result':{'archived':True,'page_id':ident},'verification':'Google accepted deletion'}
+    _write_request('DELETE',_path(ident)+'?sendUpdates=none')
+    # Acknowledgement alone is not deletion readback. Only the same resource's
+    # cancelled state or a provider 404/410 confirms removal.
+    try:
+        actual=_request('GET',_path(ident))
+        ok=actual.get('id')==ident and actual.get('status')=='cancelled'
+    except CalendarHTTPError as exc:
+        ok=exc.status in {404,410}
+    return {'ok':ok,'result':{'archived':ok,'page_id':ident},'error':None if ok else 'Google archive was not independently verified','verification':'Google deletion readback' if ok else 'not verified'}

@@ -563,14 +563,14 @@ def test_chat_calendar_create_works_with_insert_only_and_checks_readback(fake):
     assert not availability["notion_calendar_update"]["available"]
     start = (datetime.now(timezone.utc) + timedelta(days=1)).replace(microsecond=0)
     end = start + timedelta(hours=1)
-    result = automation.create_calendar_event("Office hours", start.isoformat(), end.isoformat(), commitment="Maybe")
+    result = automation.create_calendar_event("Office hours", start.isoformat(), end.isoformat(), commitment="Maybe",direct=True)
     assert result["ok"] and result["result"]["verified"]
     assert result["result"]["commitment"] == "Maybe"
     assert result["result"]["type"] == "Event"
     page_id = result["result"]["page_id"]
     assert fake.pages[page_id]["properties"]["Commitment"]["select"]["name"] == "Maybe"
-    assert automation.create_calendar_event("Office hours", start.isoformat(), commitment="Maybe")["result"]["duplicate"]
-    assert not automation.create_calendar_event("Invalid category", start.isoformat(), commitment="Invalid")["ok"]
+    assert automation.create_calendar_event("Office hours", start.isoformat(), commitment="Maybe",direct=True)["result"]["duplicate"]
+    assert not automation.create_calendar_event("Invalid category", start.isoformat(), commitment="Invalid",direct=True)["ok"]
 
 
 def test_new_calendar_defaults_are_verified_not_just_title_and_date(fake, monkeypatch):
@@ -586,7 +586,7 @@ def test_new_calendar_defaults_are_verified_not_just_title_and_date(fake, monkey
         return response
     fake.routes[('POST','/pages')]=create
     start=(datetime.now(timezone.utc)+timedelta(days=1)).replace(microsecond=0).isoformat()
-    result=automation.create_calendar_event('Metadata verification',start)
+    result=automation.create_calendar_event('Metadata verification',start,direct=True)
     assert result['ok'] and result['result']['area']==['Personal']
     assert 'area: Personal' in result['result']['review_question']
     assert 'commitment: Maybe' in result['result']['review_question']
@@ -595,7 +595,7 @@ def test_new_calendar_defaults_are_verified_not_just_title_and_date(fake, monkey
         response._body['properties']['Area']['multi_select']=[{'name':'Music'}]
         return response
     fake.routes[('POST','/pages')]=wrong_area
-    result=automation.create_calendar_event('Wrong saved area',start)
+    result=automation.create_calendar_event('Wrong saved area',start,direct=True)
     assert not result['ok'] and result['result']['created'] and not result['result']['verified']
 
 
@@ -606,7 +606,7 @@ def test_repair_fills_missing_fields_without_overwriting_existing_values(fake,mo
     before=fake.pages['page-0'];original_date=dict(before['properties']['Due Date / Event Date']['date'])
     before['properties']['Type']['select']['name']='Event'
     before['properties']['Area']={'type':'multi_select','multi_select':[{'name':'Music'}]}
-    result=automation.fill_missing_event_fields('page-0')
+    result=automation.fill_missing_event_fields('page-0',direct=True)
     assert result['ok']
     assert result['result']['updated_fields']==['Commitment']
     after=fake.pages['page-0']['properties']

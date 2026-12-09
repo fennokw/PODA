@@ -10,6 +10,7 @@ from contextvars import ContextVar
 from contextlib import contextmanager
 from functools import wraps
 from ...runtime.db import connect, get_setting, set_setting, now_iso
+from ...brain.provider_dispatch import calendar_operation
 
 _lock=RLock()
 _expected=ContextVar('calendar_destination',default=None)
@@ -138,6 +139,7 @@ def read_calendar_event(provider,data_source_id,page_id):
         except Exception as exc:return _failure(exc)
 
 
+@calendar_operation("calendar.create")
 def create_calendar_event(title,start,end='',notes='',commitment='',area=''):
     try:
         with _lock:
@@ -169,6 +171,7 @@ def create_calendar_event(title,start,end='',notes='',commitment='',area=''):
     except Exception as exc: return _failure(exc)
 
 
+@calendar_operation("calendar.update")
 def update_calendar_event(page_id,title='',start='',end='',commitment='',area='',completed=None,task_kind=None,event_kind=None):
     try:
         if not page_id: raise ValueError('Choose an event to edit.')
@@ -197,11 +200,14 @@ def update_calendar_event(page_id,title='',start='',end='',commitment='',area=''
                 for k,v in {'commitment':commitment,'area':area,'duration':end}.items():
                     if v: ev.get('provisional_fields',{}).pop(k,None)
                 db.execute('UPDATE local_calendar_events SET payload=? WHERE id=?',(json.dumps(ev),page_id)); db.commit()
-                return {'ok':True,'result':{**ev,'updated':True,'verified':True},'verification':'local committed write'}
+                saved=json.loads(db.execute('SELECT payload FROM local_calendar_events WHERE id=? AND archived=0',(page_id,)).fetchone()['payload'])
+                ok=saved==ev
+                return {'ok':ok,'result':{**saved,'updated':True,'verified':ok},'verification':'local re-read-after-write' if ok else 'local readback mismatch'}
             finally: db.close()
     except Exception as exc: return _failure(exc)
 
 
+@calendar_operation("calendar.archive")
 def archive_calendar_event(page_id):
     try:
         if not page_id: raise ValueError('Choose an event to archive.')
@@ -217,7 +223,9 @@ def archive_calendar_event(page_id):
             try:
                 changed=db.execute('UPDATE local_calendar_events SET archived=1 WHERE id=?',(page_id,)).rowcount;db.commit()
                 if not changed: raise ValueError('Event not found in the selected calendar.')
-                return {'ok':True,'result':{'archived':True,'page_id':page_id},'verification':'local committed write'}
+                row=db.execute('SELECT archived FROM local_calendar_events WHERE id=?',(page_id,)).fetchone()
+                ok=bool(row and row['archived'])
+                return {'ok':ok,'result':{'archived':ok,'page_id':page_id},'verification':'local archive readback' if ok else 'local readback mismatch'}
             finally:db.close()
     except Exception as exc:return _failure(exc)
 

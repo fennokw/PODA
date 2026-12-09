@@ -90,7 +90,7 @@ def installed(db):
 def domain(tool):
     if tool.startswith("desktop"):return "desktop"
     if tool.startswith(("fs_","sandbox_","repository_","run_","code_")):return "filesystem"
-    if tool.startswith(("notion_","notion.","project_task_","project_checklist_","workload_")):return "calendar"
+    if tool.startswith(("notion_","notion.","calendar.","project_task_","project_checklist_","workload_")):return "calendar"
     if tool.startswith(("mail_","mail.")):return "mail"
     if tool.startswith(("software_","software.")):return "filesystem"
     if tool.startswith("messages_"):return "messaging"

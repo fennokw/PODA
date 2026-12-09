@@ -270,34 +270,40 @@ def verify_write() -> dict[str, Any]:
     created_id = None
     insert_ok = update_ok = reread_ok = archived_ok = False
     error: str | None = None
+    from ...brain import provider_dispatch
+    from ...agent import receipts
+    from ..calendar import service as calendar
     try:
-        created = client.create_page({"parent": {"type": "data_source_id", "data_source_id": cfg["data_source_id"]},
-                                      "properties": {title_name: {"title": [{"type": "text", "text": {"content": title}}]}}})
-        created_id = created.get("id")
-        if not created_id:
-            raise NotionError("server", "Notion returned success but no page ID.")
-        insert_ok = True
-        _record_test_page(created_id, cfg["data_source_id"], title)
-        reread = client.page(created_id)
-        reread_ok = normalize_page(reread)["title"] == title
-        client.update_page(created_id, {"in_trash": True})
-        update_ok = True
-        confirm = client.page(created_id)
-        archived_ok = bool(confirm.get("in_trash") or confirm.get("archived"))
-        if archived_ok:
-            _mark_test_page_archived(created_id)
-    except NotionError as exc:
-        error = f"{exc.kind}: {exc.message}"
-        if created_id and not update_ok:
-            try:
-                client.update_page(created_id, {"in_trash": True})
-                update_ok = archived_ok = True
-                _mark_test_page_archived(created_id)
-                error += " (test page archived on retry)"
-            except NotionError:
-                pass
+        with calendar._lock:
+            if (state.get_config() or {}).get("data_source_id")!=cfg["data_source_id"]:
+                raise NotionError("validation","Notion destination changed before verification")
+            payload={"parent":{"type":"data_source_id","data_source_id":cfg["data_source_id"]},
+                     "properties":{title_name:{"title":[{"type":"text","text":{"content":title}}]}}}
+            with provider_dispatch.dispatch("notion.probe_create",cfg["data_source_id"],payload,payload,direct=True) as rid:
+                created=provider_dispatch.notion_create(client,payload,rid)
+                created_id=created.get("id")
+                if not created_id:raise NotionError("server","Notion returned success but no page ID.")
+                insert_ok=True
+                _record_test_page(created_id,cfg["data_source_id"],title)
+                reread=client.page(created_id)
+                reread_ok=(normalize_page(reread)["title"]==title and
+                           (reread.get("parent") or {}).get("data_source_id")==cfg["data_source_id"])
+                receipts.close_receipt(rid,"succeeded" if reread_ok else "unverified","Exact test page readback" if reread_ok else None)
+            if not reread_ok:raise NotionError("validation","Test page identity was not verified; inspect it manually.")
+            cleanup={"page_id":created_id,"data_source_id":cfg["data_source_id"],"in_trash":True}
+            with provider_dispatch.dispatch("notion.probe_archive",created_id,cleanup,cleanup,direct=True) as rid:
+                provider_dispatch.notion_update(client,created_id,{"in_trash":True},rid)
+                confirm=client.page(created_id)
+                archived_ok=(confirm.get("id")==created_id and bool(confirm.get("in_trash") or confirm.get("archived")))
+                update_ok=archived_ok
+                if archived_ok:_mark_test_page_archived(created_id)
+                receipts.close_receipt(rid,"succeeded" if archived_ok else "unverified","Exact test page archive readback" if archived_ok else None)
+    except (NotionError,PermissionError,ValueError) as exc:
+        error=f"{getattr(exc,'kind','validation')}: {exc}"
+        # Do not retry a possibly dispatched mutation. Report the test page
+        # as leftover until an explicit inspected cleanup is performed.
     leftovers = leftover_test_pages()
-    write_ok = insert_ok and update_ok
+    write_ok = insert_ok and update_ok and reread_ok and archived_ok
     conn = connect()
     try:
         conn.execute("UPDATE notion_config SET insert_verified=?, update_verified=?, last_verified_at=?, last_success_at=CASE WHEN ? THEN ? ELSE last_success_at END WHERE id=1",

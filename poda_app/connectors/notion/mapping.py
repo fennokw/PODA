@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ...agent import receipts
 from ...brain import execution
+from ...brain.provider_dispatch import notion_create, notion_update
 from ...runtime.db import connect, now_iso, one, rows
 from . import state, item_types
 from .client import NotionClient, NotionError
@@ -424,7 +425,7 @@ def _commit_event(proposal_id: str, session_id: str | None = None) -> dict[str, 
     target = f"notion data source {cfg['data_source_id']}"
     with execution.connector_ui_dispatch("notion.create_event", target, {"event": plan.get("event"), "proposal_id": proposal_id}, session_id, proposal=(proposal_id, plan)) as rid:
         try:
-            created = client.create_page(plan["payload"])
+            created = notion_create(client,plan["payload"],rid)
             page_id = created.get("id")
             if not page_id:
                 raise NotionError("server", "Notion returned success without a page id.")
@@ -482,7 +483,7 @@ def update_event(page_id: str, changes: dict[str, Any], expected_last_edited_tim
     args = {"page_id": page_id, "data_source_id": cfg["data_source_id"], "changes": changes, "expected_last_edited_time": expected_last_edited_time}
     with execution.connector_ui_dispatch("notion.update_event", f"notion page {page_id}", args, session_id) as rid:
         try:
-            client.update_page(page_id, {"properties": props})
+            notion_update(client,page_id,{"properties":props},rid)
         except NotionError as exc:
             receipts.close_receipt(rid, "failed", None, "Notion API update failed", f"{exc.kind}: {exc.message}")
             raise
@@ -505,7 +506,7 @@ def archive_event(page_id: str, confirm: bool, session_id: str | None = None) ->
     args = {"page_id": page_id, "data_source_id": cfg["data_source_id"], "confirm": True}
     with execution.connector_ui_dispatch("notion.archive_event", f"notion page {page_id}", args, session_id) as rid:
         try:
-            client.update_page(page_id, {"in_trash": True})
+            notion_update(client,page_id,{"in_trash":True},rid)
             reread = page_in_source(client, page_id, cfg["data_source_id"])
             archived = bool(reread.get("in_trash") or reread.get("archived"))
             receipt = receipts.close_receipt(rid, "success" if archived else "unverified", "re-read-after-write", f"Archived page {page_id}")

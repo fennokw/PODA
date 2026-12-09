@@ -116,7 +116,7 @@ def test_deadline_updates_calendar_task_and_inherits_existing_event_time(client)
     path = f'/project-manager/projects/{project["id"]}/tasks/{task["id"]}'
     start = "2027-04-02T15:00:00+00:00"
     later = "2027-04-02T16:00:00+00:00"
-    event = calendar.create_calendar_event("Design review", start)["result"]
+    event = calendar.create_calendar_event("Design review", start,direct=True)["result"]
 
     def on_calendar():
         return client.get("/calendar/events?start=2027-04-01&end=2027-04-04").json()["events"]
@@ -126,7 +126,7 @@ def test_deadline_updates_calendar_task_and_inherits_existing_event_time(client)
         assert [e["start"] for e in on_calendar() if e.get("project_task_id") == task["id"]] == ["2027-04-01"]
         linked = _patch(client, path, {"event_id": event["page_id"], "calendar_scope": calendar.binding()})
         assert linked["deadline"] == start
-        assert calendar.update_calendar_event(event["page_id"], start=later, end="2027-04-02T17:00:00+00:00")["ok"]
+        assert calendar.update_calendar_event(event["page_id"], start=later, end="2027-04-02T17:00:00+00:00",direct=True)["ok"]
         assert client.get(path).json()["deadline"] == later
         manual = _patch(client, path, {"deadline": "2027-04-03", "progress": 100})
         assert manual["tracking"]["event_id"] is None
@@ -137,7 +137,7 @@ def test_deadline_updates_calendar_task_and_inherits_existing_event_time(client)
         _patch(client, path, {"deadline": None})
         assert all(e.get("project_task_id") != task["id"] for e in on_calendar())
     finally:
-        calendar.archive_calendar_event(event["page_id"])
+        calendar.archive_calendar_event(event["page_id"],direct=True)
         client.delete("/workload/" + task["id"])
         client.delete("/project-manager/projects/" + project["id"])
         set_setting("calendar_provider_v1", original)

@@ -128,10 +128,12 @@ def test_unattended_edits_validate_stored_type(monkeypatch):
         def update_page(self,*args):writes.append(args)
     monkeypatch.setattr(automation,'NotionClient',Client)
     monkeypatch.setattr(mapping,'require_write',lambda _: {'data_source_id':'source'})
+    from poda_app.connectors.calendar import service as calendar
+    monkeypatch.setattr(calendar,'capability',lambda: {'provider':'notion','data_source_id':'source','can_read_content':True,'can_update_content':True})
     monkeypatch.setattr(mapping,'live_mapping',lambda *_: ({'mapping':m},schema))
     monkeypatch.setattr(mapping,'page_in_source',lambda *_: raw)
     for change in ({'commitment':'Committed'},{'event_kind':'Meeting'}):
-        result=automation.update_calendar_event(raw['id'],**change)
+        result=automation.update_calendar_event(raw['id'],**change,direct=True)
         assert result['ok'] is False and 'does not apply' in result['error']
     assert writes==[]
 
@@ -155,9 +157,11 @@ def test_remote_event_cannot_be_checked_off(monkeypatch):
         def update_page(self,*args):writes.append(args)
     monkeypatch.setattr(automation,'NotionClient',Client)
     monkeypatch.setattr(mapping,'require_write',lambda _: {'data_source_id':'source'})
+    from poda_app.connectors.calendar import service as calendar
+    monkeypatch.setattr(calendar,'capability',lambda: {'provider':'notion','data_source_id':'source','can_read_content':True,'can_update_content':True})
     monkeypatch.setattr(mapping,'live_mapping',lambda *_: ({'mapping':kind_mapping()},kind_schema()))
     monkeypatch.setattr(mapping,'page_in_source',lambda *_: {'properties':{'Type':{'type':'select','select':{'name':'Event'}}}})
-    result=automation.update_calendar_event('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',completed=True)
+    result=automation.update_calendar_event('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',completed=True,direct=True)
     assert result['ok'] is False
     assert 'Completed does not apply to events' in result['error']
     assert writes==[]

@@ -56,6 +56,12 @@ class NotionClient:
         return {"Authorization": f"Bearer {self._token}", "Notion-Version": config.NOTION_VERSION, "Content-Type": "application/json"}
 
     def request(self, method: str, path: str, payload: dict[str, Any] | None = None, *, purpose: str | None = None, timeout: float = 25, retry_ambiguous: bool = True) -> dict[str, Any]:
+        method=method.upper()
+        read_only=method=="GET" or (method=="POST" and (path=="/search" or __import__("re").fullmatch(r"/data_sources/[A-Za-z0-9_-]+/query",path)))
+        if not read_only:
+            from ...brain.provider_dispatch import consume_wire
+            consume_wire("notion",method,path,payload)
+            retry_ambiguous=False
         url = f"{config.NOTION_API_BASE}{path}"
         last: NotionError | None = None
         for attempt in range(1, MAX_ATTEMPTS + 1):
@@ -82,7 +88,7 @@ class NotionClient:
             except Exception:
                 retry_after = None
             err = _classify(status, data.get("code") if isinstance(data, dict) else None, (data.get("message") if isinstance(data, dict) else "") or "", retry_after)
-            if (err.kind == "rate_limited" or (retry_ambiguous and err.kind == "server")) and attempt < MAX_ATTEMPTS:
+            if read_only and (err.kind == "rate_limited" or (retry_ambiguous and err.kind == "server")) and attempt < MAX_ATTEMPTS:
                 _sleep(min(10.0, retry_after or (0.8 * attempt)))
                 last = err
                 continue
@@ -112,7 +118,7 @@ class NotionClient:
         return self.request("POST", "/pages", payload, purpose="create_page", retry_ambiguous=False)
 
     def update_page(self, page_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        return self.request("PATCH", f"/pages/{page_id}", payload, purpose="update_page")
+        return self.request("PATCH", f"/pages/{page_id}", payload, purpose="update_page", retry_ambiguous=False)
 
 
 def rich_plain(value: Any) -> str:

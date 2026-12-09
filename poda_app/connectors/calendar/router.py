@@ -49,11 +49,11 @@ def select(req:Selection):return call(service.activate,**req.model_dump())
 @router.get('/events')
 def events(start:str,end:str):return call(service.events_between,start,end,include_project_tasks=True)
 @router.post('/events')
-def create(req:Event):return result(service.create_calendar_event(**req.model_dump()))
+def create(req:Event):return result(service.create_calendar_event(**req.model_dump(),direct=True))
 @router.patch('/events/{event_id}')
-def edit(event_id:str,req:Edit):return result(service.update_calendar_event(event_id,**req.model_dump()))
+def edit(event_id:str,req:Edit):return result(service.update_calendar_event(event_id,**req.model_dump(),direct=True))
 @router.delete('/events/{event_id}')
-def delete(event_id:str):return result(service.archive_calendar_event(event_id))
+def delete(event_id:str):return result(service.archive_calendar_event(event_id,direct=True))
 @router.post('/commit')
 def commit(req:Commit):
     if not req.confirm:raise HTTPException(400,'Confirm the proposed calendar event.')
@@ -98,4 +98,4 @@ def fill_missing(event_id:str):
     from ..notion.automation import fill_missing_event_fields
     with service._lock:
         if service.config()['provider']!='notion':raise HTTPException(400,'Select Notion first.')
-        return result(fill_missing_event_fields(event_id))
+        return result(fill_missing_event_fields(event_id,direct=True))

@@ -27,26 +27,26 @@ def isolated(monkeypatch):
 
 def test_local_crud_and_defaults(client):
     title = 'Provider round trip'
-    created = service.create_calendar_event(title, '2027-02-05T14:00:00-05:00')
+    created = service.create_calendar_event(title, '2027-02-05T14:00:00-05:00',direct=True)
     assert created['ok']
     ev = created['result']
     assert ev['end'] == '2027-02-05T15:00:00-05:00'
     assert ev['area'] == ['Personal'] and ev['commitment'] == 'Maybe'
     assert 'Would you like to change' in ev['review_question']
-    duplicate = service.create_calendar_event(title, '2027-02-05T19:00:00Z')
+    duplicate = service.create_calendar_event(title, '2027-02-05T19:00:00Z',direct=True)
     assert duplicate['result']['duplicate']
-    assert service.update_calendar_event(ev['page_id'], commitment='Yes', area='Music')['ok']
+    assert service.update_calendar_event(ev['page_id'], commitment='Yes', area='Music',direct=True)['ok']
     agenda = service.items_between_effective('2027-02-05', '2027-02-05')['items']
     saved = next(e for e in agenda if e['page_id'] == ev['page_id'])
     assert saved['start_time'] == '14:00' and saved['areas'] == ['Music']
-    assert service.archive_calendar_event(ev['page_id'])['ok']
+    assert service.archive_calendar_event(ev['page_id'],direct=True)['ok']
     assert not any(e['page_id'] == ev['page_id'] for e in service.events_between('2027-02-05','2027-02-05')['events'])
 
 
 def test_all_day_and_invalid_times():
     assert service.validate('Day', '2027-02-05') == '2027-02-05'
     for start, end in [('2027-02-05T14:00:00',''), ('2027-02-05T14:00:00Z','2027-02-05T13:00:00Z')]:
-        assert not service.create_calendar_event('Invalid',start,end)['ok']
+        assert not service.create_calendar_event('Invalid',start,end,direct=True)['ok']
     with pytest.raises(ValueError): service.events_between('2027-01-01','2028-01-01')
 
 
@@ -54,18 +54,18 @@ def test_readonly_and_destination_binding():
     local = service.binding()
     assert not service.matches({'data_source_id':'local'})  # old grants mean Notion
     service.activate('local', allow_write=False)
-    assert not service.create_calendar_event('Blocked', '2027-02-05')['ok']
+    assert not service.create_calendar_event('Blocked', '2027-02-05',direct=True)['ok']
     service.activate('notion')
     with service.bound(local):
-        assert not service.create_calendar_event('Stale prompt', '2027-02-05')['ok']
+        assert not service.create_calendar_event('Stale prompt', '2027-02-05',direct=True)['ok']
 
 
 def test_update_uses_update_permission(monkeypatch):
     from poda_app.connectors.notion import automation
     monkeypatch.setattr(service, 'capability', lambda: {'provider':'notion','can_read_content':True,'can_insert_content':False,'can_update_content':True})
-    monkeypatch.setattr(automation, 'update_calendar_event', lambda *a: {'ok':True})
-    assert service.update_calendar_event('id', title='Updated')['ok']
-    assert not service.create_calendar_event('Blocked','2027-02-05')['ok']
+    monkeypatch.setattr(automation, 'update_calendar_event', lambda *a: {'ok':True,'result':{'verified':True}})
+    assert service.update_calendar_event('id', title='Updated',direct=True)['ok']
+    assert not service.create_calendar_event('Blocked','2027-02-05',direct=True)['ok']
 
 
 def schema():
@@ -110,7 +110,7 @@ def test_google_all_day_write_verification_and_pagination(monkeypatch):
         if '/events?' in path: return {'items':[]}
         return saved
     monkeypatch.setattr(google,'_request',request)
-    out=service.create_calendar_event('Day','2027-02-05')
+    out=service.create_calendar_event('Day','2027-02-05',direct=True)
     assert out['ok'] and out['result']['end']=='2027-02-05'
     assert saved['end']=={'date':'2027-02-06'}
     assert calls[1][1].startswith('calendars/a%40example.com/')

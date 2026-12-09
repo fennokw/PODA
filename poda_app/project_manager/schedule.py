@@ -126,9 +126,9 @@ def _mirror_notion(db, task, info, scope, *, direct=False):
     with provider_dispatch.dispatch("notion.task_mirror",task["id"],request,effect,direct=direct) as rid:
         if page_id:
             calendar._require(True, "can_update_content")
-            client.update_page(page_id, {"properties": props})
+            provider_dispatch.notion_update(client,page_id,{"properties":props},rid)
         else:
-            saved = client.create_page({"parent": {"type": "data_source_id", "data_source_id": source}, "properties": props})
+            saved = provider_dispatch.notion_create(client,{"parent":{"type":"data_source_id","data_source_id":source},"properties":props},rid)
             page_id = saved["id"]
         folders.save_details(db, task["id"], {"calendar_page": page_id, "calendar_source": source})
         actual = normalize_page(mapping.page_in_source(client, page_id, source))
@@ -246,7 +246,7 @@ def _sync_canvas(db, task, link, scope, *, direct=False):
         request={"task_id":task["id"],"source":scope}
         effect={"page_id":page_id,"source":source,"assignment_id":link["assignment_id"],"properties":props}
         with provider_dispatch.dispatch("notion.task_mirror",task["id"],request,effect,direct=direct) as rid:
-            client.update_page(page_id, {"properties": props})
+            provider_dispatch.notion_update(client,page_id,{"properties":props},rid)
             page = normalize_page(mapping.page_in_source(client, page_id, source))
             if page["properties"].get(names["completed"]) != completed or page["properties"].get(field)!=link["assignment_id"]:
                 raise ValueError("Notion did not verify the assignment identity and completion state.")

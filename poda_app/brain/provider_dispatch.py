@@ -5,14 +5,29 @@ a provider call authorized by its live, already-dispatched parent receipt.
 The provider never creates a grant; account/OS/connector permission checks
 remain separate. Only hashes of the exact payload are retained here.
 """
-from contextlib import contextmanager,nullcontext
+from contextlib import contextmanager,nullcontext,closing
+from functools import wraps
+from inspect import signature
 from contextvars import ContextVar
 import json
 import uuid
 from . import execution
 
 HANDLER=ContextVar("brain_registered_handler",default=None)
-OPERATIONS={"mail.action","mail.draft","mail.send","software.run","notion.task_mirror"}
+OPERATIONS={"mail.action","mail.draft","mail.send","software.run","notion.task_mirror",
+            "calendar.create","calendar.update","calendar.archive","calendar.fill_missing",
+            "notion.probe_create","notion.probe_archive"}
+EFFECT=ContextVar("brain_provider_effect",default=None)
+WIRE=ContextVar("brain_provider_wire",default=None)
+CALENDAR=ContextVar("brain_calendar_request",default=None)
+CALENDAR_TOOLS={"calendar.create":"notion_calendar_create","calendar.update":"notion_calendar_update","calendar.archive":"notion_calendar_archive"}
+CALENDAR_DEFAULTS={"calendar.create":{"end":"","notes":"","commitment":"","area":""},
+ "calendar.update":{"title":"","start":"","end":"","commitment":"","area":"","completed":None,"task_kind":None,"event_kind":None},
+ "calendar.archive":{},"calendar.fill_missing":{}}
+
+def calendar_arguments(operation,args):
+    return {**CALENDAR_DEFAULTS[operation],**args}
+
 
 def install(db):
     db.execute("""CREATE TABLE IF NOT EXISTS brain_provider_dispatches(
@@ -20,6 +35,10 @@ def install(db):
         parent_receipt_id TEXT REFERENCES action_receipts(id) ON DELETE CASCADE,
         operation TEXT NOT NULL,request_hash TEXT NOT NULL,effect_hash TEXT NOT NULL,
         UNIQUE(parent_receipt_id,operation,request_hash))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS brain_provider_wire_claims(
+        receipt_id TEXT PRIMARY KEY REFERENCES action_receipts(id) ON DELETE CASCADE,
+        provider TEXT NOT NULL, method TEXT NOT NULL, path_hash TEXT NOT NULL, payload_hash TEXT NOT NULL)""")
+    db.execute("INSERT OR IGNORE INTO schema_migrations VALUES('single-brain-provider-wire-v1',?)",(execution.objectives.now(),))
     db.execute("INSERT OR IGNORE INTO schema_migrations VALUES('single-brain-provider-dispatch-v1',?)",
                (execution.objectives.now(),))
 
@@ -47,6 +66,10 @@ def software_request(name,args,timeout_s=60,want_json=True,enforce_read_only=Fal
 
 def _expected(db,parent,operation,request):
     name=parent["tool"];p=parent["args"]
+    if operation in CALENDAR_TOOLS:
+        from ..connectors.calendar import service as calendar
+        return (name==CALENDAR_TOOLS[operation] and request.get("args")==calendar_arguments(operation,p)
+                and request.get("source")==calendar.binding() and calendar._expected.get()==request["source"])
     if operation=="notion.task_mirror":
         from ..connectors.calendar import service as calendar
         return name in {"project_task_update","project_checklist_confirm"} and request.get("task_id")==p.get("task_id") and request.get("source")==calendar.binding() and (calendar._expected.get() is None or request["source"]==calendar._expected.get())
@@ -72,6 +95,8 @@ def _expected(db,parent,operation,request):
     return False
 
 def _tool_for(operation,request):
+    if operation in CALENDAR_DEFAULTS:return operation
+    if operation in {"notion.probe_create","notion.probe_archive"}:return operation
     if operation=="notion.task_mirror":return "notion.task_mirror"
     if operation=="software.run":return "software_cli"
     if operation=="mail.action":
@@ -160,8 +185,107 @@ def dispatch(operation,target,request,effect,session=None,*,direct=False,mutatin
         if not acquired:raise PermissionError("Provider resource busy")
         rid=receipts.open_receipt(tool,target,args,approved=approved,session_id=session,mutating=mutating,
                                   provider_binding=(operation,request,effect,direct))
+        token=EFFECT.set((rid,operation,request,effect))
         try:yield rid
         finally:
+            EFFECT.reset(token)
             row=receipts.get_receipt(rid)
             if row and row["outcome"]=="running":
                 receipts.close_receipt(rid,"unverified","Provider outcome uncertain; inspect before retrying")
+
+
+def calendar_operation(operation,*,notion_only=False):
+    """Bind a typed calendar request to the active provider before any write.
+
+    Nested Notion implementation calls inherit the same claim, not a new grant.
+    UI callers must explicitly enter the direct path. All model calls need a
+    live matching parent and the original destination binding.
+    """
+    def decorate(fn):
+        @wraps(fn)
+        def run(*args,direct=False,**kwargs):
+            from ..connectors.calendar import service as calendar
+            from ..agent import receipts
+            try:
+                params=signature(fn).bind(*args,**kwargs)
+                params.apply_defaults()
+                values=calendar_arguments(operation,dict(params.arguments))
+                with calendar._lock:
+                    nested=CALENDAR.get()
+                    if nested:
+                        if direct or nested["operation"]!=operation or nested["args"]!=values or nested["source"]["provider"]!="notion" or not notion_only:
+                            raise PermissionError("Calendar operation differs from the claimed request")
+                        return fn(*args,**kwargs)
+                    cap=calendar._require(True,"can_insert_content" if operation=="calendar.create" else "can_update_content")
+                    source={"provider":cap["provider"],"data_source_id":cap.get("data_source_id") or ""}
+                    if notion_only and source["provider"]!="notion":raise PermissionError("Notion is not the selected calendar")
+                    request={"source":source,"args":values}
+                    if not direct and calendar._expected.get()!=source:
+                        raise PermissionError("Calendar destination was not bound by the reviewed plan")
+                    with dispatch(operation,values.get("page_id") or source["data_source_id"],request,request,direct=direct) as rid:
+                        token=CALENDAR.set({"operation":operation,**request})
+                        try:
+                            with calendar.bound(source):
+                                result=fn(*args,**kwargs)
+                            observed=result.get("result") or {}
+                            ok=bool(result.get("ok"))
+                            verified=ok and (observed.get("verified") is True or observed.get("duplicate") is True or observed.get("archived") is True)
+                            # A verified no-op (fill missing with no changes) is safe.
+                            outcome="succeeded" if verified else "unverified"
+                            if not verified and ok:result={**result,"ok":False,"error":"Calendar write was not verified; inspect before retrying."}
+                            receipt=receipts.close_receipt(rid,outcome,result.get("verification") if verified else None,
+                                error=result.get("error"))
+                            return {**result,"receipt":receipt}
+                        finally:CALENDAR.reset(token)
+            except Exception as exc:
+                return {"ok":False,"result":None,"error":str(exc),"verification":"not confirmed"}
+        return run
+    return decorate
+
+def _current_receipt(rid=None):
+    entry=EFFECT.get()
+    if rid is None and entry:rid=entry[0]
+    if not rid:raise PermissionError("External mutation requires a claimed cognitive receipt")
+    return rid
+
+@contextmanager
+def wire_effect(provider,method,path,payload,rid=None):
+    """Bind the exact wire request once, before a provider may see it.
+
+    Hashes only; the temporary in-memory token is never reusable. Even if
+    a network call times out, its claim cannot be submitted a second time.
+    """
+    from ..runtime.db import connect
+    rid=_current_receipt(rid)
+    current=execution.ACTIVE.get()
+    if not current or WIRE.get() is not None:raise PermissionError("Invalid nested provider effect")
+    key=(provider,method.upper(),execution.args_hash(path),execution.args_hash(payload))
+    with closing(connect()) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        row=db.execute("""SELECT c.contract_id,c.session_id,c.state,c.mutating,r.outcome,r.approved_by_user,c.tool
+           FROM brain_dispatch_contracts c JOIN action_receipts r ON r.id=c.receipt_id WHERE c.receipt_id=?""",(rid,)).fetchone()
+        if not row or tuple(row[:6])!=(current.id,current.session,"dispatched",1,"running",1):
+            raise PermissionError("Wire effect lacks a live approved receipt")
+        permitted=(provider=="notion" and (row[6].startswith("notion.") or row[6].startswith("calendar."))) or (provider=="google_calendar" and row[6].startswith("calendar."))
+        if not permitted:raise PermissionError("Receipt does not authorize this provider")
+        if db.execute("SELECT 1 FROM brain_provider_wire_claims WHERE receipt_id=?",(rid,)).fetchone():
+            raise PermissionError("External effect already claimed; inspect before retrying")
+        db.execute("INSERT INTO brain_provider_wire_claims VALUES(?,?,?,?,?)",(rid,*key))
+    token=WIRE.set({"key":key,"used":False})
+    try:yield
+    finally:WIRE.reset(token)
+
+def consume_wire(provider,method,path,payload):
+    value=WIRE.get()
+    key=(provider,method.upper(),execution.args_hash(path),execution.args_hash(payload))
+    if not value or value["used"] or value["key"]!=key:
+        raise PermissionError("External mutation differs from the single claimed provider request")
+    value["used"]=True
+
+def notion_create(client,payload,rid=None):
+    with wire_effect("notion","POST","/pages",payload,rid):
+        return client.create_page(payload)
+
+def notion_update(client,page_id,payload,rid=None):
+    with wire_effect("notion","PATCH","/pages/"+page_id,payload,rid):
+        return client.update_page(page_id,payload)

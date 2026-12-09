@@ -316,7 +316,8 @@ def notion_create_page(req: CreatePageRequest) -> dict[str, Any]:
             payload["children"] = req.children
         client = NotionClient()
         with execution.connector_ui_dispatch("notion.create_page", cfg["data_source_id"], payload) as rid:
-            page = client.create_page(payload)
+            from ...brain.provider_dispatch import notion_create
+            page = notion_create(client,payload,rid)
             verified = False
             try:
                 if page.get("id"):
@@ -347,7 +348,8 @@ def notion_update_page(page_id: str, req: UpdatePageRequest) -> dict[str, Any]:
         mapping.page_in_source(client, page_id, cfg["data_source_id"])
         args = {"page_id": page_id, "data_source_id": cfg["data_source_id"], "payload": payload}
         with execution.connector_ui_dispatch("notion.update_page", page_id, args) as rid:
-            page = client.update_page(page_id, payload)
+            from ...brain.provider_dispatch import notion_update
+            page = notion_update(client,page_id,payload,rid)
             verified = False
             try:
                 after = mapping.page_in_source(client, page_id, cfg["data_source_id"])
@@ -448,7 +450,8 @@ def change_commitment(page_id: str, req: CommitmentChange) -> dict[str, Any]:
         from ...agent import receipts
         args = {"page_id": page_id, "data_source_id": cfg["data_source_id"], "commitment": req.commitment, "expected_last_edited_time": req.expected_last_edited_time}
         with execution.connector_ui_dispatch("notion.change_commitment", page_id, args) as rid:
-            client.update_page(page_id, {"properties":{"Commitment":{"select":({"name":req.commitment} if req.commitment else None)}}})
+            from ...brain.provider_dispatch import notion_update
+            notion_update(client,page_id,{"properties":{"Commitment":{"select":({"name":req.commitment} if req.commitment else None)}}},rid)
             after = mapping.page_in_source(client, page_id, cfg["data_source_id"])
             verified = normalize_page(after).get("properties",{}).get("Commitment") == req.commitment
             receipt = receipts.close_receipt(rid, "success" if verified else "unverified",
