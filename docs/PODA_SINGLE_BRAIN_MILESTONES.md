@@ -14,7 +14,7 @@ On each continuation, complete the earliest unfinished milestone. Implement, int
 |---:|---|---|---|
 | 1 | Stable regression baseline | Architecture and integration gates pass; exact baseline recorded | PASS |
 | 2 | Real neural trainer | Actual F16 model yields a numerical adapter passing identity, training-loss and regression-loss gates | PASS |
-| 3 | Adapter inference and quantization | F16 and Q4_K_M load, improve independent target behavior, preserve controls and support rollback | Next |
+| 3 | Adapter inference and quantization | F16 and Q4_K_M load, improve independent target behavior, preserve controls and support rollback | In progress — real-model gate open |
 | 4 | Unified chat/context/routing | Remove competing legacy cognitive policies; ambiguity and target selection tests pass | Pending |
 | 5 | Connector execution | Email, calendar, Notion, messaging and other external integration operations inherit validated cognitive contracts and independent authorization | Pending |
 | 6 | Native/local execution | Computer use, filesystem, software, GitHub, plugins and code execution have no known unbound execution, bypass or false success paths | Pending |
@@ -108,3 +108,25 @@ The independent trainer-only job [48247934661](https://github.com/fennokw/PODA/a
 The full behavioral job [48247934521](https://github.com/fennokw/PODA/actions/runs/48247934521) did **not** pass. F16 and Q4_K_M both trained, verified the intended checkpoint, loaded an actual adapter, and improved independent target answers from 0/4 to 4/4; independent control answers went from 3/4 to 4/4 with zero regressions among originally correct cases. The baseline control floor requires 4/4, so both were correctly rejected. [F16 report](https://github.com/fennokw/PODA/actions/runs/48247934521/artifacts/16258629053), [Q4_K_M report](https://github.com/fennokw/PODA/actions/runs/48247934521/artifacts/16259740730). Do not weaken or silently replace this suite; resolve the baseline-control failure under Milestone 3, establish actual compatible inference and rollback, then continue the separate sequential retention gates. The observed single-cycle improvements are not universal generalization, a complete continual-learning result, or production deployment.
 
 Milestone 2's numerical acceptance requirements are met on the exact certified code. Milestones 3–20 remain open and `main` remains untouched.
+
+
+## Milestone 3 — IN PROGRESS (2026-12-09)
+
+Starting revision: `3432202d99c6c92005059120280a3b339c0abb80`.
+Current implementation/test revision: `fd7f45742463008e584605f2a595115b5dd0560b`. The tracker does not certify Milestone 3 while actual model tests are unfinished.
+
+### Implemented and audited
+
+- Verify exact base/adapter/model fingerprints at deployment, materialization and inference; check the private pinned llama.cpp server's reported adapter path and scale. Include exact identity in the worker reuse signature, close rejected stale workers and keep adapter-free and adapted contexts separate.
+- Add explicitly reviewed reversible deactivation (evaluated state), explicit redeployment, and independent permanent retirement. Persist evaluation-policy version and quarantine outdated deployed artifacts once, with an idempotence test. No deployment without current held-out role approval.
+- Use a common general exact-response-format rule in ordinary chat and both branches of the isolated behavioral comparison. Baseline and adapted decoding use the same fixed seed, temperature, and context; the evaluation includes no memory facts, tools, example answers or benchmark-specific hints.
+- Add real-model baseline-control preflight and disposable encrypted-profile lifecycle acceptance: train/register, evaluate, select, deploy, verify actual streamed response, reject foreign checkpoint, switch to unselected baseline, reactivate, roll back, reject stale selection, restore baseline, redeploy, and finally deactivate and recheck immutable base hash. No user profile or production adapter is deployed.
+- A repeated F16 trainer run reported an intermittent activation-cache equivalence failure. Keep the original tolerance; reject non-equivalent cached examples and execute the unchanged full forward for those examples. Synthetic numerical tests verify fallback and unchanged gradients.
+- Original 16 held-out prompts/answers and both scoring functions are byte-for-byte unchanged relative to the starting revision; 4/4 baseline and candidate control floors and zero regressions remain mandatory. Original 200-step two-cycle acceptance stays separate.
+
+### Results and next actions
+
+- [Initial Qwen2.5 F16/Q4_K_M lifecycle run 48343997739](https://github.com/fennokw/PODA/actions/runs/48343997739): Q4_K_M rejected at frozen-baseline preflight, 3/4 correct; the answer to the exact-word control was `Hello!` rather than `hello`. No training attempted for that failed control floor. Preserve this result, do not weaken scoring. F16 was still running at this inspection.
+- [Architecture and integration CI 48345235687](https://github.com/fennokw/PODA/actions/runs/48345235687) passed at `ab5e19d2170fd6fbba0d388eccf6246481045f0d`: 273 passed, one optional dependency skip. Latest test-only revision [48347278701](https://github.com/fennokw/PODA/actions/runs/48347278701): both jobs success. Local focused lifecycle/runtime suite 13 passed; 113 Brain unit test executions passed, source guard (342 vetted files) and frontend syntax check passed on the locally reproduced tests.
+- To qualify a different checkpoint without editing the control suite, pinned Qwen/Qwen3-1.7B at `70d244cc86ccca08cf5af4e1e306ecf908b1ad5e` in the milestone-specific matrix; use its actual non-thinking chat-template prefix in training, matching isolated inference mode. This is a separate qualification experiment, not a retroactive Qwen2.5 pass. [Actual F16 and Q4_K_M lifecycle run 48345235665](https://github.com/fennokw/PODA/actions/runs/48345235665) was queued when inspected. [F16 trainer regression run 48345235641](https://github.com/fennokw/PODA/actions/runs/48345235641) was in progress.
+- Remaining gate: inspect complete actual model reports for both quantizations, fix any failures, verify all rollback/isolation flags and original control floors, verify the previously certified numerical trainer remains functional. Do not advance to Milestone 4 on a successful push, mocked tests or queued/in-progress jobs. Full sequential retention is a later milestone. Main remains untouched; overall release remains HOLD.
