@@ -43,6 +43,18 @@ class AdapterLifecycleTests(unittest.TestCase):
         self.assertEqual(neural.deploy(self.db,"adapter",4,"retired"),5)
         self.assertIsNone(neural.selected(self.db,"model",[{"id":"lesson"}]))
         with self.assertRaises(ValueError):neural.deploy(self.db,"adapter",5,"deployed")
+    def test_output_policy_upgrade_quarantines_prior_deployment_once(self):
+        self.qualify("obsolete-policy")
+        self.db.execute("UPDATE brain_adapters SET state='deployed' WHERE id='adapter'")
+        self.db.execute("DELETE FROM schema_migrations WHERE version=?",(adapter_quality.POLICY_MIGRATION,))
+        adapter_quality.install(self.db)
+        current=self.db.execute("SELECT state,version FROM brain_adapters WHERE id='adapter'").fetchone()
+        self.assertEqual(tuple(current),("evaluated",2))
+        self.assertFalse(adapter_quality.passed(self.db,"adapter","communication"))
+        self.assertIsNone(neural.selected(self.db,"model",[{"id":"lesson"}]))
+        adapter_quality.install(self.db)
+        self.assertEqual(tuple(self.db.execute("SELECT state,version FROM brain_adapters WHERE id='adapter'").fetchone()),("evaluated",2))
+
     def test_tampered_artifact_and_wrong_model_rejected(self):
         self.qualify()
         self.db.execute("UPDATE brain_adapters SET artifact=? WHERE id='adapter'",(b"altered",))

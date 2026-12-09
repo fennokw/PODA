@@ -25,6 +25,34 @@ class AdapterRuntimeTests(unittest.TestCase):
                 response.json.return_value=[{"path":"/different/adapter.gguf","scale":1}]
                 with self.assertRaises(inference.InferenceError):inference.verify_adapter_state(worker,record)
 
+    def test_worker_reuse_is_bound_to_exact_adapter_and_stale_state_is_closed(self):
+        from poda_app.runtime import inference
+        from poda_app.brain import neural
+        slot=inference.Slot()
+        model={"id":"model","role":"general","path":Path("/fixture/model.gguf")}
+        first={"id":"first","base_sha256":"base-a","adapter_sha256":"adapter-a"}
+        second={"id":"second","base_sha256":"base-a","adapter_sha256":"adapter-b"}
+        workers=[]
+        def spawn(binary,item,context,signature,spec,prefs,stop):
+            record=item.get("_brain_adapter") or {}
+            worker=MagicMock(context=context,signature=signature,brain_adapter_id=record.get("id"),brain_adapter_sha256=record.get("adapter_sha256"))
+            worker.process.poll.return_value=None
+            workers.append(worker)
+            return worker
+        with patch.object(inference.model_catalog,"installed",return_value=model),patch.object(inference,"settings",return_value=dict(inference._DEFAULTS)),patch.object(inference.llama_install,"executable",return_value=Path("/fixture/llama-server")),patch.object(slot,"_spawn",side_effect=spawn),patch.object(neural,"load",side_effect=[first,first,second,ValueError("Adapter no longer deployed")]):
+            a=slot._ready("model",4096,None,adapter="first")
+            self.assertIs(slot._ready("model",4096,None,adapter="first"),a)
+            self.assertEqual(len(workers),1)
+            b=slot._ready("model",4096,None,adapter="second")
+            a.close.assert_called_once()
+            self.assertIsNot(a,b)
+            with self.assertRaises(inference.InferenceError):slot._ready("model",4096,None,adapter="second")
+            b.close.assert_called_once()
+            self.assertIsNone(slot.worker)
+            plain=slot._ready("model",4096,None)
+            self.assertIsNone(plain.brain_adapter_id)
+            self.assertEqual(len(workers),3)
+
     def test_shared_review_rule_and_decoding_configuration(self):
         from poda_app.runtime import inference,response_policy
         from poda_app.chat import prompt
