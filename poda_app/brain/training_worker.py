@@ -202,8 +202,11 @@ def run(job_path):
     def encode(e):
         prompt=[{"role":"user","content":e["input"]}]
         if tokenizer.chat_template:
-            prefix=tokenizer.apply_chat_template(prompt,tokenize=True,add_generation_prompt=True,return_dict=False)
-            full=tokenizer.apply_chat_template(prompt+[{"role":"assistant","content":e["target"]}],tokenize=True,add_generation_prompt=False,return_dict=False)
+            # Qwen3 has a distinct non-thinking generation prefix. Train on
+            # the same mode used for ordinary deterministic adapter evaluation.
+            template_options={"enable_thinking":False} if architecture=="qwen3" else {}
+            prefix=tokenizer.apply_chat_template(prompt,tokenize=True,add_generation_prompt=True,return_dict=False,**template_options)
+            full=tokenizer.apply_chat_template(prompt+[{"role":"assistant","content":e["target"]}],tokenize=True,add_generation_prompt=False,return_dict=False,**template_options)
             if full[:len(prefix)]!=prefix:raise ValueError("Chat template prefix is not compatible")
         else:
             prefix=tokenizer.encode("User: "+e["input"]+"\nAssistant: ",add_special_tokens=True)

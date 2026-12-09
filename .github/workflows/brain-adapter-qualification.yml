@@ -45,10 +45,10 @@ jobs:
           python - <<'PY'
           import os
           from huggingface_hub import snapshot_download
-          # SmolLM2 failed the unchanged control floor even before adaptation.
-          # Keep its report; qualify a separate instruction checkpoint, not easier tests.
-          snapshot_download(repo_id="Qwen/Qwen2.5-1.5B-Instruct",
-              revision="fb163acb387a011a0cd205b259aa1b253299a05d",
+          # Qwen2.5-1.5B failed the unchanged exact-output control floor on
+          # Q4_K_M. Preserve those reports; qualify a newer supported checkpoint.
+          snapshot_download(repo_id="Qwen/Qwen3-1.7B",
+              revision="70d244cc86ccca08cf5af4e1e306ecf908b1ad5e",
               local_dir=os.environ["RUNNER_TEMP"]+"/public-model",
               allow_patterns=["config.json","generation_config.json","*.safetensors","model.safetensors.index.json","tokenizer.json","tokenizer_config.json","special_tokens_map.json","merges.txt","vocab.json"])
           from poda_app.runtime import llama_install
