@@ -11,7 +11,7 @@ from datetime import datetime,timezone
 import hashlib
 from ..runtime import response_policy
 VERSION="single-brain-quality-v1"
-POLICY_MIGRATION="single-brain-quality-output-format-v1"
+POLICY_MIGRATION="single-brain-quality-policy-"+response_policy.VERSION
 ROLES={"communication","reasoning","coding"}
 MIN_TARGET=4
 MIN_CONTROL=4

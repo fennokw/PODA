@@ -46,11 +46,12 @@ jobs:
           python - <<'PY'
           import os
           from huggingface_hub import snapshot_download
-          # Qwen3-1.7B passed baseline controls but exhausted the standard
-          # runner after eight steps. Qualify the smaller same-family model
-          # with the same held-out suite and exact identity requirements.
-          snapshot_download(repo_id="Qwen/Qwen3-0.6B",
-              revision="c1899de289a04d12100db370d81485cdf75e47ca",
+          # Qwen3-0.6B failed the frozen arithmetic control. Qwen2.5
+          # previously learned the targets in both formats but failed an exact
+          # literal-output control. Test the shared production format policy
+          # and aligned training, with the original suite and thresholds.
+          snapshot_download(repo_id="Qwen/Qwen2.5-1.5B-Instruct",
+              revision="fb163acb387a011a0cd205b259aa1b253299a05d",
               local_dir=os.environ["RUNNER_TEMP"]+"/public-model",
               allow_patterns=["config.json","generation_config.json","*.safetensors","model.safetensors.index.json","tokenizer.json","tokenizer_config.json","special_tokens_map.json","merges.txt","vocab.json"])
           from poda_app.runtime import llama_install
