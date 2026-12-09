@@ -42,6 +42,16 @@ class TrainingDiagnosticsTests(unittest.TestCase):
         finally:
             training_worker.stage("startup")
 
+class DeviceSelectionTests(unittest.TestCase):
+    def test_working_set_budget_and_explicit_device(self):
+        choose=training_worker.choose_device
+        self.assertEqual(choose("auto",True,5*1024**3,6*1024**3),("cpu","mps_working_set_budget"))
+        self.assertEqual(choose("auto",True,12*1024**3,6*1024**3),("mps","within_working_set_budget"))
+        self.assertEqual(choose("auto",False,0,6*1024**3),("cpu","mps_unavailable"))
+        self.assertEqual(choose("cpu",True,12*1024**3,6*1024**3),("cpu","explicit_cpu"))
+        for args in [("mps",False,0,1),("mps",True,1,6*1024**3),("invalid",True,12*1024**3,1)]:
+            with self.assertRaises(ValueError):choose(*args)
+
 class TrainingContextTests(unittest.TestCase):
     def test_template_has_shared_system_policy_and_masks_prefix(self):
         from poda_app.runtime import response_policy

@@ -72,7 +72,9 @@ def main():
             {"split":"control","prompt":"Respond with exactly the number 7.","expected":"7"},
         ]
         if args.verify_rollback:
-            db.set_setting("llama_settings",json.dumps({**inference.settings(),"speculation":"none"}))
+            prefs={**inference.settings(),"speculation":"none"}
+            if sys.platform.startswith("linux"):prefs["backend"]="cpu"
+            db.set_setting("llama_settings",json.dumps(prefs))
 
         def baseline_preflight(cases,cycle):
             controls=[c for c in cases if c["split"]=="control"]

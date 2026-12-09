@@ -60,9 +60,9 @@ def verify(source,source_sha,base,base_sha,root,format,env):
     output=Path(root)/"identity.gguf"
     intermediate=Path(root)/"identity-f16.gguf"
     if output.exists() or intermediate.exists():raise ValueError("Identity output already exists")
-    sandbox=["/usr/bin/sandbox-exec","-p","(version 1) (allow default) (deny network*)"]
+    from . import offline_worker
     def run(args):
-        subprocess.run(sandbox+args,cwd=root,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
+        subprocess.run(offline_worker.command(args),cwd=root,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL,check=True,timeout=600)
     try:
         run([sys.executable,str(script),str(source),"--outfile",str(intermediate if quantized else output),

@@ -217,6 +217,19 @@ def selected_preservation(logits,teacher):
     student=torch.nn.functional.log_softmax(logits.float(),dim=-1)
     return (teacher.exp()*(teacher-student)).sum()/teacher.shape[1]
 
+def choose_device(requested,mps_available,working_set,parameter_bytes):
+    """Conservative working-set preflight before frozen-prefix preparation."""
+    if requested not in {"auto","cpu","mps"}:raise ValueError("Unsupported local training device")
+    if requested=="cpu":return "cpu","explicit_cpu"
+    if not mps_available:
+        if requested=="mps":raise ValueError("Requested MPS device is unavailable")
+        return "cpu","mps_unavailable"
+    required=parameter_bytes+max(1024**3,parameter_bytes//4)
+    if not working_set or required>working_set:
+        if requested=="mps":raise ValueError("Requested MPS working set below conservative budget")
+        return "cpu","mps_working_set_budget"
+    return "mps","within_working_set_budget"
+
 def run(job_path):
     began=time.monotonic()
     # Network-denied subprocess; environment also disables library downloads.
@@ -227,13 +240,23 @@ def run(job_path):
     cfg=json.loads(Path(job_path).read_text())
     root=Path(cfg["source"])
     torch.manual_seed(cfg["seed"])
-    torch.set_num_threads(2)
-    device="mps" if torch.backends.mps.is_available() else "cpu"
+    torch.set_num_threads(max(1,min(4,os.cpu_count() or 2)))
     # Actual Qwen BF16/MPS acceptance produced nonfinite gradients even
     # with finite forward loss. Use FP32 and eager attention for Qwen rather
     # than accepting or clipping invalid gradients. Frozen base parameters
     # still have no optimizer state.
     architecture=cfg.get("architecture","llama")
+    requested=cfg.get("requested_device","auto")
+    mps_available=torch.backends.mps.is_available()
+    working_set=int(torch.mps.recommended_max_memory()) if mps_available and hasattr(torch.mps,"recommended_max_memory") else 0
+    from safetensors import safe_open
+    parameter_count=0
+    for shard in sorted(root.glob("*.safetensors")):
+        with safe_open(str(shard),framework="pt",device="cpu") as source:
+            parameter_count+=sum(math.prod(source.get_slice(key).get_shape()) for key in source.keys())
+    if not parameter_count:raise ValueError("Missing checkpoint parameters")
+    parameter_bytes=parameter_count*(2 if architecture=="llama" else 4)
+    device,device_reason=choose_device(requested,mps_available,working_set,parameter_bytes)
     dtype=torch.float16 if device=="mps" and architecture=="llama" else torch.float32
     stage("model_load")
     model=AutoModelForCausalLM.from_pretrained(str(root),local_files_only=True,trust_remote_code=False,use_safetensors=True,torch_dtype=dtype,attn_implementation="eager")
@@ -382,7 +405,7 @@ def run(job_path):
     stage("metrics")
     import resource
     metrics={"baseline":baseline,"candidate":candidate,"initial_loss":losses[0],"final_loss":losses[-1],
-             "a_delta_norm":a_change,"b_norm":change,"rank":rank,"alpha":alpha,"layer":layer,"targets":[n for n,_ in adapters],"device":device,
+             "a_delta_norm":a_change,"b_norm":change,"rank":rank,"alpha":alpha,"layer":layer,"targets":[n for n,_ in adapters],"device":device,"device_reason":device_reason,"requested_device":requested,"mps_working_set_bytes":working_set,"estimated_parameter_bytes":parameter_bytes,
              "steps":cfg["steps"],"steps_executed":len(losses),"stop_reason":stop_reason,"training_dtype":str(dtype),"prefix_cache":{"verified_examples":suffix.verified,"rejected_examples":suffix.rejected,"hits":suffix.hits,"bytes":suffix.bytes,"teacher_bytes":teacher_bytes,"frozen_parameter_bytes_released":suffix.released_bytes},"selected_step":best_step,"validation_curve":validation,"architecture":architecture,
              "response_policy":cfg["response_policy"],"preservation_position_budget":PRESERVATION_POSITION_BUDGET,"preservation_weight":float(cfg.get("preservation_weight",.15)),"samples":{k:len(v) for k,v in groups.items()},
              "peak_rss_raw":resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,

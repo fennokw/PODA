@@ -9,6 +9,7 @@ on:
       - poda_app/brain/training.py
       - poda_app/brain/training_worker.py
       - poda_app/brain/checkpoint_identity.py
+      - poda_app/brain/offline_worker.py
       - poda_app/brain/adapter_quality.py
       - poda_app/runtime/inference.py
       - poda_app/runtime/response_policy.py

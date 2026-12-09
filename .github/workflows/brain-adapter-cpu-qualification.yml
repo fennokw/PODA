@@ -1,0 +1,89 @@
+name: PODA CPU adapter inference and rollback (milestone 3)
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/single-brain-core]
+    paths:
+      - tools/brain_real_model_acceptance.py
+      - poda_app/brain/neural.py
+      - poda_app/brain/training.py
+      - poda_app/brain/training_worker.py
+      - poda_app/brain/checkpoint_identity.py
+      - poda_app/brain/adapter_quality.py
+      - poda_app/runtime/inference.py
+      - poda_app/runtime/response_policy.py
+      - .github/workflows/brain-adapter-cpu-qualification.yml
+      - poda_app/brain/offline_worker.py
+permissions:
+  contents: read
+jobs:
+  real-local-model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      max-parallel: 2
+      fail-fast: false
+      matrix:
+        format: [f16, Q4_K_M]
+    env:
+      PODA_DB_KEY_HEX: '0000000000000000000000000000000000000000000000000000000000000001'
+      HF_HUB_DISABLE_TELEMETRY: '1'
+      PODA_TRAINING_DEVICE: cpu
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Isolate the disposable encrypted profile
+        run: echo "PODA_DATA_DIR=$RUNNER_TEMP/poda-brain-model-test" >> "$GITHUB_ENV"
+      - name: Install optional local training test dependencies
+        run: |
+          git clone --depth 1 --branch b12247 https://github.com/ggml-org/llama.cpp.git "$RUNNER_TEMP/llama.cpp"
+          python -m pip install --upgrade pip
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r "$RUNNER_TEMP/llama.cpp/requirements/requirements-convert_hf_to_gguf.txt"
+          python -m pip install -e "$RUNNER_TEMP/llama.cpp/gguf-py"
+          python -m pip install "sqlcipher3>=0.5" cryptography httpx fastapi python-multipart pydantic python-dateutil numpy pytest
+      - name: Prepare pinned public checkpoint and local runtime
+        run: |
+          python - <<'PY'
+          import os
+          from huggingface_hub import snapshot_download
+          # Qwen3-0.6B failed the frozen arithmetic control. Qwen2.5
+          # previously learned the targets in both formats but failed an exact
+          # literal-output control. Test the shared production format policy
+          # and aligned training, with the original suite and thresholds.
+          snapshot_download(repo_id="Qwen/Qwen2.5-1.5B-Instruct",
+              revision="fb163acb387a011a0cd205b259aa1b253299a05d",
+              local_dir=os.environ["RUNNER_TEMP"]+"/public-model",
+              allow_patterns=["config.json","generation_config.json","*.safetensors","model.safetensors.index.json","tokenizer.json","tokenizer_config.json","special_tokens_map.json","merges.txt","vocab.json"])
+          from poda_app.runtime import llama_install
+          llama_install.install(backend="cpu")
+          from poda_app.brain import offline_worker
+          assert offline_worker.available(), 'Verified network isolation is mandatory'
+          PY
+          export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+          python poda_app/brain/offline_worker.py --exec "$(command -v python)" "$RUNNER_TEMP/llama.cpp/convert_hf_to_gguf.py" "$RUNNER_TEMP/public-model" --outfile "$RUNNER_TEMP/public-model-f16.gguf" --outtype f16
+      - name: Train, verify exact checkpoint, and score actual llama.cpp output
+        run: |
+          export PODA_TRAINING_CONVERTER="$RUNNER_TEMP/llama.cpp/convert_hf_to_gguf.py"
+          export PODA_TRAINING_CONVERTER_SHA256="$(sha256sum "$PODA_TRAINING_CONVERTER" | cut -d ' ' -f 1)"
+          export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+          f16="$RUNNER_TEMP/public-model-f16.gguf"
+          export PODA_TRAINING_QUANTIZER="$(python -c 'from poda_app.runtime import llama_install; print(llama_install.executable(tool="llama-quantize").resolve())')"
+          export PODA_TRAINING_QUANTIZER_SHA256="$(sha256sum "$PODA_TRAINING_QUANTIZER" | cut -d ' ' -f 1)"
+          quantized="$RUNNER_TEMP/public-model-Q4_K_M.gguf"
+          python poda_app/brain/offline_worker.py --exec "$PODA_TRAINING_QUANTIZER" "$f16" "$quantized" Q4_K_M 1
+          gguf="$f16"
+          foreign="$quantized"
+          if [ "${{ matrix.format }}" != f16 ]; then
+            gguf="$quantized"
+            foreign="$f16"
+          fi
+          python tools/brain_real_model_acceptance.py --source "$RUNNER_TEMP/public-model" --gguf "$gguf" --foreign-gguf "$foreign" --steps 200 --cycles 1 --verify-rollback --report "$RUNNER_TEMP/brain-model-report.json"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: cpu-adapter-qualification-report-${{ matrix.format }}
+          path: ${{ runner.temp }}/brain-model-report.json
+          if-no-files-found: warn

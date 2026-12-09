@@ -3,7 +3,7 @@ from contextlib import closing
 from datetime import datetime,timezone
 from pathlib import Path
 import json,os,sys,subprocess,tempfile,uuid,math
-from . import training
+from . import training, offline_worker
 VERSION="single-brain-features-v1"
 
 def install(db):
@@ -41,7 +41,7 @@ def run(procedure_id,source,source_sha256,layer,strength,positive,negative,heldo
             cfg=dict(source=str(Path(source).expanduser().resolve()),layer=layer,strength=strength,positive=positive,negative=negative,heldout=heldout,result=str(result))
             with os.fdopen(os.open(p,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),"w") as f:json.dump(cfg,f)
             env={**os.environ,"HF_HUB_OFFLINE":"1","TRANSFORMERS_OFFLINE":"1","HF_HUB_DISABLE_TELEMETRY":"1","TOKENIZERS_PARALLELISM":"false"}
-            subprocess.run(["/usr/bin/sandbox-exec","-p","(version 1) (allow default) (deny network*)",sys.executable,str(Path(__file__).with_name("feature_worker.py")),str(p)],cwd=d,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=600,check=True)
+            subprocess.run(offline_worker.command([sys.executable,str(Path(__file__).with_name("feature_worker.py")),str(p)]),cwd=d,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=600,check=True)
             data=json.loads(result.read_text())
         if training.source_hash(source)!=source_sha256:raise ValueError("Checkpoint changed during experiment")
         with closing(connect()) as db,db:

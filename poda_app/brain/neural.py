@@ -127,7 +127,8 @@ def model_item(model_id):
 def capability():
     from ..runtime import db, config, llama_install
     import sys
-    return {"supported":sys.platform=="darwin" and not config.WINDOWS and db.encryption_enabled() and bool(llama_install.executable()),
+    from . import offline_worker
+    return {"supported":(sys.platform=="darwin" or sys.platform.startswith("linux")) and not config.WINDOWS and db.encryption_enabled() and bool(llama_install.executable()) and offline_worker.available(),
             "runtime":llama_install.RELEASE,"limit_bytes":MAX_ADAPTER,
             "training":"optional verified standard Llama/Qwen local gradient worker with reviewed replay; see Learning","feature_steering":"offline contrastive residual-stream direction and held-out logit intervention",
             "direct_weight_editing":"offline F32/F16 copy experiment; not semantic or automatically deployed","tensor_inspection":"GGUF descriptors and F32/F16 samples",
@@ -213,7 +214,7 @@ def verify_record(record,item=None):
 
 def load(identifier,model_id,evaluation=False):
     from ..runtime.db import connect
-    if not capability()["supported"]:raise ValueError("Encrypted macOS LoRA runtime unavailable")
+    if not capability()["supported"]:raise ValueError("Encrypted local LoRA runtime unavailable")
     with closing(connect()) as db:
         row=db.execute("""SELECT a.* FROM brain_adapters a JOIN brain_procedures p ON p.id=a.procedure_id
           WHERE a.id=? AND a.model_id=? AND p.state='approved'""",(identifier,model_id)).fetchone()

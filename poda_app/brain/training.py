@@ -19,7 +19,7 @@ import time
 import uuid
 from threading import Lock
 
-from . import neural, checkpoint_identity
+from . import neural, checkpoint_identity, offline_worker
 VERSION="single-brain-training-v1"
 _LOCK=Lock()
 MAX_SOURCE=4*1024**3
@@ -79,7 +79,7 @@ def available():
     try:
         checkpoint_identity.quantizer();quantizer_ready=True
     except (ValueError,OSError):quantizer_ready=False
-    return {"supported":neural.capability()["supported"] and not missing and identity_ready and Path("/usr/bin/sandbox-exec").is_file(),
+    return {"supported":neural.capability()["supported"] and not missing and identity_ready and offline_worker.available(),
             "identity_ready":identity_ready,"quantizer_ready":quantizer_ready,
             "identity_requirement":"Reviewed converter; exact reconversion and optional exact quantization required",
             "quantization_formats":sorted(checkpoint_identity.QUANTIZED) if quantizer_ready else [],
@@ -183,11 +183,13 @@ def stage(db,procedure_id,model_id,base_sha,source,source_sha,steps,consent,prio
         if prior_prompts & {normalized(e["input"]) for e in examples}:
             raise ValueError("A retained independent evaluation prompt cannot enter training or validation")
     from ..runtime import response_policy
+    device=os.environ.get("PODA_TRAINING_DEVICE","auto")
+    if device not in {"auto","cpu","mps"}:raise ValueError("Unsupported local training device")
     identifier=uuid.uuid4().hex
     job={"source":str(src),"steps":steps,"seed":42,"rank":rank,"learning_rate":.0003,"max_tokens":384,"targets":targets,
          "layers":cfg["num_hidden_layers"],"dimensions":tensor["shape"],"temporary_consent":True,
          "source_provenance":"Exact local GGUF reconstruction required before gradient training","format":format,"architecture":architecture,
-         "prior_adapter_id":prior_adapter_id,"replay_procedures":replay,"response_policy":response_policy.VERSION}
+         "prior_adapter_id":prior_adapter_id,"replay_procedures":replay,"response_policy":response_policy.VERSION,"requested_device":device}
     db.execute("INSERT INTO brain_training_jobs(id,procedure_id,model_id,base_sha256,source_sha256,config_json,state,created_at,updated_at) VALUES(?,?,?,?,?,?,'queued',?,?)",
                (identifier,procedure_id,model_id,base_sha,source_sha,json.dumps(job),now(),now()))
     db.executemany("INSERT INTO brain_training_lineage VALUES(?,?)",[(identifier,e["id"]) for e in examples])
@@ -255,7 +257,7 @@ def next_job():
             proof=checkpoint_identity.verify(cfg["source"],job["source_sha256"],base,job["base_sha256"],root,cfg.get("format"),env)
             phase="worker_launch"
             worker=Path(__file__).with_name("training_worker.py")
-            proc=subprocess.Popen(["/usr/bin/sandbox-exec","-p","(version 1) (allow default) (deny network*)",sys.executable,str(worker),str(path)],
+            proc=subprocess.Popen(offline_worker.command([sys.executable,str(worker),str(path)]),
                                   cwd=root,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             phase="worker_execution"
             began=time.monotonic()
@@ -281,6 +283,7 @@ def next_job():
                 if not 1<=metrics.get("selected_step",0)<=metrics.get("steps_executed",0)<=cfg["steps"] and metrics.get("gate_passed"):
                     raise ValueError("Training checkpoint step evidence invalid")
                 if metrics.get("response_policy")!=cfg["response_policy"]:raise ValueError("Training response policy evidence differs")
+                if metrics.get("device") not in {"cpu","mps"} or cfg.get("requested_device","auto") not in {"auto",metrics.get("device")}:raise ValueError("Training device evidence differs")
                 metrics["checkpoint_identity"]=proof
                 if not metrics.get("gate_passed"):
                     with closing(connect()) as db,db:
