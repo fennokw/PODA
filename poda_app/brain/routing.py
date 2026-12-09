@@ -187,10 +187,11 @@ def prior_mail(db,res,message):
 
 def attachment_retry(res,message):
     from ..chat import artifacts
-    if not res.history_allowed or res.unresolved_references or not artifacts.is_attachment_retry(message):return message
+    if res.unresolved_references or not artifacts.is_attachment_retry(message):return message
     chosen={x["id"] for x in res.referents if x["type"]=="experience"}
     candidates=[x for x in (res.evidence if res.classification else (res.recent_users or res.evidence)) if x["role"]=="user" and x["stream_id"]=="session:"+res.session_id and not artifacts.is_attachment_retry(x["content"])]
     if res.classification:candidates=[x for x in candidates if x["id"] in chosen]
+    elif not res.history_allowed:candidates=[x for x in res.recent_users if x["role"]=="user" and x["stream_id"]=="session:"+res.session_id and not artifacts.is_attachment_retry(x["content"])]
     if not candidates:return message
     prior=max(candidates,key=lambda x:x["sequence_no"])
     text=prior["content"]
@@ -214,6 +215,7 @@ def inspect_request(res,message,*,native=False,plugin=None,mail_history=None):
     capability=is_capability_query(res.original) and not actions and not plugin and not native
     compound=is_compound_request(message)
     mail=mail_read(message) or bool(mail_history and mail_followup(message))
+    if mail_followup(message) and re.search(r"\bthose\b",message,re.I) and not mail_history:mail=False
     if plugin and plugin!="mail":mail=compound=False
     if res.unresolved_references or capability:mail=compound=False
     tool_task=looks_like_tool_task(message)
@@ -237,6 +239,8 @@ class Route:
     direct:bool
     plan_tools:bool
     prior_mail_receipt:str|None=None
+    artifact_event:str|None=None
+    artifact_name:str|None=None
 
 def decide(res,message,*,native=False,plugin=None,discussion_mode="",sandbox_target=False,
            uploaded=False,archive=False,exact_reexport=False,ephemeral=False,previous=False,
@@ -249,11 +253,11 @@ def decide(res,message,*,native=False,plugin=None,discussion_mode="",sandbox_tar
     separate=bool(native or plugin or web or needs_separate_tools(message,set(actions),uploaded=uploaded))
     direct=bool(not ephemeral and not previous and not separate and (uploaded or archive and not sandbox_target))
     plan=bool(resume or (not direct and not previous and (native or plugin or web or discussion_mode in {"build","research"} or sandbox_target or tool_task or folder_progress or re.search(r"\b(?:click|window|type into|minimi[sz]e|accessibility)\b",message,re.I))))
-    if not message or capability or res.unresolved_references or practice:
+    if not message or capability or res.unresolved_references or practice or (res.operation_mode=="answer" and _ADVICE.search(message) and not plugin):
         plan=False
         mail=False
         compound=False
-    res.route=Route(message,capability,actions,tool_task,mail,compound,bool(native),web,separate,direct,plan,(mail_history or {}).get("receipt_id"))
+    res.route=Route(message,capability,actions,tool_task,mail,compound,bool(native),web,separate,direct,plan,(mail_history or {}).get("receipt_id"),res.artifact_event,res.artifact_name)
     res.query=message
     return res.route
 
@@ -267,3 +271,71 @@ def select_model(res,mode,thinking_level):
     profile=models.resolve(res.route.message,mode,thinking_level)
     res.model_profile={k:profile[k] for k in ("profile","model","num_ctx") if k in profile}
     return profile
+
+
+def _assistant_candidates(res):
+    """Read-only, same-stream records already obtained by the resolver."""
+    records=[x for x in res.recent_assistants if x["stream_id"]=="session:"+res.session_id]
+    selected={x["id"] for x in res.referents if x["type"]=="experience"}
+    if res.classification and selected:
+        # A selected user request can identify its immediately following reply.
+        records=[x for x in records if x["id"] in selected or x.get("previous_event_id") in selected]
+    elif res.classification and res.classification.get("referents"):
+        return []
+    return records
+
+def _bind_artifact(res,record,name=None):
+    if record:
+        res.artifact_event=record["id"]
+        if not any(x["id"]==record["id"] for x in res.referents):
+            res.referents.append({"type":"experience","id":record["id"],"evidence_ids":[record["id"]]})
+    res.artifact_name=name
+
+def _other_target(message):
+    return bool(re.search(r"\b(?:other|different|earlier|older|first|second)\s+(?:\w+\s+)?(?:file|document|pdf|spreadsheet|workbook|script|reply|diagram|chart)\b",message,re.I))
+
+def artifact_reply(res,message,*,diagram=False):
+    if res.unresolved_references:return None
+    records=_assistant_candidates(res)
+    if diagram:
+        matches=[]
+        for row in records:
+            blocks=re.findall(r"(?:^|\n)[ \t]*\x60\x60\x60mermaid[ \t]*\n(.*?)\n[ \t]*\x60\x60\x60",row["content"],re.I|re.S)
+            if blocks:matches.append((row,blocks[-1].strip()[:32000]))
+        if not matches:return None
+        if _other_target(message) and len(matches)>1:
+            res.unresolved_references.append("multiple possible diagrams; specify the original reply")
+            return None
+        row,body=matches[0]
+        _bind_artifact(res,row)
+        return body
+    if not records:return None
+    if _other_target(message) and len(records)>1:
+        res.unresolved_references.append("multiple possible replies; specify the original reply")
+        return None
+    row=records[0]
+    _bind_artifact(res,row)
+    return row
+
+def workspace_target(res,message,names):
+    """Resolve the exact local artifact; inventory supplies existence, not intent."""
+    from ..chat import artifacts
+    if external_destination(message) or res.unresolved_references:return False,None
+    named=[name for name in names if re.search(r"(?<![\w./\\])"+re.escape(name)+r"(?![\w./\\])",message,re.I)]
+    if len(named)>1 and artifacts.refers_to_workspace(message,None,names):
+        res.unresolved_references.append("multiple named workspace files; specify the exact target")
+        return False,None
+    if len(named)==1 and artifacts.refers_to_workspace(message,None,names):
+        _bind_artifact(res,None,named[0])
+        return True,named[0]
+    records=[x for x in _assistant_candidates(res) if x.get("sandbox_file") in names]
+    recent=records[0]["sandbox_file"] if records else None
+    requested=artifacts.refers_to_workspace(message,recent,names)
+    if not requested:return False,None
+    distinct={x["sandbox_file"] for x in records}
+    if _other_target(message) and len(distinct)!=1:
+        res.unresolved_references.append("ambiguous workspace file; specify its exact filename")
+        return False,None
+    if recent:
+        _bind_artifact(res,records[0],recent)
+    return requested,recent

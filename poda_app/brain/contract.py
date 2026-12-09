@@ -12,7 +12,9 @@ def finalize(db,res,allow_history=True):
     from . import routing
     c=res.classification or {}
     mode=routing.explicit_mode(res.query)
-    if routing.independent_instruction(res.query,mode):c={}
+    if routing.independent_instruction(res.query,mode):
+        c={}
+        res.classification=None
     res.operation_mode=mode or c.get("operation","unknown")
     res.resolved_intent=c.get("intent",res.intent)
     if mode=="answer" and routing.independent_instruction(res.query,mode):res.resolved_intent="answer"

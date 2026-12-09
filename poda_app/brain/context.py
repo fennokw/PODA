@@ -101,6 +101,9 @@ class Resolution:
     route: object | None = None
     mail_history: dict = field(default_factory=dict, repr=False)
     recent_users: list = field(default_factory=list,repr=False)
+    recent_assistants: list = field(default_factory=list,repr=False)
+    artifact_event: str | None = None
+    artifact_name: str | None = None
     model_profile: dict = field(default_factory=dict)
 
     def recall(self, provider, limit=12, **options):
@@ -208,6 +211,15 @@ def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=T
     active=graph.recent(db,session_id,request_id,limit=16) if not ephemeral else []
     recent_users=graph.recent(db,session_id,request_id,limit=24,role="user") if not ephemeral else []
     users=[r["content"] for r in recent_users]
+    # Same-chat reply metadata is projected by exact canonical event identity.
+    recent_assistants=graph.recent(db,session_id,request_id,limit=30,role="assistant") if not ephemeral else []
+    for row in recent_assistants:
+        if row["state"]=="live":
+            meta=db.execute("SELECT metadata_json FROM messages WHERE id=? AND session_id=?",(row["id"],session_id)).fetchone()
+            try:
+                data=json.loads(meta[0] or "{}") if meta else {}
+            except (ValueError,TypeError):data={}
+            if isinstance(data,dict) and isinstance(data.get("sandbox_file"),str):row["sandbox_file"]=data["sandbox_file"]
     seeds=graph.lexical(db,query,session_id,request_id,scope,retrospective,limit=40) if use_memory and not ephemeral else []
     weights={r["id"]:1/(1+i*.25) for i,r in enumerate(seeds)}
     vector_used=False
@@ -248,7 +260,7 @@ def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=T
                     if row:procedures.append(dict(row))
     return Resolution(request_id,session_id,original,query,intent,scope,evidence,objectives,users,
                       should_recall(query,use_memory) and not scope and not ephemeral,
-                      "temporal+chronological" if scope else ("embedding+lexical+chronological" if vector_used else "lexical+chronological"), (perf_counter()-start)*1000, procedures=procedures,activated_nodes=activated,history_allowed=bool(use_memory and not ephemeral),recent_users=recent_users)
+                      "temporal+chronological" if scope else ("embedding+lexical+chronological" if vector_used else "lexical+chronological"), (perf_counter()-start)*1000, procedures=procedures,activated_nodes=activated,history_allowed=bool(use_memory and not ephemeral),recent_users=recent_users,recent_assistants=recent_assistants)
 
 
 def resolve(original,query,session_id,*, classify=True, **kwargs):
@@ -278,7 +290,8 @@ def resolve(original,query,session_id,*, classify=True, **kwargs):
         if session_id and not kwargs.get("ephemeral") and kwargs.get("use_memory",True):
             result.observations=graph.query_rows(db,"""SELECT id,tool,outcome,verification,started_at FROM action_receipts
                 WHERE session_id=? ORDER BY started_at DESC LIMIT 6""",(session_id,))
-    if classify and kwargs.get("use_memory",True) and not kwargs.get("ephemeral"):
+    from .routing import explicit_mode,independent_instruction
+    if classify and kwargs.get("use_memory",True) and not kwargs.get("ephemeral") and not independent_instruction(query,explicit_mode(query)):
         from .classifier import classify as semantic_classify
         result.classification=semantic_classify(result)
         if result.classification:

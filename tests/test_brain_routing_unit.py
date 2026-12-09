@@ -36,7 +36,10 @@ class RoutingTests(unittest.TestCase):
         res.referents=[dict(type="experience",id="a",evidence_ids=["a"])]
         self.assertEqual(routing.attachment_retry(res,res.original),res.evidence[1]["content"])
         res.history_allowed=False
+        res.classification=None
         self.assertEqual(routing.attachment_retry(res,res.original),res.original)
+        res.recent_users=[res.evidence[1]]
+        self.assertEqual(routing.attachment_retry(res,res.original),res.evidence[1]["content"])
 
     def test_explicit_current_mode_beats_unrelated_classification(self):
         import sqlite3
@@ -75,3 +78,20 @@ class RoutingTests(unittest.TestCase):
         db.execute("INSERT INTO brain_dispatch_contracts VALUES('r2','s','a','dispatched')")
         self.assertEqual(routing.prior_mail(db,res,res.original),{})
         self.assertIn("multiple prior mail search scopes",res.unresolved_references)
+
+
+    def test_artifact_selection_uses_exact_current_identity(self):
+        res=self.resolution("Change the other file")
+        res.recent_assistants=[dict(id="b",stream_id="session:s",sandbox_file="b.md",content="B"),
+                               dict(id="a",stream_id="session:s",sandbox_file="a.md",content="A")]
+        self.assertEqual(routing.workspace_target(res,res.original,["a.md","b.md"]),(False,None))
+        self.assertTrue(res.unresolved_references)
+        res=self.resolution("Change a.md")
+        self.assertEqual(routing.workspace_target(res,res.original,["a.md","b.md"]),(True,"a.md"))
+        self.assertEqual(routing.decide(res,res.original).artifact_name,"a.md")
+        res=self.resolution("Change the file",classification={"referents":["a"]})
+        res.recent_assistants=[dict(id="b",stream_id="session:s",sandbox_file="b.md",content="B"),
+                               dict(id="a",stream_id="session:s",sandbox_file="a.md",content="A")]
+        res.referents=[dict(type="experience",id="a")]
+        self.assertEqual(routing.workspace_target(res,res.original,["a.md","b.md"]),(True,"a.md"))
+        self.assertEqual(res.artifact_event,"a")

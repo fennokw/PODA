@@ -108,41 +108,12 @@ def _diagram_photo_request(message: str) -> bool:
                 and not re.search(r"\b(?:generate|draw|illustrate)\s+(?:a|an|the|me)\b", message, re.I))
 
 
-def _recent_diagram(session_id: str) -> str | None:
-    conn = connect()
-    try:
-        records = rows(conn, "SELECT content FROM messages WHERE session_id=? AND role='assistant' ORDER BY rowid DESC LIMIT 30", (session_id,))
-    finally:
-        conn.close()
-    for record in records:
-        matches = re.findall(r"(?:^|\n)[ \t]*```mermaid[ \t]*\n(.*?)\n[ \t]*```", record["content"], re.I | re.S)
-        if matches:
-            return matches[-1].strip()[:32000]
-    return None
-
-
-def _recent_sandbox_file(session_id: str) -> str | None:
-    conn = connect()
-    try:
-        record = one(conn, """SELECT json_extract(metadata_json, '$.sandbox_file') AS filename FROM messages
-            WHERE session_id=? AND role='assistant' AND json_valid(metadata_json)
-            AND json_type(metadata_json, '$.sandbox_file')='text' ORDER BY rowid DESC LIMIT 1""", (session_id,))
-        return record["filename"] if record else None
-    finally:
-        conn.close()
-
-
-def _sandbox_files_for_chat(message: str, session_id: str) -> tuple[bool, str | None]:
-    if artifacts.external_destination(message):
-        return False, None
-    recent = _recent_sandbox_file(session_id)
+def _sandbox_files_for_chat(message: str, cognition) -> tuple[bool, str | None]:
     try:
         names = [item["filename"] for item in sandbox_files.files()]
     except OSError:
         names = []
-    if recent not in names:
-        recent = None
-    return artifacts.refers_to_workspace(message, recent, names), recent
+    return brain_routing.workspace_target(cognition,message,names)
 
 
 def _materialize_attachment(name: str, source: tuple[str, str] | None, session_id: str) -> dict:
@@ -366,7 +337,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
     # deterministic reply). Unrelated connector/model probes must not delay it.
     handled_reply = bool(folder_reply and not task_message)
     snapshot = {} if native_requested or handled_reply else await asyncio.to_thread(capability.sync_ledger)
-    sandbox_target, recent_file = (False, None) if ephemeral or native_requested or handled_reply else await asyncio.to_thread(_sandbox_files_for_chat, task_message, session_id)
+    sandbox_target, recent_file = (False, None) if ephemeral or native_requested or handled_reply else await asyncio.to_thread(_sandbox_files_for_chat, task_message, cognition)
     action_intents=intent.actions
     blocked = None if schedule_review or native_requested else gate.unsupported_action_response(
         task_message, snapshot, sandbox_target=sandbox_target or bool(input_files),intents=action_intents)
@@ -378,6 +349,18 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                if not req.practice and not blocked and not artifacts.external_destination(task_message) else None)
     exact_reexport = bool(req.session_id and not ephemeral and not previous_proposal and not input_files and not req.practice
                           and artifacts.previous_reply_export(task_message))
+    prior_export=brain_routing.artifact_reply(cognition,task_message) if exact_reexport else None
+    diagram=brain_routing.artifact_reply(cognition,task_message,diagram=True) if not ephemeral and not previous_proposal and req.session_id and not input_files and _diagram_photo_request(req.message) else None
+    if cognition.unresolved_references and brain_routing.action_block_required(cognition,task_message):
+        folder_reply="I could not resolve the exact target. Specify its filename or original reply before I continue."
+        task_message=""
+        handled_reply=True
+        native_requested=False
+        exact_reexport=False
+        attachment=None
+        editing=None
+        diagram=None
+        intent=brain_routing.inspect_request(cognition,task_message)
     if sandbox_target and not input_files and not artifacts.creates_attachment(task_message) and not exact_reexport:
         attachment = None
     if exact_reexport and (not attachment or not attachment.lower().endswith((".md",".txt"))):
@@ -478,16 +461,11 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
         if not ephemeral:
             yield frame("brain_context", cognition.trace())
         if exact_reexport and attachment:
-            def previous_full_reply():
-                with closing(connect()) as db:
-                    return one(db, """SELECT content,metadata_json FROM messages
-                        WHERE session_id=? AND role='assistant' ORDER BY rowid DESC LIMIT 1""", (session_id,))
-            prior = await asyncio.to_thread(previous_full_reply)
+            prior=prior_export
             if not prior:
                 yield frame("error", {"message":"No previous reply remains in this chat. Reopen the original Work Discussion or paste the original text."})
                 return
-            meta = json.loads(prior.get("metadata_json") or "{}")
-            if meta.get("completed") is False:
+            if prior.get("completion_state")=="partial":
                 yield frame("error", {"message":"The previous reply was incomplete. Finish it before exporting."})
                 return
             body = prior["content"]
@@ -547,9 +525,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
             yield frame("token",{"token":summary})
             yield frame("done",{"model":"PODA Native","profile":"verified-tools","download":download,"answer":summary})
             return
-        if not ephemeral and not previous_proposal and req.session_id and not input_files and _diagram_photo_request(req.message):
-            diagram = await asyncio.to_thread(_recent_diagram, session_id)
-            if diagram:
+        if diagram:
                 content = "Preparing a PNG of your previous diagram. You can download or copy the image below.\n\n```mermaid\n" + diagram + "\n```"
                 download = await save_response(content, "diagram-image")
                 yield frame("token", {"token": content})
@@ -760,7 +736,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
             if sandbox_target:
                 planner_ctx = ("PODA Sandbox is available. Use sandbox_list, sandbox_read and sandbox_write for existing workspace files. "
                                "Read before editing and pass the current SHA-256. If the read is truncated, fetch the remaining chunks before replacing the file. " +
-                               (f"The most recent sandbox file from this chat is {json.dumps(recent_file)}. " if recent_file else "") +
+                               (f"The Brain-selected workspace file is {json.dumps(recent_file)}. " if recent_file else "") +
                                "\n" + planner_ctx)
             if req.resume_workflow:
                 planner_ctx = ("CONTINUING THE ORIGINAL USER REQUEST. Use these receipts to verify completed work. "
