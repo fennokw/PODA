@@ -169,7 +169,7 @@ def main():
                         row=conn.execute("SELECT state,progress_json FROM brain_training_jobs WHERE id=?",(job,)).fetchone()
                     if row:
                         progress=json.loads(row[1] or "{}")
-                        summary=(row[0],progress.get("step"),progress.get("steps"),progress.get("validated_checkpoint"))
+                        summary=(row[0],progress.get("phase"),progress.get("prepared"),progress.get("total"),progress.get("step"),progress.get("steps"),progress.get("validated_checkpoint"))
                         if summary!=last:
                             print("public training progress:",summary,flush=True)
                             last=summary

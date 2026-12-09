@@ -125,12 +125,14 @@ class FrozenPrefix:
         self.bytes+=usage[0]
         return cached,reference
 
-    def forward(self,cached):
+    def forward(self,cached,positions=None):
         hidden,calls=self._copy(cached,self.device,{})
         for layer,(args,kwargs) in zip(self.layers,calls):
             result=layer(hidden,*args,**kwargs)
             hidden=result[0] if isinstance(result,tuple) else result
-        return self.model.lm_head(self.model.model.norm(hidden))
+        hidden=self.model.model.norm(hidden)
+        if positions is not None:hidden=hidden.index_select(1,positions)
+        return self.model.lm_head(hidden)
 
     def release_frozen(self,prepared):
         """Release frozen prefix only when every input has an exact cached path.
@@ -150,12 +152,13 @@ class FrozenPrefix:
         if self.device=="mps":torch.mps.empty_cache()
         return self.released_bytes
 
-    def logits(self,x,cached):
+    def logits(self,x,cached,positions=None):
         if cached is None:
             if self.released:raise RuntimeError("Uncached input after frozen-prefix release")
-            return self.model(input_ids=x,use_cache=False).logits
+            logits=self.model(input_ids=x,use_cache=False).logits
+            return logits if positions is None else logits.index_select(1,positions)
         self.hits+=1
-        return self.forward(cached)
+        return self.forward(cached) if positions is None else self.forward(cached,positions)
 
 def shifted_loss(logits,labels,prefix_length):
     import torch
@@ -170,6 +173,49 @@ def teacher_log_probs(logits,prefix_length):
 def preservation_loss(logits,teacher,prefix_length):
     student=teacher_log_probs(logits,prefix_length)
     return (teacher.exp()*(teacher-student)).sum()/(prefix_length-1)
+
+PRESERVATION_POSITION_BUDGET=12
+
+def training_tokens(tokenizer,architecture,system_prompt,input_text,target_text):
+    """Use the same system message and non-thinking template as isolated inference.
+
+    The target is only the reviewed assistant completion. No held-out runtime
+    examples or answers enter the training context.
+    """
+    prompt=[{"role":"system","content":system_prompt},{"role":"user","content":input_text}]
+    if tokenizer.chat_template:
+        options={"enable_thinking":False} if architecture=="qwen3" else {}
+        prefix=tokenizer.apply_chat_template(prompt,tokenize=True,add_generation_prompt=True,return_dict=False,**options)
+        full=tokenizer.apply_chat_template(prompt+[{"role":"assistant","content":target_text}],tokenize=True,add_generation_prompt=False,return_dict=False,**options)
+        if full[:len(prefix)]!=prefix:raise ValueError("Chat template prefix is not compatible")
+    else:
+        prefix=tokenizer.encode("System: "+system_prompt+"\nUser: "+input_text+"\nAssistant: ",add_special_tokens=True)
+        target=tokenizer.encode(target_text,add_special_tokens=False)
+        full=prefix+target+([tokenizer.eos_token_id] if tokenizer.eos_token_id is not None else [])
+    return prefix,full
+
+def prediction_positions(prefix_length,sequence_length,budget=PRESERVATION_POSITION_BUDGET):
+    """Bound only the training KL sample, not supervised loss or evaluation.
+
+    Deterministic evenly spaced prompt positions cover the fixed policy and
+    user context. Every assistant target position remains supervised. This
+    avoids projecting a large fixed policy through the vocabulary at each step.
+    """
+    if not 1<=prefix_length<sequence_length or budget<2:raise ValueError("Invalid prediction positions")
+    n=prefix_length-1
+    keep=list(range(n)) if n<=budget else [i*(n-1)//(budget-1) for i in range(budget)]
+    return keep,list(range(prefix_length-1,sequence_length-1))
+
+def selected_loss(logits,labels,prefix_length):
+    import torch
+    target=labels[:,prefix_length:].contiguous()
+    if logits.shape[1]!=target.shape[1]:raise ValueError("Incomplete supervised prediction positions")
+    return torch.nn.functional.cross_entropy(logits.float().reshape(-1,logits.shape[-1]),target.reshape(-1))
+
+def selected_preservation(logits,teacher):
+    import torch
+    student=torch.nn.functional.log_softmax(logits.float(),dim=-1)
+    return (teacher.exp()*(teacher-student)).sum()/teacher.shape[1]
 
 def run(job_path):
     began=time.monotonic()
@@ -225,18 +271,7 @@ def run(job_path):
     params=[p for _,a in adapters for p in (a.a,a.b)]
     stage("dataset_encoding")
     def encode(e):
-        prompt=[{"role":"user","content":e["input"]}]
-        if tokenizer.chat_template:
-            # Qwen3 has a distinct non-thinking generation prefix. Train on
-            # the same mode used for ordinary deterministic adapter evaluation.
-            template_options={"enable_thinking":False} if architecture=="qwen3" else {}
-            prefix=tokenizer.apply_chat_template(prompt,tokenize=True,add_generation_prompt=True,return_dict=False,**template_options)
-            full=tokenizer.apply_chat_template(prompt+[{"role":"assistant","content":e["target"]}],tokenize=True,add_generation_prompt=False,return_dict=False,**template_options)
-            if full[:len(prefix)]!=prefix:raise ValueError("Chat template prefix is not compatible")
-        else:
-            prefix=tokenizer.encode("User: "+e["input"]+"\nAssistant: ",add_special_tokens=True)
-            target=tokenizer.encode(e["target"],add_special_tokens=False)
-            full=prefix+target+([tokenizer.eos_token_id] if tokenizer.eos_token_id is not None else [])
+        prefix,full=training_tokens(tokenizer,architecture,cfg["system_prompt"],e["input"],e["target"])
         if len(full)>cfg["max_tokens"] or len(full)<=len(prefix):raise ValueError("Training example exceeds token budget or has no target")
         labels=[-100]*len(prefix)+full[len(prefix):]
         return torch.tensor([full],device=device),torch.tensor([labels],device=device),len(prefix)
@@ -248,27 +283,34 @@ def run(job_path):
     teacher_budget=256*1024**2
     teacher_bytes=0
     prepared={}
+    positions={}
     for _,adapted in adapters:adapted.enabled=False
     with torch.no_grad():
         for split,pairs in groups.items():
             for pair in pairs:
                 x,y,prefix_length=pair
+                prompt_positions,target_positions=prediction_positions(prefix_length,x.shape[1])
+                prefix_index=torch.tensor(prompt_positions,dtype=torch.long,device=device)
+                target_index=torch.tensor(target_positions,dtype=torch.long,device=device)
+                all_index=torch.cat((prefix_index,target_index))
+                positions[id(pair)]=(prefix_index,target_index,all_index)
                 cached,reference=suffix.prepare(x)
                 teacher=None
-                if split=="train" and prefix_length>1:
-                    required=reference.shape[-1]*(prefix_length-1)*4
+                if split=="train" and prompt_positions:
+                    required=reference.shape[-1]*len(prompt_positions)*4
                     if teacher_bytes+required<=teacher_budget:
-                        teacher=teacher_log_probs(reference,prefix_length).to("cpu",copy=True)
+                        teacher=torch.nn.functional.log_softmax(reference.index_select(1,prefix_index).float(),dim=-1).to("cpu",copy=True)
                         teacher_bytes+=teacher.numel()*teacher.element_size()
                 prepared[id(pair)]=(cached,teacher)
                 del reference
+                Path(cfg["progress"]).write_text(json.dumps({"phase":"prefix_cache","prepared":len(prepared),"total":sum(map(len,groups.values()))}))
     suffix.release_frozen(prepared)
     for _,adapted in adapters:adapted.enabled=True
-    def logits(pair):
-        return suffix.logits(pair[0],prepared[id(pair)][0])
+    def logits(pair,index):
+        return suffix.logits(pair[0],prepared[id(pair)][0],index)
     def loss(pair):
         x,y,prefix_length=pair
-        return shifted_loss(logits(pair),y,prefix_length)
+        return selected_loss(logits(pair,positions[id(pair)][1]),y,prefix_length)
     def score(enabled):
         for _,adapted in adapters:adapted.enabled=enabled
         with torch.no_grad():
@@ -285,22 +327,21 @@ def run(job_path):
     # select a checkpoint or compute gradients.
     def regularized(pair):
         x,y,prefix_length=pair
-        # Ignored labels form one contiguous prefix. Basic slicing avoids
-        # device-specific boolean-index/nonzero kernels and synchronization.
-        prefix_predictions=prefix_length-1
+        prefix_index,target_index,all_index=positions[id(pair)]
+        prefix_predictions=len(prefix_index)
         if prefix_predictions<=0:return loss(pair)
         teacher=prepared[id(pair)][1]
         if teacher is None:
             for _,a in adapters:a.enabled=False
             try:
-                with torch.no_grad():teacher=teacher_log_probs(logits(pair),prefix_length)
+                with torch.no_grad():teacher=torch.nn.functional.log_softmax(logits(pair,prefix_index).float(),dim=-1)
             finally:
                 for _,a in adapters:a.enabled=True
         else:
             teacher=teacher.to(device)
-        out=logits(pair)
-        kl=preservation_loss(out,teacher,prefix_length)
-        supervised=shifted_loss(out,y,prefix_length)
+        out=logits(pair,all_index)
+        kl=selected_preservation(out[:,:prefix_predictions],teacher)
+        supervised=selected_loss(out[:,prefix_predictions:],y,prefix_length)
         if not bool(torch.isfinite(supervised)):raise ValueError("Non-finite supervised training loss")
         if not bool(torch.isfinite(kl)):raise ValueError("Non-finite preservation loss")
         return supervised+float(cfg.get("preservation_weight",.15))*kl
@@ -343,7 +384,7 @@ def run(job_path):
     metrics={"baseline":baseline,"candidate":candidate,"initial_loss":losses[0],"final_loss":losses[-1],
              "a_delta_norm":a_change,"b_norm":change,"rank":rank,"alpha":alpha,"layer":layer,"targets":[n for n,_ in adapters],"device":device,
              "steps":cfg["steps"],"steps_executed":len(losses),"stop_reason":stop_reason,"training_dtype":str(dtype),"prefix_cache":{"verified_examples":suffix.verified,"rejected_examples":suffix.rejected,"hits":suffix.hits,"bytes":suffix.bytes,"teacher_bytes":teacher_bytes,"frozen_parameter_bytes_released":suffix.released_bytes},"selected_step":best_step,"validation_curve":validation,"architecture":architecture,
-             "preservation_weight":float(cfg.get("preservation_weight",.15)),"samples":{k:len(v) for k,v in groups.items()},
+             "response_policy":cfg["response_policy"],"preservation_position_budget":PRESERVATION_POSITION_BUDGET,"preservation_weight":float(cfg.get("preservation_weight",.15)),"samples":{k:len(v) for k,v in groups.items()},
              "peak_rss_raw":resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
              "gate_passed":candidate["eval"]<baseline["eval"] and candidate["control"]<=baseline["control"]+.05}
     Path(cfg["metrics"]).write_text(json.dumps(metrics,allow_nan=False))

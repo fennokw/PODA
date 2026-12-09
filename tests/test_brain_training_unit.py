@@ -42,6 +42,31 @@ class TrainingDiagnosticsTests(unittest.TestCase):
         finally:
             training_worker.stage("startup")
 
+class TrainingContextTests(unittest.TestCase):
+    def test_template_has_shared_system_policy_and_masks_prefix(self):
+        from poda_app.runtime import response_policy
+        from unittest.mock import Mock
+        tokenizer=Mock(chat_template="fixture")
+        tokenizer.apply_chat_template.side_effect=[[1,2,3],[1,2,3,4,5]]
+        system=response_policy.review_messages("")[0]["content"]
+        prefix,full=training_worker.training_tokens(tokenizer,"qwen3",system,"question","answer")
+        self.assertEqual(full[:len(prefix)],prefix)
+        calls=tokenizer.apply_chat_template.call_args_list
+        self.assertEqual(calls[0].args[0],response_policy.review_messages("question"))
+        self.assertEqual(calls[1].args[0][-1],{"role":"assistant","content":"answer"})
+        self.assertFalse(calls[0].kwargs["enable_thinking"])
+        self.assertTrue(calls[0].kwargs["add_generation_prompt"])
+        tokenizer.apply_chat_template.side_effect=[[1,2],[1,3,4]]
+        with self.assertRaises(ValueError):training_worker.training_tokens(tokenizer,"qwen3",system,"question","answer")
+
+    def test_prediction_positions_preserve_all_supervised_targets(self):
+        prompt,target=training_worker.prediction_positions(100,105)
+        self.assertEqual(len(prompt),12)
+        self.assertEqual((prompt[0],prompt[-1]),(0,98))
+        self.assertEqual(target,[99,100,101,102,103])
+        self.assertEqual(len(set(prompt+target)),len(prompt+target))
+        self.assertEqual(training_worker.prediction_positions(3,5),([0,1],[2,3]))
+
 class FrozenPrefixTests(unittest.TestCase):
     def test_exact_forward_gradient_and_frozen_teacher(self):
         try:
@@ -87,6 +112,17 @@ class FrozenPrefixTests(unittest.TestCase):
         torch.testing.assert_close(expected,model.model.layers[1].linear.weight.grad)
         self.assertIsNone(model.model.layers[0].linear.weight.grad)
         self.assertGreater(cache.hits,0)
+        # Projection of selected positions matches exact full logits and the
+        # complete supervised loss/gradient; sampling changes only prompt KL.
+        model.zero_grad()
+        prompt,target=training_worker.prediction_positions(3,5)
+        index=torch.tensor(prompt+target)
+        compact=cache.logits(x,prepared,index)
+        torch.testing.assert_close(compact,model(input_ids=x).logits.index_select(1,index))
+        compact_loss=training_worker.selected_loss(compact[:,len(prompt):],labels,3)+.15*training_worker.selected_preservation(compact[:,:len(prompt)],teacher)
+        compact_loss.backward()
+        torch.testing.assert_close(complete,compact_loss)
+        torch.testing.assert_close(expected,model.model.layers[1].linear.weight.grad)
         tiny=training_worker.FrozenPrefix(model,1,"cpu",budget=1)
         prepared,base=tiny.prepare(x)
         self.assertIsNone(prepared)

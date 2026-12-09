@@ -182,11 +182,12 @@ def stage(db,procedure_id,model_id,base_sha,source,source_sha,steps,consent,prio
         prior_prompts={normalized(r[0]) for r in db.execute("SELECT prompt FROM brain_adapter_quality_cases WHERE adapter_id=?",(prior_adapter_id,))}
         if prior_prompts & {normalized(e["input"]) for e in examples}:
             raise ValueError("A retained independent evaluation prompt cannot enter training or validation")
+    from ..runtime import response_policy
     identifier=uuid.uuid4().hex
     job={"source":str(src),"steps":steps,"seed":42,"rank":rank,"learning_rate":.0003,"max_tokens":384,"targets":targets,
          "layers":cfg["num_hidden_layers"],"dimensions":tensor["shape"],"temporary_consent":True,
          "source_provenance":"Exact local GGUF reconstruction required before gradient training","format":format,"architecture":architecture,
-         "prior_adapter_id":prior_adapter_id,"replay_procedures":replay}
+         "prior_adapter_id":prior_adapter_id,"replay_procedures":replay,"response_policy":response_policy.VERSION}
     db.execute("INSERT INTO brain_training_jobs(id,procedure_id,model_id,base_sha256,source_sha256,config_json,state,created_at,updated_at) VALUES(?,?,?,?,?,?,'queued',?,?)",
                (identifier,procedure_id,model_id,base_sha,source_sha,json.dumps(job),now(),now()))
     db.executemany("INSERT INTO brain_training_lineage VALUES(?,?)",[(identifier,e["id"]) for e in examples])
@@ -238,6 +239,9 @@ def next_job():
         phase="checkpoint_preflight"
         inference._chat.stop()
         cfg=json.loads(job["config_json"])
+        from ..runtime import response_policy
+        if cfg.get("response_policy",response_policy.VERSION)!=response_policy.VERSION:raise ValueError("Staged response policy changed; restage training")
+        cfg.update(response_policy=response_policy.VERSION,system_prompt=response_policy.review_messages("")[0]["content"])
         if source_hash(cfg["source"])!=job["source_sha256"]:raise ValueError("Source checkpoint changed")
         with tempfile.TemporaryDirectory(prefix="poda-brain-train-") as d:
             root=Path(d);os.chmod(root,0o700)
@@ -276,6 +280,7 @@ def next_job():
                 metrics["elapsed_s"]=round(time.monotonic()-began,3)
                 if not 1<=metrics.get("selected_step",0)<=metrics.get("steps_executed",0)<=cfg["steps"] and metrics.get("gate_passed"):
                     raise ValueError("Training checkpoint step evidence invalid")
+                if metrics.get("response_policy")!=cfg["response_policy"]:raise ValueError("Training response policy evidence differs")
                 metrics["checkpoint_identity"]=proof
                 if not metrics.get("gate_passed"):
                     with closing(connect()) as db,db:
