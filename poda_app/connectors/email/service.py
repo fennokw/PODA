@@ -532,8 +532,13 @@ def act(account_id: str | None, message_id: str, action: str, mailbox: str | Non
         raise MailError("validation", "move requires a target mailbox", status=400)
     d = _message_for_account(message_id, acct)
     request=provider_dispatch.mail_action_request(account_id,message_id,action,mailbox,confirm)
+    destination=mailbox
+    if action=="archive":
+        destination=(native_mail.archive_target(acct.get("provider_type"),[m["name"] for m in native_mail.mailboxes(acct["account_name"])])
+                     if acct["provider"]==NATIVE_PROVIDER else "[Gmail]/All Mail")
+    elif action=="trash" and acct["provider"]=="gmail_imap":destination="[Gmail]/Trash"
     effect={"account_id":acct["id"],"provider":acct["provider"],"mailbox":d["mailbox"],
-            "native_id":d["native_id"],"action":action,"destination":mailbox}
+            "native_id":d["native_id"],"action":action,"destination":destination}
     with provider_dispatch.dispatch("mail.action",f"{acct['account_name']}:{d['mailbox']}:{d['native_id']}",
                                     request,effect,session_id,direct=direct) as rid:
         try:
@@ -546,7 +551,7 @@ def act(account_id: str | None, message_id: str, action: str, mailbox: str | Non
                     st = native_mail.set_flags(name, d["mailbox"], d["native_id"], flagged=(action == "flag"))
                     ok = st.get("flagged") == (action == "flag")
                 elif action == "archive":
-                    target = native_mail.archive_target(acct.get("provider_type"), [m["name"] for m in native_mail.mailboxes(name)])
+                    target = destination
                     st = native_mail.move(name, d["mailbox"], d["native_id"], target)
                     ok = bool(st.get("moved"))
                     st = {"read": None, "flagged": None, "mailbox": target, **st}
@@ -645,24 +650,25 @@ def create_draft(account_id: str | None, to: list[str], subject: str, body: str,
             if acct["provider"] == NATIVE_PROVIDER:
                 out = native_mail.draft(subject, body + quoted, to, cc or [], sender=None, account=acct["account_name"])
                 draft_id = out.get("draft_id")
-                verified = config.WINDOWS and bool(out.get("saved") and draft_id)
+                verified = bool(out.get("saved") and draft_id)
                 try:
                     if not config.WINDOWS:
                         time.sleep(0.8)
                         found = native_mail.find_draft(acct["account_name"], subject).get("found", [])
-                        verified = bool(found)
-                        if found:
-                            draft_id = f"{found[0].get('account')}:{found[0]['mailbox']}:{found[0]['native_id']}"
+                        matching=[row for row in found if str(row.get("native_id"))==str(draft_id) and row.get("account")==acct["account_name"]]
+                        if matching:
+                            draft_id = f"{matching[0].get('account')}:{matching[0]['mailbox']}:{matching[0]['native_id']}"
                 except MailError:
                     pass
                 if not out.get("saved") and not verified:
                     raise MailError("provider", "Mail did not report the draft as saved.", status=502)
-                verification = "draft found in Drafts mailbox after save" if verified else "Mail reported save; Drafts lookup inconclusive"
+                verification = "Provider confirmed saved draft with its new identifier" if verified else "Mail reported save; exact draft identity unverified"
             else:
                 out = gmail_imap.draft(acct["address"], to, subject, body + quoted, cc, rfc)
                 draft_id = out["draft_id"]
-                verification = "IMAP APPEND to [Gmail]/Drafts acknowledged"
-            receipt = receipts.close_receipt(rid, "succeeded", verification, detail=f"draft {draft_id}")
+                verified=bool(out.get("saved") and out.get("draft_id") and out.get("message_id"))
+                verification = "IMAP APPEND to [Gmail]/Drafts acknowledged for generated message ID"
+            receipt = receipts.close_receipt(rid, "succeeded" if verified else "unverified", verification, detail=f"draft {draft_id}")
             _touch(acct["id"])
             return {"receipt": receipt, "draft_id": draft_id}
         except MailError as exc:

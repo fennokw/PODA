@@ -289,3 +289,12 @@ def test_gmail_egress_blocked_offline(gmail, monkeypatch):
     with pytest.raises(MailError) as exc:
         gmail_imap._check_egress("evil.example.com")
     assert exc.value.kind == "egress_blocked"
+
+
+def test_raw_native_and_imap_mutations_require_claim(client):
+    with pytest.raises(PermissionError):
+        apple_mail.set_flags("Google","INBOX","11",read=True)
+    with pytest.raises(PermissionError):
+        gmail_imap.move("person@example.test","INBOX","11","Archive")
+    with pytest.raises(PermissionError):
+        gmail_imap.send("person@example.test",["a@example.test"],"subject","body")

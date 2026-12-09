@@ -142,7 +142,7 @@ function run(argv){
   delay(0.6);
   let found = null;
   try { const hits = dst.messages.whose({messageId: mid})(); if (hits.length) found = hits[0].id(); } catch (e) {}
-  return JSON.stringify({moved: true, native_id: found, mailbox: args.target, subject_len: String(subject || "").length, message_id: mid});
+  return JSON.stringify({moved: found !== null, native_id: found, mailbox: args.target, subject_len: String(subject || "").length, message_id: mid});
 }''',
     "trash": r'''
 function run(argv){
@@ -161,7 +161,9 @@ function run(argv){
   if (!sender && args.account) { try { const acct = findAccount(Mail, args.account); const addrs = acct.emailAddresses(); if (addrs && addrs.length) sender = addrs[0]; } catch (e) {} }
   const om = Mail.OutgoingMessage({subject: args.subject || "", content: args.body || "", visible: false});
   Mail.outgoingMessages.push(om);
-  if (sender) { try { om.sender = sender; } catch (e) {} }
+  if (!sender) throw new Error("not_found: account sender");
+  om.sender = sender;
+  if (String(om.sender()).toLowerCase() !== String(sender).toLowerCase()) throw new Error("sender identity not confirmed");
   for (const a of (args.to || [])) om.toRecipients.push(Mail.Recipient({address: a}));
   for (const a of (args.cc || [])) om.ccRecipients.push(Mail.Recipient({address: a}));
   let saved = false; try { Mail.save(om); saved = true; } catch (e) { try { om.save(); saved = true; } catch (e2) {} }
@@ -198,6 +200,9 @@ function run(argv){
 }
 
 
+from ...brain.provider_dispatch import mail_transport
+
+@mail_transport("mail_native")
 def _run(script: str, args: dict[str, Any] | None = None, timeout: int = LIST_TIMEOUT) -> dict[str, Any]:
     src = _PRELUDE + _SCRIPTS[script]
     cmd = ["osascript", "-l", "JavaScript", "-e", src, "--", json.dumps(args or {}, ensure_ascii=False)]

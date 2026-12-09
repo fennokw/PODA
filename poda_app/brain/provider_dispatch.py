@@ -276,6 +276,27 @@ def _wire_target(entry,provider,method,path,payload):
     from ..connectors.notion import mapping,state
     _,operation,request,effect=entry
     method=method.upper()
+    if operation in {"mail.action","mail.draft","mail.send"}:
+        from ..connectors.email import service
+        acct=service.get_account(effect["account_id"])
+        if acct["id"]!=effect["account_id"] or acct["provider"]!=effect["provider"]:
+            raise PermissionError("Mail account identity changed")
+        service._require_read(acct)
+        if not acct.get("allow_send" if operation=="mail.send" else "allow_modify"):
+            raise PermissionError("Mail permission changed")
+        native=acct["provider"]==service.NATIVE_PROVIDER
+        if provider!=("mail_native" if native else "mail_imap") or method!="CALL":return False
+        account=acct["account_name"] if native else acct["address"]
+        if operation=="mail.action":
+            action=effect["action"]
+            expected={"account":account,"mailbox":effect["mailbox"],"native_id":effect["native_id"]}
+            if action in {"mark_read","mark_unread","flag","unflag"}:
+                return path=="set_flags" and payload=={**expected,"read":action=="mark_read" if action.startswith("mark_") else None,"flagged":action=="flag" if not action.startswith("mark_") else None}
+            if action=="trash" and native:return path=="trash" and payload==expected
+            return path=="move" and payload=={**expected,"target":effect["destination"]}
+        expected={"account":account,"subject":effect["subject"],"body":effect["body"],"to":effect["to"],"cc":effect["cc"]}
+        if native:return path=="draft" and payload=={**expected,"sender":None,"send":operation=="mail.send"}
+        return path==("send" if operation=="mail.send" else "draft") and payload=={**expected,"in_reply_to":effect["reply"]}
     if operation in {"messages.send","messages.delivery"}:
         from ..connectors.messaging import service
         selected=effect["provider"];chat=effect["conversation_id"];body=effect["text"]
@@ -336,7 +357,7 @@ def wire_effect(provider,method,path,payload,rid=None):
            FROM brain_dispatch_contracts c JOIN action_receipts r ON r.id=c.receipt_id WHERE c.receipt_id=?""",(rid,)).fetchone()
         if not row or tuple(row[:6])!=(current.id,current.session,"dispatched",1,"running",1):
             raise PermissionError("Wire effect lacks a live approved receipt")
-        permitted=(provider=="notion" and (row[6].startswith("notion.") or row[6].startswith("calendar."))) or (provider=="google_calendar" and row[6].startswith("calendar.")) or (provider in {"apple_messages","groupme"} and row[6] in {"messages.send","messages.delivery"})
+        permitted=(provider=="notion" and (row[6].startswith("notion.") or row[6].startswith("calendar."))) or (provider=="google_calendar" and row[6].startswith("calendar.")) or (provider in {"apple_messages","groupme"} and row[6] in {"messages.send","messages.delivery"}) or (provider in {"mail_native","mail_imap"} and entry[1] in {"mail.action","mail.draft","mail.send"})
         if not permitted:raise PermissionError("Receipt does not authorize this provider")
         if HANDLER.get() is not None:require_parent(db,entry[1],entry[2],True)
         if db.execute("SELECT 1 FROM brain_provider_wire_claims WHERE receipt_id=?",(rid,)).fetchone():
@@ -362,3 +383,26 @@ def notion_create(client,payload,rid=None):
 def notion_update(client,page_id,payload,rid=None):
     with wire_effect("notion","PATCH","/pages/"+page_id,payload,rid):
         return client.update_page(page_id,payload)
+
+
+def mail_transport(provider):
+    """Guard the native/IMAP mutation entry itself, including direct raw calls."""
+    def decorate(fn):
+        @wraps(fn)
+        def run(*args,**kwargs):
+            values=signature(fn).bind(*args,**kwargs)
+            values.apply_defaults()
+            payload=dict(values.arguments)
+            if provider=="mail_native":
+                path=payload["script"];payload=payload["args"] or {}
+                if path not in {"set_flags","move","trash","draft"}:return fn(*args,**kwargs)
+            else:
+                path=fn.__name__
+                payload["account"]=payload.pop("address")
+                if "uid" in payload:payload["native_id"]=payload.pop("uid")
+                if "cc" in payload:payload["cc"]=payload["cc"] or []
+            with wire_effect(provider,"CALL",path,payload):
+                consume_wire(provider,"CALL",path,payload)
+                return fn(*args,**kwargs)
+        return run
+    return decorate

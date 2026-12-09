@@ -40,6 +40,9 @@ def is_running() -> bool:
         return False
 
 
+from ...brain.provider_dispatch import mail_transport
+
+@mail_transport("mail_native")
 def _run(script: str, args: dict[str, Any], timeout: int = LIST_TIMEOUT) -> dict:
     if sys.platform != "win32":
         raise MailError("mail_not_running", "Classic Outlook requires Windows.", AUTOMATION_REMEDY, status=409)

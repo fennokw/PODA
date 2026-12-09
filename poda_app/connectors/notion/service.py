@@ -286,7 +286,7 @@ def verify_write() -> dict[str, Any]:
                 insert_ok=True
                 _record_test_page(created_id,cfg["data_source_id"],title)
                 reread=client.page(created_id)
-                reread_ok=(normalize_page(reread)["title"]==title and
+                reread_ok=(reread.get("id")==created_id and normalize_page(reread)["title"]==title and
                            (reread.get("parent") or {}).get("data_source_id")==cfg["data_source_id"])
                 receipts.close_receipt(rid,"succeeded" if reread_ok else "unverified","Exact test page readback" if reread_ok else None)
             if not reread_ok:raise NotionError("validation","Test page identity was not verified; inspect it manually.")
@@ -306,8 +306,8 @@ def verify_write() -> dict[str, Any]:
     write_ok = insert_ok and update_ok and reread_ok and archived_ok
     conn = connect()
     try:
-        conn.execute("UPDATE notion_config SET insert_verified=?, update_verified=?, last_verified_at=?, last_success_at=CASE WHEN ? THEN ? ELSE last_success_at END WHERE id=1",
-                     (1 if insert_ok else 0, 1 if update_ok else 0, now_iso(), 1 if write_ok else 0, now_iso()))
+        conn.execute("UPDATE notion_config SET insert_verified=?, update_verified=?, last_verified_at=?, last_success_at=CASE WHEN ? THEN ? ELSE last_success_at END WHERE id=1 AND data_source_id=?",
+                     (1 if insert_ok and reread_ok else 0, 1 if update_ok else 0, now_iso(), 1 if write_ok else 0, now_iso(),cfg["data_source_id"]))
         if write_ok:
             conn.execute("UPDATE integration_state SET active=1, detail=?, last_verified_at=?, last_success_at=? WHERE integration IN ('notion','calendar')",
                          (f"Notion read/insert/update verified for {cfg.get('database_title')}; test page archived.", now_iso(), now_iso()))

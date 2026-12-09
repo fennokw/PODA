@@ -24,6 +24,12 @@ def audit(root=ROOT):
             tail=name.split(".")[-1]
             if tail in {"execute_direct","_invoke_handler_impl","open_receipt","bind_proposal","before_dispatch","create_page","guarded_request"} or name in {"tools.execute","spec['handler']"}:
                 entries.append({"file":rel,"line":n.lineno,"entry":name})
+            if name in {"client.create_page","client.update_page"} and rel!="poda_app/brain/provider_dispatch.py":
+                violations.append({"file":rel,"line":n.lineno,"reason":"Raw Notion mutation outside provider boundary"})
+            if name in {"apple.send","channel.send"} and rel!="poda_app/connectors/messaging/service.py":
+                violations.append({"file":rel,"line":n.lineno,"reason":"Raw message send outside provider boundary"})
+            if name.split(".")[0] in {"gmail_imap","native_mail"} and tail in {"send","draft","move","archive","trash","set_flags"} and rel!="poda_app/connectors/email/service.py":
+                violations.append({"file":rel,"line":n.lineno,"reason":"Raw mail mutation outside provider boundary"})
             if tail=="execute_direct" and rel not in DIRECT:
                 violations.append({"file":rel,"line":n.lineno,"reason":"Unreviewed direct typed command entry"})
             if (tail=="_invoke_handler_impl" or name=="spec['handler']") and rel not in RAW:

@@ -468,7 +468,14 @@ def _invoke_handler_impl(name, clean, spec, rid):
         result = {"ok": False, "result": None, "error": str(exc), "verification": "blocked by grant policy"}
     except Exception as exc:
         result = {"ok": False, "result": None, "error": f"{exc.__class__.__name__}: {exc}", "verification": "tool raised an exception"}
-    if result.get("ok"):
+    from contextlib import closing
+    with closing(connect()) as db:
+        uncertain=db.execute("""SELECT 1 FROM brain_provider_dispatches p JOIN action_receipts r ON p.receipt_id=r.id
+                                WHERE p.parent_receipt_id=? AND r.outcome IN ('running','unverified') LIMIT 1""",(rid,)).fetchone()
+    if uncertain:
+        result={**result,"ok":False,"error":result.get("error") or "Provider effect unverified; inspect before retrying.","verification":"Provider effect unverified"}
+        outcome="unverified"
+    elif result.get("ok"):
         outcome = "succeeded"
     elif "No active grant" in str(result.get("error") or "") or "blocked by grant" in str(result.get("verification") or ""):
         outcome = "blocked"

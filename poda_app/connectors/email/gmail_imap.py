@@ -253,6 +253,9 @@ def _state(s: _Session, uid: str) -> dict[str, Any]:
     return {"exists": True, "read": read, "flagged": flagged}
 
 
+from ...brain.provider_dispatch import mail_transport
+
+@mail_transport("mail_imap")
 def set_flags(address: str, mailbox: str, uid: str, read: bool | None = None, flagged: bool | None = None) -> dict[str, Any]:
     with _Session(address) as s:
         s.select(mailbox, readonly=False)
@@ -264,6 +267,7 @@ def set_flags(address: str, mailbox: str, uid: str, read: bool | None = None, fl
         return {"native_id": uid, "read": st.get("read"), "flagged": st.get("flagged"), "mailbox": mailbox}
 
 
+@mail_transport("mail_imap")
 def move(address: str, mailbox: str, uid: str, target: str) -> dict[str, Any]:
     with _Session(address) as s:
         s.select(mailbox, readonly=False)
@@ -308,6 +312,7 @@ def _build(address: str, to: list[str], subject: str, body: str, cc: list[str] |
     return msg
 
 
+@mail_transport("mail_imap")
 def draft(address: str, to: list[str], subject: str, body: str, cc: list[str] | None = None, in_reply_to: str | None = None) -> dict[str, Any]:
     msg = _build(address, to, subject, body, cc, in_reply_to)
     with _Session(address) as s:
@@ -319,6 +324,7 @@ def draft(address: str, to: list[str], subject: str, body: str, cc: list[str] | 
         return {"saved": True, "draft_id": encode_id(PROVIDER, address, "[Gmail]/Drafts", uid.group(1) if uid else msg["Message-ID"]), "message_id": msg["Message-ID"]}
 
 
+@mail_transport("mail_imap")
 def send(address: str, to: list[str], subject: str, body: str, cc: list[str] | None = None, in_reply_to: str | None = None) -> dict[str, Any]:
     _check_egress(SMTP_HOST)
     msg = _build(address, to, subject, body, cc, in_reply_to)
