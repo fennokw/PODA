@@ -20,7 +20,8 @@ def _patch(client, path, data):
 def _chat(client, prompt, session=None):
     started = _post(client, "/chat/runs", {"message": prompt, "session_id": session})
     path = "/chat/runs/" + started["run_id"]
-    for _ in range(100):
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
         result = client.get(path).json()
         if result["state"] != "running":
             break
@@ -38,6 +39,13 @@ def test_chat_commands_scope_to_project_task_and_complete_goal(client, monkeypat
         raise AssertionError("Handled task commands must not probe unrelated capabilities")
 
     monkeypatch.setattr(capability, "sync_ledger", unexpected_probe)
+    from poda_app.brain import context as brain_context
+    original_resolve=brain_context.resolve
+    def resolve(original,query,session_id,**kwargs):
+        if original.startswith("/task"):
+            assert kwargs.get("classify") is False and kwargs.get("use_memory") is False
+        return original_resolve(original,query,session_id,**kwargs)
+    monkeypatch.setattr(brain_context,"resolve",resolve)
     project = _post(client, "/project-manager/projects", {"name": "Flight Dynamics"})
     wrong = _post(client, "/project-manager/projects", {"name": "Other Project"})
     task = _post(client, "/workload", {"title": "Solve exercises", "project": project["name"]})

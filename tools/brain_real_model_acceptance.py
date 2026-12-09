@@ -20,14 +20,16 @@ def main():
     p.add_argument("--steps",type=int,default=200)
     p.add_argument("--report",required=True,type=Path)
     p.add_argument("--cycles",type=int,choices=(1,2),default=2)
+    p.add_argument("--training-only",action="store_true",help="Separate milestone 2 gate; never certifies runtime quality or deployment")
     args=p.parse_args()
+    if args.training_only and args.cycles!=1:p.error("Training-only requires one cycle; full sequential acceptance is a separate gate")
     if not os.environ.get("PODA_DATA_DIR") or not os.environ.get("PODA_DB_KEY_HEX"):
         raise SystemExit("Use a new explicit encrypted test profile, never the normal PODA profile")
     from poda_app.runtime import config,db,model_catalog,llama_install,inference
     from poda_app.brain import training,neural,learning,adapter_quality
     from poda_app.memory import store
     if config.DB_PATH.exists():raise SystemExit("Test profile must be empty")
-    report={"scope":"sequential synthetic lessons on actual local pretrained checkpoint","deployed":False}
+    report={"scope":"single-cycle F16 numerical training only" if args.training_only else "sequential synthetic lessons on actual local pretrained checkpoint","deployed":False,"training_only":args.training_only}
     try:
         db.init_database()
         if not llama_install.executable():raise RuntimeError("Install the pinned local llama.cpp runtime first")
@@ -80,6 +82,17 @@ def main():
                 row=dict(conn.execute("SELECT state,metrics_json,adapter_id,error FROM brain_training_jobs WHERE id=?",(job,)).fetchone())
             cycle["training"]={"state":row["state"],"metrics":json.loads(row["metrics_json"]) if row["metrics_json"] else None,"error":row["error"]}
             if row["state"]!="succeeded":raise RuntimeError("Training failed or rejected by identity/loss gate")
+            metrics=cycle["training"]["metrics"]
+            if not metrics or not training.checkpoint_identity.valid(metrics,source_sha,base) or not metrics["gate_passed"] or not metrics["b_norm"]>0:
+                raise RuntimeError("Missing numerical training or exact identity evidence")
+            cycle["adapter_id"]=row["adapter_id"]
+            if args.training_only:
+                if metrics["checkpoint_identity"]["format"]!="f16":raise RuntimeError("Milestone 2 requires F16 identity")
+                with closing(db.connect()) as conn:
+                    state=conn.execute("SELECT state FROM brain_adapters WHERE id=?",(row["adapter_id"],)).fetchone()
+                    if not state or state[0]!="candidate":raise RuntimeError("Training-only artifact must remain undeployed")
+                cycle["passed"]=True
+                return row["adapter_id"]
             cycle["public_fixture_outputs"]=[]
             result=adapter_quality.evaluate(row["adapter_id"],model,"communication",cases,True,public_fixture_diagnostics=cycle["public_fixture_outputs"])
             cycle["runtime_quality"]=result

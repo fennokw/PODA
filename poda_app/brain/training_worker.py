@@ -12,7 +12,7 @@ import struct
 import sys
 
 # Only fixed stage/category identifiers may leave the private worker.
-STAGES = frozenset({"startup", "dependencies", "configuration", "model_load", "tokenizer", "device_placement", "target_shapes", "dataset_encoding", "baseline_loss", "training_forward", "training_gradient", "validation_loss", "export", "metrics"})
+STAGES = frozenset({"startup", "dependencies", "configuration", "model_load", "tokenizer", "device_placement", "target_shapes", "dataset_encoding", "prefix_cache", "baseline_loss", "training_forward", "training_gradient", "validation_loss", "export", "metrics"})
 _STAGE = "startup"
 
 def stage(name):
@@ -52,6 +52,96 @@ def export_gguf(path,adapters,alpha,architecture="llama"):
     with open(path,"xb") as f:
         f.write(header+b"\0"*((-len(header))%32))
         for block in blocks:f.write(block)
+
+class FrozenPrefix:
+    """Cache only the frozen prefix, never an adapted activation.
+
+    Capture the actual architecture-specific causal mask and rotary metadata
+    from the original model. The cached suffix is checked against a complete
+    forward before use. The cache is private RAM, bounded, and job-local.
+    """
+    def __init__(self,model,first,device,budget=256*1024**2):
+        import torch
+        self.torch=torch
+        self.model=model
+        self.layers=list(model.model.layers[first:])
+        self.device=device
+        self.budget=budget
+        self.bytes=0
+        self.hits=0
+        self.verified=0
+
+    def _copy(self,value,device,memo,usage=None):
+        torch=self.torch
+        if isinstance(value,torch.Tensor):
+            key=id(value)
+            if key not in memo:
+                if usage is not None:
+                    usage[0]+=value.numel()*value.element_size()
+                    if self.bytes+usage[0]>self.budget:raise MemoryError("Activation cache budget")
+                memo[key]=value.detach().to(device=device,copy=True)
+            return memo[key]
+        if isinstance(value,tuple):return tuple(self._copy(v,device,memo,usage) for v in value)
+        if isinstance(value,list):return [self._copy(v,device,memo,usage) for v in value]
+        if isinstance(value,dict):return {k:self._copy(v,device,memo,usage) for k,v in value.items()}
+        if value is None or isinstance(value,(bool,int,float,str)):return value
+        raise ValueError("Unsupported decoder metadata")
+
+    def prepare(self,x):
+        torch=self.torch
+        calls=[];handles=[];hidden=None
+        def capture(module,args,kwargs):
+            nonlocal hidden
+            kwargs=dict(kwargs)
+            state=args[0] if args else kwargs.pop("hidden_states")
+            if hidden is None:hidden=state
+            calls.append((args[1:],kwargs))
+        try:
+            for layer in self.layers:handles.append(layer.register_forward_pre_hook(capture,with_kwargs=True))
+            with torch.no_grad():reference=self.model(input_ids=x,use_cache=False).logits
+        finally:
+            for handle in handles:handle.remove()
+        if hidden is None or len(calls)!=len(self.layers):raise ValueError("Unsupported decoder execution")
+        usage=[0]
+        try:
+            cached=self._copy((hidden,calls),"cpu",{},usage)
+        except MemoryError:
+            # Long inputs retain the original full-forward path, not a lossy cache.
+            return None,reference
+        with torch.no_grad():
+            replay=self.forward(cached)
+            tolerance=1e-3 if reference.dtype==torch.float16 else 1e-4
+            if not torch.allclose(reference.float(),replay.float(),rtol=tolerance,atol=tolerance):
+                raise ValueError("Frozen prefix replay does not match original model")
+        self.verified+=1
+        self.bytes+=usage[0]
+        return cached,reference
+
+    def forward(self,cached):
+        hidden,calls=self._copy(cached,self.device,{})
+        for layer,(args,kwargs) in zip(self.layers,calls):
+            result=layer(hidden,*args,**kwargs)
+            hidden=result[0] if isinstance(result,tuple) else result
+        return self.model.lm_head(self.model.model.norm(hidden))
+
+    def logits(self,x,cached):
+        if cached is None:return self.model(input_ids=x,use_cache=False).logits
+        self.hits+=1
+        return self.forward(cached)
+
+def shifted_loss(logits,labels,prefix_length):
+    import torch
+    prediction=logits[:,prefix_length-1:-1,:].float().contiguous()
+    target=labels[:,prefix_length:].contiguous()
+    return torch.nn.functional.cross_entropy(prediction.reshape(-1,prediction.shape[-1]),target.reshape(-1))
+
+def teacher_log_probs(logits,prefix_length):
+    import torch
+    return torch.nn.functional.log_softmax(logits[:,:prefix_length-1].float(),dim=-1)
+
+def preservation_loss(logits,teacher,prefix_length):
+    student=teacher_log_probs(logits,prefix_length)
+    return (teacher.exp()*(teacher-student)).sum()/(prefix_length-1)
 
 def run(job_path):
     # Network-denied subprocess; environment also disables library downloads.
@@ -119,15 +209,33 @@ def run(job_path):
         labels=[-100]*len(prefix)+full[len(prefix):]
         return torch.tensor([full],device=device),torch.tensor([labels],device=device),len(prefix)
     groups={k:[encode(e) for e in cfg["examples"] if e["split"]==k] for k in ("train","eval","control")}
-    def supervised_loss(logits,labels,prefix_length):
-        # Explicit shifted target slice: avoid device-specific fused
-        # loss handling for ignored/padded tokens.
-        prediction=logits[:,prefix_length-1:-1,:].float().contiguous()
-        target=labels[:,prefix_length:].contiguous()
-        return torch.nn.functional.cross_entropy(prediction.reshape(-1,prediction.shape[-1]),target.reshape(-1))
+    # All adapted projections lie in this suffix. Lower layers and their
+    # parameters are frozen; repeated forward computation is unnecessary.
+    stage("prefix_cache")
+    suffix=FrozenPrefix(model,min(t["layer"] for t in targets),device)
+    teacher_budget=256*1024**2
+    teacher_bytes=0
+    prepared={}
+    for _,adapted in adapters:adapted.enabled=False
+    with torch.no_grad():
+        for split,pairs in groups.items():
+            for pair in pairs:
+                x,y,prefix_length=pair
+                cached,reference=suffix.prepare(x)
+                teacher=None
+                if split=="train" and prefix_length>1:
+                    required=reference.shape[-1]*(prefix_length-1)*4
+                    if teacher_bytes+required<=teacher_budget:
+                        teacher=teacher_log_probs(reference,prefix_length).to("cpu",copy=True)
+                        teacher_bytes+=teacher.numel()*teacher.element_size()
+                prepared[id(pair)]=(cached,teacher)
+                del reference
+    for _,adapted in adapters:adapted.enabled=True
+    def logits(pair):
+        return suffix.logits(pair[0],prepared[id(pair)][0])
     def loss(pair):
         x,y,prefix_length=pair
-        return supervised_loss(model(input_ids=x,use_cache=False).logits,y,prefix_length)
+        return shifted_loss(logits(pair),y,prefix_length)
     def score(enabled):
         for _,adapted in adapters:adapted.enabled=enabled
         with torch.no_grad():
@@ -148,20 +256,18 @@ def run(job_path):
         # device-specific boolean-index/nonzero kernels and synchronization.
         prefix_predictions=prefix_length-1
         if prefix_predictions<=0:return loss(pair)
-        for _,a in adapters:a.enabled=False
-        try:
-            with torch.no_grad():
-                teacher=model(input_ids=x[:,:prefix_length],use_cache=False).logits[:,:prefix_predictions].float()
-                teacher=torch.nn.functional.log_softmax(teacher,dim=-1)
-        finally:
-            for _,a in adapters:a.enabled=True
-        out=model(input_ids=x,use_cache=False)
-        student=out.logits[:,:prefix_predictions].float()
-        # Explicit log-space KL avoids the zero-probability log(0) case in
-        # device-specific xlogy/KL kernels. Work in FP32 for numerical stability.
-        student=torch.nn.functional.log_softmax(student,dim=-1)
-        kl=(teacher.exp()*(teacher-student)).sum()/prefix_predictions
-        supervised=supervised_loss(out.logits,y,prefix_length)
+        teacher=prepared[id(pair)][1]
+        if teacher is None:
+            for _,a in adapters:a.enabled=False
+            try:
+                with torch.no_grad():teacher=teacher_log_probs(logits(pair),prefix_length)
+            finally:
+                for _,a in adapters:a.enabled=True
+        else:
+            teacher=teacher.to(device)
+        out=logits(pair)
+        kl=preservation_loss(out,teacher,prefix_length)
+        supervised=shifted_loss(out,y,prefix_length)
         if not bool(torch.isfinite(supervised)):raise ValueError("Non-finite supervised training loss")
         if not bool(torch.isfinite(kl)):raise ValueError("Non-finite preservation loss")
         return supervised+float(cfg.get("preservation_weight",.15))*kl
@@ -196,7 +302,7 @@ def run(job_path):
     import resource
     metrics={"baseline":baseline,"candidate":candidate,"initial_loss":losses[0],"final_loss":losses[-1],
              "a_delta_norm":a_change,"b_norm":change,"rank":rank,"alpha":alpha,"layer":layer,"targets":[n for n,_ in adapters],"device":device,
-             "steps":cfg["steps"],"training_dtype":str(dtype),"selected_step":best_step,"validation_curve":validation,"architecture":architecture,
+             "steps":cfg["steps"],"training_dtype":str(dtype),"prefix_cache":{"verified_examples":suffix.verified,"hits":suffix.hits,"bytes":suffix.bytes,"teacher_bytes":teacher_bytes},"selected_step":best_step,"validation_curve":validation,"architecture":architecture,
              "preservation_weight":float(cfg.get("preservation_weight",.15)),"samples":{k:len(v) for k,v in groups.items()},
              "peak_rss_raw":resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
              "gate_passed":candidate["eval"]<baseline["eval"] and candidate["control"]<=baseline["control"]+.05}

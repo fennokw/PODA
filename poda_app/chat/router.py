@@ -225,8 +225,12 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
     """
     resume_hint = None
     cognition=None
+    # Exact slash commands already specify their operation and use the filed
+    # task identity. They still resolve through the Brain, but do not need
+    # history inference, embedding/model probes, or cross-chat candidates.
+    exact_task_command = not ephemeral and not req.continuation_of and bool(re.fullmatch(r"/(?:taskdone|taskprogress\s+\d{1,7})",req.message.strip(),re.I))
     if not ephemeral and not req.continuation_of and req.session_id and req.use_memory and not req.practice:
-        cognition=await asyncio.to_thread(brain_context.resolve,req.message,commands.parse(req.message).message,req.session_id,use_memory=True,ephemeral=False,zone=unattended_timezone)
+        cognition=await asyncio.to_thread(brain_context.resolve,req.message,commands.parse(req.message).message,req.session_id,use_memory=not exact_task_command,ephemeral=False,zone=unattended_timezone,classify=not exact_task_command)
         selected=cognition.selected_objective_ids if cognition.resolved_intent=="resume" and not cognition.unresolved_references else None
         resume_hint = await asyncio.to_thread(brain_objectives.call, brain_objectives.resume_candidate, req.session_id, req.message,selected=selected)
         if resume_hint and cognition.unresolved_references:
@@ -261,7 +265,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
     # Resolve history before plugin/folder routing or any project mutation.
     if cognition is None:
         cognition = await asyncio.to_thread(brain_context.resolve, req.message, task_message, session_id,
-            use_memory=req.use_memory, ephemeral=ephemeral, zone=unattended_timezone, classify=not bool(req.practice or previous_proposal))
+            use_memory=req.use_memory and not exact_task_command, ephemeral=ephemeral, zone=unattended_timezone, classify=not bool(req.practice or previous_proposal or exact_task_command))
     refresh_hint=resume_hint if (resume_hint or {}).get("refresh_only") else ((previous_proposal or {}).get("plan") or {}).get("brain_refresh")
     if refresh_hint:
         cognition.refresh_only=True

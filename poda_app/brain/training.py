@@ -264,7 +264,9 @@ def next_job():
                             progress=json.loads(Path(cfg["progress"]).read_text())
                             db.execute("UPDATE brain_training_jobs SET progress_json=?,updated_at=? WHERE id=?",(json.dumps(progress),now(),job["id"]))
                         except (OSError,ValueError):pass
-                    if time.monotonic()-began>1800:raise RuntimeError("Training time budget exceeded")
+                    if time.monotonic()-began>1800:
+                        failure="worker_execution:timeout"
+                        raise RuntimeError("Training time budget exceeded")
                     time.sleep(1)
                 if proc.returncode!=0:
                     failure=worker_failure(cfg["failure"])

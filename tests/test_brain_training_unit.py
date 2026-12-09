@@ -42,4 +42,54 @@ class TrainingDiagnosticsTests(unittest.TestCase):
         finally:
             training_worker.stage("startup")
 
+class FrozenPrefixTests(unittest.TestCase):
+    def test_exact_forward_gradient_and_frozen_teacher(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("Optional numerical training dependency not installed")
+        from types import SimpleNamespace
+        torch.manual_seed(11)
+        class Layer(torch.nn.Module):
+            def __init__(self):
+                super().__init__();self.linear=torch.nn.Linear(4,4)
+            def forward(self,hidden_states,position_embeddings=None,**kwargs):
+                return hidden_states+self.linear(hidden_states)+position_embeddings[0]
+        class Model(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.model=torch.nn.Module()
+                self.model.layers=torch.nn.ModuleList([Layer(),Layer(),Layer()])
+                self.model.norm=torch.nn.LayerNorm(4)
+                self.emb=torch.nn.Embedding(12,4);self.lm_head=torch.nn.Linear(4,12)
+            def forward(self,input_ids,use_cache=False):
+                x=self.emb(input_ids)
+                pos=(torch.ones_like(x)*.01,)
+                for layer in self.model.layers:x=layer(x,position_embeddings=pos,use_cache=use_cache)
+                return SimpleNamespace(logits=self.lm_head(self.model.norm(x)))
+        model=Model().eval().requires_grad_(False)
+        x=torch.tensor([[1,2,3,4,5]]);labels=x.clone();labels[:,:3]=-100
+        cache=training_worker.FrozenPrefix(model,1,"cpu")
+        prepared,base=cache.prepare(x)
+        teacher=training_worker.teacher_log_probs(base,3)
+        self.assertIsNotNone(prepared);self.assertEqual(cache.verified,1)
+        model.model.layers[1].linear.weight.requires_grad_(True)
+        with torch.no_grad():model.model.layers[1].linear.weight.add_(.025)
+        def objective(logits):
+            return training_worker.shifted_loss(logits,labels,3)+.15*training_worker.preservation_loss(logits,teacher,3)
+        complete=objective(model(input_ids=x).logits)
+        complete.backward()
+        expected=model.model.layers[1].linear.weight.grad.clone()
+        model.zero_grad()
+        replay=objective(cache.logits(x,prepared))
+        replay.backward()
+        torch.testing.assert_close(complete,replay)
+        torch.testing.assert_close(expected,model.model.layers[1].linear.weight.grad)
+        self.assertIsNone(model.model.layers[0].linear.weight.grad)
+        self.assertGreater(cache.hits,0)
+        tiny=training_worker.FrozenPrefix(model,1,"cpu",budget=1)
+        prepared,base=tiny.prepare(x)
+        self.assertIsNone(prepared)
+        torch.testing.assert_close(tiny.logits(x,prepared),base)
+
 if __name__=="__main__":unittest.main()
