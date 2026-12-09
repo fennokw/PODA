@@ -28,17 +28,6 @@ def recent(session_id,exclude_message_id=None,max_messages=12,per_message=950):
 
 
 def for_request(session_id,exclude_message_id,query,work_discussion):
-    if not session_id or not work_discussion:
-        return recent(session_id,exclude_message_id)
-    with closing(connect()) as db:
-        latest=graph.recent(db,session_id,exclude_message_id,limit=24)
-        if sum(len(r["content"])+15 for r in latest)<=12000 and len(latest)<24:
-            return "\n\n".join(f'{r["role"]}: {r["content"]}' for r in reversed(latest) if r["role"] in {"user","assistant"}) or "[no previous turns in this discussion]"
-        recent_ids={r["id"] for r in latest[:8]}
-        earlier=[r for r in graph.lexical(db,query,session_id,exclude_message_id,limit=24) if r["id"] not in recent_ids][:5]
-    earlier.sort(key=lambda r:r["sequence_no"])
-    blocks=["Earlier excerpts from this Work Discussion:"] if earlier else []
-    blocks.extend(f'{r["role"]}: {r["content"][:740]}' for r in earlier)
-    blocks.append("Latest turns from this Work Discussion:")
-    blocks.extend(f'{r["role"]}: {r["content"][:950]}' for r in reversed(latest[:8]))
-    return "\n\n".join(blocks)
+    """Compatibility projection; selection belongs to the canonical resolver."""
+    from ..brain.context import resolve
+    return resolve(query,query,session_id or "",request_id=exclude_message_id,classify=False).prompt(6000)

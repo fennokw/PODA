@@ -1,0 +1,56 @@
+import unittest
+from unittest.mock import patch
+from poda_app.brain import routing,context
+from types import SimpleNamespace
+
+class RoutingTests(unittest.TestCase):
+    def resolution(self,message,**kw):
+        return context.Resolution(None,"s",message,message,"current",None,[],[],[],True,"fixture",**kw)
+    def test_capability_and_action_share_policy(self):
+        from poda_app.agent import gate
+        self.assertIs(gate.requested_action_intents,routing.requested_action_intents)
+        self.assertIs(gate.is_capability_query,routing.is_capability_query)
+        question=self.resolution("Can you write a file?")
+        route=routing.decide(question,question.original)
+        self.assertTrue(route.capability);self.assertFalse(route.plan_tools)
+        with self.assertRaises(ValueError):routing.decide(question,"Send an email")
+        action=self.resolution("Write test.py to my Desktop")
+        route=routing.decide(action,action.original)
+        self.assertIn("file_create",route.actions);self.assertTrue(route.plan_tools)
+        self.assertIn("folder grant",gate.unsupported_action_response(action.original,{},intents=route.actions))
+
+    def test_ambiguous_and_explicit_plugin(self):
+        res=self.resolution("What about those?",unresolved_references=["two possible targets"])
+        self.assertFalse(routing.decide(res,res.original,mail_history={"receipt_id":"old","args":{}}).mail_read)
+        res=self.resolution("Review my emails")
+        self.assertFalse(routing.decide(res,res.original,plugin="desktop",native=True).mail_read)
+        res=self.resolution("Review my emails")
+        self.assertTrue(routing.decide(res,res.original).mail_read)
+
+    def test_attachment_retry_respects_selected_evidence(self):
+        res=self.resolution("Try again",classification={"referents":["a"]})
+        res.evidence=[dict(id="b",role="user",stream_id="session:s",sequence_no=2,content="Create a file on my Desktop"),
+                      dict(id="a",role="user",stream_id="session:s",sequence_no=1,content="Give me a downloadable report.md")]
+        res.referents=[dict(type="experience",id="a",evidence_ids=["a"])]
+        self.assertEqual(routing.attachment_retry(res,res.original),res.evidence[1]["content"])
+        res.history_allowed=False
+        self.assertEqual(routing.attachment_retry(res,res.original),res.original)
+
+    def test_mail_history_requires_exact_selected_receipt(self):
+        import sqlite3
+        db=sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE action_receipts(id,session_id,tool,outcome,verification,args_json,started_at)")
+        db.execute("CREATE TABLE brain_dispatch_contracts(receipt_id,session_id,request_id,state)")
+        db.execute("INSERT INTO action_receipts VALUES('r','s','mail_search','succeeded','verified','{\"account_id\":\"school\"}','2026-12-01')")
+        db.execute("INSERT INTO brain_dispatch_contracts VALUES('r','s','a','dispatched')")
+        res=self.resolution("What did you find?")
+        res.evidence=[dict(id="a",role="user",stream_id="session:s",sequence_no=1,content="Review my emails")]
+        self.assertEqual(routing.prior_mail(db,res,res.original)["args"]["account_id"],"school")
+        res.evidence.append(dict(id="b",role="user",stream_id="session:s",sequence_no=2,content="Explain a theorem"))
+        self.assertEqual(routing.prior_mail(db,res,res.original),{})
+        res.classification={"referents":["a"]}
+        res.referents=[dict(type="experience",id="a")]
+        self.assertEqual(routing.prior_mail(db,res,res.original)["receipt_id"],"r")
+        res.session_id="other"
+        self.assertEqual(routing.prior_mail(db,res,res.original),{})

@@ -23,12 +23,12 @@ from ..runtime import config, inference, models, capability
 from ..scheduling import evidence as scheduling
 from ..runtime.db import connect, one, rows
 from ..memory import store, retrieval
-from ..brain import context as brain_context, objectives as brain_objectives
+from ..brain import context as brain_context, objectives as brain_objectives, routing as brain_routing
 from ..agent import gate, orchestrator, receipts, sandbox_files
 from ..agent.sandbox_router import download_file
 from ..project_manager import checklists
 from .prompt import build_system_prompt, tools_block
-from . import commands, discussions, learning, plugins, artifacts, inputs, mail_fulfillment, source_excerpts, working_context, diagnostics
+from . import commands, discussions, learning, plugins, artifacts, inputs, mail_fulfillment, source_excerpts, diagnostics
 
 router = APIRouter()
 _ARCHIVE_READY = "Your ZIP file is ready to download."
@@ -38,17 +38,7 @@ _ARCHIVE_FORMAT = {
               "required": ["filename", "content"], "additionalProperties": False},
 }
 
-def should_recall_memory(message: str, enabled: bool = True) -> bool:
-    """Skip personal recall for standalone live-data requests, but honor explicit history references."""
-    if not enabled:
-        return False
-    q = (message or "").lower()
-    historical = re.search(r"\b(remember|recall|previous|previously|last time|we discussed|you know about me|my preferences|from our chats|based on my history)\b", q)
-    if historical:
-        return True
-    live = re.search(r"\b(email|emails|e-mail|inbox|mailbox|unread|newsletter|notion|calendar|schedule|agenda|workload|tasks?|assignments?|deadlines?|time estimate|study plan|connected|connect to|capabilities|can you access|can you connect)\b", q)
-    return not bool(live)
-
+should_recall_memory = brain_context.should_recall
 
 
 class PracticeResponse(BaseModel):
@@ -232,7 +222,8 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
     if not ephemeral and not req.continuation_of and req.session_id and req.use_memory and not req.practice:
         cognition=await asyncio.to_thread(brain_context.resolve,req.message,commands.parse(req.message).message,req.session_id,use_memory=not exact_task_command,ephemeral=False,zone=unattended_timezone,classify=not exact_task_command)
         selected=cognition.selected_objective_ids if cognition.resolved_intent=="resume" and not cognition.unresolved_references else None
-        resume_hint = await asyncio.to_thread(brain_objectives.call, brain_objectives.resume_candidate, req.session_id, req.message,selected=selected)
+        if cognition.resolved_intent=="resume" or (not cognition.classification and brain_objectives.NATURAL_RESUME.search(req.message)):
+            resume_hint = await asyncio.to_thread(brain_objectives.call, brain_objectives.resume_candidate, req.session_id, req.message,selected=selected)
         if resume_hint and cognition.unresolved_references:
             resume_hint={"block":"The historical objective is ambiguous. Choose the exact unfinished goal; no action was repeated."}
         if resume_hint and resume_hint.get("proposal_id"):
@@ -275,7 +266,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
         cognition.operation_mode="read"
         cognition.required_state_refresh=True
         cognition.unresolved_references=[]
-    if not ephemeral and not previous_proposal and not resume_hint and cognition.unresolved_references and (cognition.operation_mode=="mutate" or gate.requested_action_intents(task_message)):
+    if not ephemeral and not previous_proposal and not resume_hint and brain_routing.action_block_required(cognition,task_message):
         resume_hint={"block":"I could not resolve the action target from the retained experience. Specify the exact target before I make changes."}
     if not ephemeral and not previous_proposal and not (resume_hint or {}).get("block"):
         task_message, selected_plugin = await asyncio.to_thread(plugins.resolve, task_message)
@@ -329,10 +320,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                          + "\nFor explicit task completion, deadline, or measurable progress requests, use project task tools with these IDs. "
                          "Only update progress from user-confirmed counts or verified work that satisfies the goal.")
     if not ephemeral and not previous_proposal and not input_files and req.session_id and artifacts.is_attachment_retry(req.message):
-        prior = await asyncio.to_thread(working_context.request_before_retry, session_id)
-        if (prior and artifacts.requested_name(prior) and not gate.is_capability_query(prior)
-                and not gate.requested_action_intents(prior)):
-            task_message = prior
+        task_message = brain_routing.attachment_retry(cognition,req.message)
     lineage = await asyncio.to_thread(orchestrator.workflow_lineage, previous_proposal) if req.resume_workflow else []
     previous_steps = [step for checkpoint in lineage
                       for step in (checkpoint["plan"].get("previous_steps") or []) +
@@ -365,7 +353,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
         objective_id=cognition.selected_objective_ids[0]
     if not ephemeral and previous_proposal and not objective_id:
         objective_id = await asyncio.to_thread(brain_objectives.call, brain_objectives.by_proposal, req.continuation_of)
-    if not ephemeral and not objective_id and task_message and user_message_id and not req.practice and not folder_reply and (native_requested or gate.requested_action_intents(task_message) or orchestrator.looks_like_tool_task(task_message)):
+    if not ephemeral and not objective_id and task_message and user_message_id and not req.practice and not folder_reply and (native_requested or brain_routing.requested_action_intents(task_message) or brain_routing.looks_like_tool_task(task_message)):
         objective_id = await asyncio.to_thread(brain_objectives.call, brain_objectives.begin, user_message_id, session_id)
     if objective_id:
         cognition.objective_id = objective_id
@@ -381,8 +369,9 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
     handled_reply = bool(folder_reply and not task_message)
     snapshot = {} if native_requested or handled_reply else await asyncio.to_thread(capability.sync_ledger)
     sandbox_target, recent_file = (False, None) if ephemeral or native_requested or handled_reply else await asyncio.to_thread(_sandbox_files_for_chat, task_message, session_id)
+    action_intents=brain_routing.requested_action_intents(task_message)
     blocked = None if schedule_review or native_requested else gate.unsupported_action_response(
-        task_message, snapshot, sandbox_target=sandbox_target or bool(input_files))
+        task_message, snapshot, sandbox_target=sandbox_target or bool(input_files),intents=action_intents)
     resume_archive = bool(req.resume_workflow and sandbox_checkpoint and previous_proposal["status"] == "executed"
                           and len(proposal_receipts) == len(steps)
                           and (artifacts.requested_name(task_message) or "").lower().endswith(".zip"))
@@ -400,14 +389,14 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
     markdown_export = bool(attachment and attachment.lower().endswith((".md", ".mmd")))
     mermaid_export = markdown_export and artifacts.is_mermaid_request(task_message)
     archive_export = bool(attachment and attachment.lower().endswith(".zip"))
-    from ..connectors import research
-    auto_web = bool(not native_requested and not selected_plugin and not exact_reexport and
-                    research.should_plan(task_message, explicit_plugin=discussion_mode=="research"))
-    separate_tools = native_requested or bool(selected_plugin) or auto_web or inputs.needs_separate_tools(
-        task_message, gate.requested_action_intents(task_message), uploaded=bool(input_files))
-    direct = (not ephemeral and not previous_proposal and not separate_tools
-              and (bool(input_files) or bool(archive_export and not sandbox_target)))
-    capability_reply = gate.capability_answer(snapshot) if (not native_requested and not handled_reply and gate.is_capability_query(req.message) and not blocked and not input_files) else None
+    decision=brain_routing.decide(cognition,task_message,native=native_requested,
+        plugin=selected_plugin.name if selected_plugin else None,discussion_mode=discussion_mode,
+        sandbox_target=sandbox_target,uploaded=bool(input_files),archive=archive_export,
+        exact_reexport=exact_reexport,ephemeral=ephemeral,previous=bool(previous_proposal),
+        resume=req.resume_workflow,practice=bool(req.practice),mail_history=cognition.mail_history,
+        folder_progress=bool(folder_context and folder_context["task_id"] and re.search(r"\b(finished|completed|progress|check off|mark done|mark complete|out of)\b",task_message,re.I)))
+    auto_web,separate_tools,direct=decision.web,decision.separate_tools,decision.direct
+    capability_reply = gate.capability_answer(snapshot) if (not native_requested and not handled_reply and decision.capability and not blocked and not input_files) else None
     mode = "advanced" if req.mode == "auto" and (archive_export or input_files) else req.mode
 
     activity: list[dict] = []
@@ -636,9 +625,9 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
         # Read-only mail requests are fulfilled by PODA itself, not deferred as
         # a promise in model prose. Success/failure comes from the tool receipt.
         mail_selected = not selected_plugin or selected_plugin.name == "mail"
-        if mail_selected and not req.practice and not input_files and not schedule_review and not attachment and not previous_proposal and snapshot.get("email", {}).get("can_read") and not (ephemeral and len(unattended_mail_accounts or [])>1) and mail_fulfillment.is_mail_request(task_message, session_id):
+        if mail_selected and not req.practice and not input_files and not schedule_review and not attachment and not previous_proposal and snapshot.get("email", {}).get("can_read") and not (ephemeral and len(unattended_mail_accounts or [])>1) and decision.mail_read:
             yield frame("status", {"message": "searching_mail", "model": "PODA mail tools"})
-            params, executed, summary = await asyncio.to_thread(mail_fulfillment.fulfill, task_message, session_id, (unattended_mail_accounts or [None])[0] if ephemeral else None)
+            params, executed, summary = await asyncio.to_thread(mail_fulfillment.fulfill, task_message, session_id, (unattended_mail_accounts or [None])[0] if ephemeral else None,previous=cognition.mail_history.get("args"))
             receipt = executed.get("receipt") or {}
             yield frame("tool", {"name": "mail_search",
                                "args_summary": f"date={params.get('start_date')}..{params.get('end_date')}",
@@ -680,10 +669,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                 daily_context += "\n" + recovered
         if previous_proposal:
             receipts_block = "\n" + await asyncio.to_thread(orchestrator.receipts_block, req.continuation_of, lineage or None) + "\n"
-        if req.resume_workflow or (not direct and not previous_proposal and orchestrator.tool_prerequisites_exist(snapshot)
-                                   and (native_requested or selected_plugin or auto_web or discussion_mode in {"build", "research"} or sandbox_target or orchestrator.looks_like_tool_task(task_message)
-                                        or re.search(r"\b(?:click|window|type into|minimi[sz]e|accessibility)\b",task_message,re.I)
-                                        or (folder_context and folder_context["task_id"] and re.search(r"\b(finished|completed|progress|check off|mark done|mark complete|out of)\b", task_message, re.I)))):
+        if req.resume_workflow or (decision.plan_tools and orchestrator.tool_prerequisites_exist(snapshot)):
             yield frame("status", {"message": "planning_tools", "model": model})
             recalled_ctx = cognition.prompt(max_chars=3500, recalled=recalled)
             # Collect actual mail evidence for read-then-write workflows before
@@ -737,7 +723,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                 else:
                     schedule_result["errors"].append("Connected mail read access is unavailable.")
             elif (ephemeral and snapshot.get("email", {}).get("can_read") and len(unattended_mail_accounts or []) > 1
-                    and (mail_fulfillment.is_mail_request(task_message) or mail_fulfillment.is_compound_request(task_message))):
+                    and (decision.mail_read or decision.mail_compound)):
                 # Search every chosen account, not just the default; preserve provenance.
                 for account_id in unattended_mail_accounts or []:
                     params, mail_run, summary = await asyncio.to_thread(
@@ -748,11 +734,11 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                                                  {"error":data.get("error")},default=str)[:max(450, 10000 // len(unattended_mail_accounts))] +
                                       "\nSUMMARY: " + summary[:450])
                 yield frame("status",{"message":"searched_all_selected_mail_accounts"})
-            elif mail_selected and not previous_proposal and snapshot.get("email", {}).get("can_read") and mail_fulfillment.is_compound_request(task_message) and len(unattended_mail_accounts or []) <= 1:
+            elif mail_selected and not previous_proposal and snapshot.get("email", {}).get("can_read") and decision.mail_compound and len(unattended_mail_accounts or []) <= 1:
                 yield frame("status", {"message":"searching_mail_for_followup_actions","model":"PODA mail tools"})
                 params, mail_run, summary = await asyncio.to_thread(
-                    mail_fulfillment.fulfill, req.message, session_id,
-                    (unattended_mail_accounts or [None])[0] if ephemeral else None)
+                    mail_fulfillment.fulfill, task_message, session_id,
+                    (unattended_mail_accounts or [None])[0] if ephemeral else None,previous=cognition.mail_history.get("args"))
                 receipt = mail_run.get("receipt") or {}
                 yield frame("tool", {"name":"mail_search",
                                   "args_summary":f"date={params.get('start_date')}..{params.get('end_date')}",

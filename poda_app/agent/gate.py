@@ -11,89 +11,7 @@ from typing import Any
 
 from ..chat.artifacts import external_destination, requested_name
 
-CAPABILITY_PHRASES = [
-    "what can you access", "what do you have access", "do you have access", "are you connected", "what are you connected",
-    "calendar access", "file access", "your capabilities", "capability ledger", "status report", "what can you do right now",
-    "what integrations", "which integrations", "are you able to access", "can you create a file", "can you make a file",
-    "can you write a file", "can you edit files", "can you change files", "can you read files", "can you run code",
-    "can you execute code", "can you code into a file", "can you save to my desktop", "can you write to my desktop",
-    "can you read my email", "can you read my inbox", "can you access my calendar", "what can you do with files",
-    "could you do with files", "what could you do", "what can you do", "which files can you", "what files can you",
-]
-
-# A message that names a concrete task object is a request, never a capability question — even if it starts with "Can you".
-_TASK_CUES = re.compile(
-    r"\b(give me|show me|tell me|summar|overview|list|find|look up|look at|check|read my latest|latest|recent|past (day|week|hour)|last (day|week|night|hour)|"
-    r"today|tonight|tomorrow|yesterday|this (week|morning|afternoon|evening)|next (week|month)|on (monday|tuesday|wednesday|thursday|friday|saturday|sunday)|"
-    r"at what time|what time|when is|due|deadline|assignment|homework|class(es)?|lecture|meeting|schedule for|events? (on|for|i have)|"
-    r"from [a-z0-9.]+@|@[a-z0-9.-]+\.[a-z]{2,}|gradescope|canvas|notion calendar|my notion|draft|reply to|send|archive|flag|unflag|mark)\b", re.I)
-_STRONG_TASK = re.compile(r"\b(give me|show me|tell me|summar\w*|overview|list( me| my| the)?|find|look up|look at|check my|read my|read the|latest|most recent|draft|reply|send|archive|flag|unflag|mark|at what time|what time|when is|when are|what('s| is) on|what do i have)\b", re.I)
-_ABILITY_SHAPE = re.compile(
-    r"^\s*(what|which|do|does|are|is|can|could|would|how)\b.{0,40}\byou\b.{0,30}\b(access|connected|capab|able to|allowed|permission|can do|able)\b|"
-    r"^\s*(can|could|are you able to|do you know how to|would you be able to)\s+you?\s*(read|see|access|open|edit|create|write|run|execute|send|modify|reach)\b[^?]{0,40}\?\s*$", re.I)
-
-_INFORMATIONAL_OPENERS = re.compile(r"^\s*(what|which|could|can|would|are|is|do|does|how)\b", re.I)
-_IMPERATIVE_FILE = re.compile(r"\b(create|make|write|save|put|export|generate|add)\b.{0,80}\b(file|folder|\.py|\.txt|\.md|\.json|\.js|\.html|\.csv|desktop|documents)\b", re.I | re.S)
-_IMPERATIVE_EDIT = re.compile(r"\b(edit|change|modify|update|replace|rename|move|refactor|fix)\b.{0,80}\b(file|folder|\.py|\.txt|\.md|\.json|\.js|\.html|\.csv|desktop|documents|/users/|~/)", re.I | re.S)
-_IMPERATIVE_READ = re.compile(r"\b(read|open|inspect|look at|scan|list|show me|search)\b.{0,80}\b(file|folder|directory|\.py|\.txt|\.md|\.json|desktop|documents|/users/|~/)", re.I | re.S)
-_IMPERATIVE_DELETE = re.compile(r"\b(delete|remove|trash|erase)\b.{0,60}\b(file|folder|\.py|\.txt|\.md|\.json|desktop|documents)\b", re.I | re.S)
-
-
-def is_capability_query(text: str) -> bool:
-    """True only for questions ABOUT PODA's abilities. Any concrete task object (a date, an account, 'give me an overview',
-    'latest email', 'events tomorrow') makes it a request that must be served, not answered with the ledger."""
-    lower = " ".join((text or "").lower().split())
-    if not lower:
-        return False
-    strong_task = _STRONG_TASK.search(lower)
-    if requested_name(text) and not lower.startswith(("what ", "how ", "can you create a file?", "can you make a file?", "can you write a file?")):
-        return False
-    if any(p in lower for p in CAPABILITY_PHRASES) and not strong_task:
-        return True
-    if _TASK_CUES.search(lower):
-        return False
-    return bool(_ABILITY_SHAPE.search(lower)) and len(lower.split()) <= 14
-
-
-def requested_action_intents(text: str) -> set[str]:
-    lower = " ".join((text or "").lower().split())
-    intents: set[str] = set()
-    informational = bool(_INFORMATIONAL_OPENERS.match(lower)) and "?" in lower and not re.search(r"\b(please|now|go ahead)\b", lower)
-    if informational or is_capability_query(lower):
-        return intents  # questions about ability are not requests to act
-    # Domain-aware dispatch: "move those emails to a folder" is a mailbox
-    # operation, NOT an edit of files on the user's Desktop. Generic "file"
-    # mentions alone are never proof of a filesystem side effect.
-    mail_object = bool(re.search(r"\b(e-?mails?|inbox|mailbox|messages? from|senders?|subjects?)\b", lower))
-    local_object = bool(re.search(r"\b(desktop|finder|filesystem|local files?|computer files?|disk|hard drive|source code|directory)\b|(?:~/|/users/)[^\s]+|\b[\w.-]+\.(?:py|txt|md|json|js|csv|pdf)\b", lower))
-    route_to_mail = mail_object and not local_object
-    chat_download = bool(requested_name(text))
-    if not route_to_mail and _IMPERATIVE_FILE.search(lower) and (external_destination(lower) or (not chat_download and re.search(r"\b(?:folder|directory)\b", lower))):
-        # Chat downloads are separate from writes to user-selected paths.
-        intents.add("file_create")
-    if not route_to_mail and _IMPERATIVE_EDIT.search(lower):
-        intents.add("file_edit")
-    if not route_to_mail and (not chat_download or local_object) and _IMPERATIVE_READ.search(lower):
-        intents.add("file_read")
-    if not route_to_mail and _IMPERATIVE_DELETE.search(lower):
-        intents.add("file_delete")
-    if any(t in lower for t in ["run this code", "execute this code", "run the script", "execute the script", "run python", "execute python", "run this file", "run the tests", "run pytest"]):
-        intents.add("code_execute")
-    if any(t in lower for t in ["send an email", "send email", "email them", "reply to", "forward this email"]):
-        intents.add("email_send")
-    if (mail_object and re.search(r"\b(move|mark|archive|label|flag|unflag|delete|trash|organize|sort)\b", lower)
-            or any(t in lower for t in ["archive the email", "delete the email", "label the email", "mark as read", "move the email"])):
-        intents.add("email_modify")
-    if any(t in lower for t in ["read my email", "read my inbox", "check my inbox", "search my email", "search my inbox"]):
-        intents.add("email_read")
-    calendar_destination = re.search(r"\b(?:to|in|on|into)\s+(?:my |the )?(?:notion|calendar|to[- ]?do list)\b", lower)
-    if ((not chat_download or calendar_destination) and re.search(r"\b(add|put|schedule|create|book)\b.{0,40}\b(calendar|notion|to[- ]?do list|event)\b", lower)
-            or any(t in lower for t in ["create a calendar event", "create a notion page", "add a task to notion", "mark it done in notion", "update the notion page"])):
-        intents.add("calendar_write")
-    if any(t in lower for t in ["read my calendar", "check my calendar", "what's on my calendar", "what is on my calendar", "what's in my notion", "what is in my notion"]):
-        intents.add("calendar_read")
-    return intents
-
+from ..brain.routing import is_capability_query, requested_action_intents
 
 def extract_path_hint(text: str) -> str | None:
     m = re.search(r"((?:~|/Users)/[^\s'\"`]+)", text)
@@ -114,9 +32,9 @@ def extract_filename_hint(text: str) -> str | None:
     return m.group(1).strip() if m else None
 
 
-def unsupported_action_response(message: str, cap: dict[str, Any], *, sandbox_target: bool = False) -> str | None:
+def unsupported_action_response(message: str, cap: dict[str, Any], *, sandbox_target: bool = False, intents=None) -> str | None:
     """Return a truthful blocker when a requested side effect has no real tool behind it. None means proceed."""
-    intents = requested_action_intents(message)
+    intents = requested_action_intents(message) if intents is None else set(intents)
     if sandbox_target and not external_destination(message):
         intents -= {"file_create", "file_edit", "file_read"}
     if not intents:
@@ -182,7 +100,7 @@ def capability_answer(cap: dict[str, Any]) -> str:
                      f"schema mapping {'saved' if notion.get('mapping_active') else 'not saved'}. The token stays in the operating system credential store.")
     else:
         lines.append("- **Calendar:** not connected. I can extract event candidates from text but cannot read or write your Notion database.")
-    lines.append(f"- **Memory:** local second brain with {cap['memory']['memory_nodes']} memory nodes; encrypted at rest: {'yes' if cap['memory'].get('encrypted_at_rest') else 'no'}. Every chat turn I can recall is a visible node in the Memory Web.")
+    lines.append(f"- **Memory:** local Single Brain with {cap['memory']['memory_nodes']} memory nodes; encrypted at rest: {'yes' if cap['memory'].get('encrypted_at_rest') else 'no'}. Every chat turn I can recall is a visible node in the Memory Web.")
     lines.append(f"- **Projects:** priority engine active with {cap['projects']['projects_tracked']} tracked projects.")
     lines.append(f"- **Network:** local-only. Offline mode {'on' if cap.get('offline_mode') else 'off'}; connector traffic uses per-service host allowlists; no cloud models or telemetry.")
     return "\n".join(lines)

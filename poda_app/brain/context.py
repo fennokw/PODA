@@ -97,6 +97,9 @@ class Resolution:
     # Request-local receipted native name observations, never persisted as
     # a permission or reused across requests/continuations.
     native_preflight: dict = field(default_factory=dict, repr=False)
+    history_allowed: bool = True
+    route: object | None = None
+    mail_history: dict = field(default_factory=dict, repr=False)
 
     def recall(self, provider, limit=12, **options):
         """Use this resolution's exact evidence as semantic activation seeds.
@@ -123,6 +126,7 @@ class Resolution:
                 "procedure_ids":[p["id"] for p in self.procedures or []],"activated_nodes":self.activated_nodes,
                 "active_adapter":self.active_adapter,"prompt_budget":self.prompt_budget,"goal_policy":self.goal_policy,
                 "reference_sources":[{"source":r["source"],"id":r["id"]} for r in self.references],
+                "route":vars(self.route) if self.route else None,
                 "semantic_nodes":[{"id":r.get("id"),"score":r.get("score"),"source_message_id":r.get("source_message_id"),"response_message_id":r.get("response_message_id"),"factors":r.get("factors",{})} for r in (self.semantic or {}).get("results",[])[:14]],
                 "receipt_ids":[r["id"] for p in self.objectives for r in p["receipts"]],
                 "requires_state_refresh":self.required_state_refresh or self.intent=="resume",
@@ -135,6 +139,8 @@ class Resolution:
         entries=[]
         if self.referents or self.selected_objective_ids or self.target_label or self.unresolved_references:
             entries.append(json.dumps({"resolved_intent":self.resolved_intent,"mode":self.operation_mode,"referents":self.referents,"objectives":self.selected_objective_ids,"constraints":self.constraints,"lookup_label":self.target_label,"unresolved":self.unresolved_references,"refresh":self.required_state_refresh},ensure_ascii=False))
+        if self.route:
+            entries.append(json.dumps({"resolved_route":vars(self.route),"rule":"Use this routing and selected scope; never reinterpret history as a new command."},ensure_ascii=False))
         if self.goal_policy:
             entries.append(json.dumps({"objective_policy":self.goal_policy,"rule":"Verify all sealed criteria using fresh authorized reads; do not repeat uncertain mutations."},ensure_ascii=False))
         if self.time_scope:
@@ -239,7 +245,7 @@ def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=T
                     if row:procedures.append(dict(row))
     return Resolution(request_id,session_id,original,query,intent,scope,evidence,objectives,users,
                       should_recall(query,use_memory) and not scope and not ephemeral,
-                      "temporal+chronological" if scope else ("embedding+lexical+chronological" if vector_used else "lexical+chronological"), (perf_counter()-start)*1000, procedures=procedures,activated_nodes=activated)
+                      "temporal+chronological" if scope else ("embedding+lexical+chronological" if vector_used else "lexical+chronological"), (perf_counter()-start)*1000, procedures=procedures,activated_nodes=activated,history_allowed=bool(use_memory and not ephemeral))
 
 
 def resolve(original,query,session_id,*, classify=True, **kwargs):
@@ -288,7 +294,9 @@ def resolve(original,query,session_id,*, classify=True, **kwargs):
     with closing(connect()) as db:
         allowed=kwargs.get('use_memory',True) and not kwargs.get('ephemeral')
         finalize(db,result,allow_history=allowed)
+        from .routing import prior_mail
         if allowed:
+            result.mail_history=prior_mail(db,result,query)
             from .references import collect
             result.references=collect(db,query,session_id)
     return result

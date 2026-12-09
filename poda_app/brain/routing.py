@@ -1,0 +1,209 @@
+"""Single Brain request-routing policy. No tool execution or permission grants.
+
+Deterministic cues are compatibility inputs to the authoritative Resolution.
+Chat consumes a single immutable routing decision after explicit UI controls
+and attachment preprocessing; provider handlers consume its selected scope.
+"""
+from dataclasses import dataclass
+from contextlib import closing
+import json
+import re
+from ..chat.artifacts import external_destination, requested_name
+
+CAPABILITY_PHRASES = [
+    "what can you access", "what do you have access", "do you have access", "are you connected", "what are you connected",
+    "calendar access", "file access", "your capabilities", "capability ledger", "status report", "what can you do right now",
+    "what integrations", "which integrations", "are you able to access", "can you create a file", "can you make a file",
+    "can you write a file", "can you edit files", "can you change files", "can you read files", "can you run code",
+    "can you execute code", "can you code into a file", "can you save to my desktop", "can you write to my desktop",
+    "can you read my email", "can you read my inbox", "can you access my calendar", "what can you do with files",
+    "could you do with files", "what could you do", "what can you do", "which files can you", "what files can you",
+]
+
+# A message that names a concrete task object is a request, never a capability question — even if it starts with "Can you".
+_TASK_CUES = re.compile(
+    r"\b(give me|show me|tell me|summar|overview|list|find|look up|look at|check|read my latest|latest|recent|past (day|week|hour)|last (day|week|night|hour)|"
+    r"today|tonight|tomorrow|yesterday|this (week|morning|afternoon|evening)|next (week|month)|on (monday|tuesday|wednesday|thursday|friday|saturday|sunday)|"
+    r"at what time|what time|when is|due|deadline|assignment|homework|class(es)?|lecture|meeting|schedule for|events? (on|for|i have)|"
+    r"from [a-z0-9.]+@|@[a-z0-9.-]+\.[a-z]{2,}|gradescope|canvas|notion calendar|my notion|draft|reply to|send|archive|flag|unflag|mark)\b", re.I)
+_STRONG_TASK = re.compile(r"\b(give me|show me|tell me|summar\w*|overview|list( me| my| the)?|find|look up|look at|check my|read my|read the|latest|most recent|draft|reply|send|archive|flag|unflag|mark|at what time|what time|when is|when are|what('s| is) on|what do i have)\b", re.I)
+_ABILITY_SHAPE = re.compile(
+    r"^\s*(what|which|do|does|are|is|can|could|would|how)\b.{0,40}\byou\b.{0,30}\b(access|connected|capab|able to|allowed|permission|can do|able)\b|"
+    r"^\s*(can|could|are you able to|do you know how to|would you be able to)\s+you?\s*(read|see|access|open|edit|create|write|run|execute|send|modify|reach)\b[^?]{0,40}\?\s*$", re.I)
+
+_INFORMATIONAL_OPENERS = re.compile(r"^\s*(what|which|could|can|would|are|is|do|does|how)\b", re.I)
+_IMPERATIVE_FILE = re.compile(r"\b(create|make|write|save|put|export|generate|add)\b.{0,80}\b(file|folder|\.py|\.txt|\.md|\.json|\.js|\.html|\.csv|desktop|documents)\b", re.I | re.S)
+_IMPERATIVE_EDIT = re.compile(r"\b(edit|change|modify|update|replace|rename|move|refactor|fix)\b.{0,80}\b(file|folder|\.py|\.txt|\.md|\.json|\.js|\.html|\.csv|desktop|documents|/users/|~/)", re.I | re.S)
+_IMPERATIVE_READ = re.compile(r"\b(read|open|inspect|look at|scan|list|show me|search)\b.{0,80}\b(file|folder|directory|\.py|\.txt|\.md|\.json|desktop|documents|/users/|~/)", re.I | re.S)
+_IMPERATIVE_DELETE = re.compile(r"\b(delete|remove|trash|erase)\b.{0,60}\b(file|folder|\.py|\.txt|\.md|\.json|desktop|documents)\b", re.I | re.S)
+
+
+def is_capability_query(text: str) -> bool:
+    """True only for questions ABOUT PODA's abilities. Any concrete task object (a date, an account, 'give me an overview',
+    'latest email', 'events tomorrow') makes it a request that must be served, not answered with the ledger."""
+    lower = " ".join((text or "").lower().split())
+    if not lower:
+        return False
+    strong_task = _STRONG_TASK.search(lower)
+    if requested_name(text) and not lower.startswith(("what ", "how ", "can you create a file?", "can you make a file?", "can you write a file?")):
+        return False
+    if any(p in lower for p in CAPABILITY_PHRASES) and not strong_task:
+        return True
+    if _TASK_CUES.search(lower):
+        return False
+    return bool(_ABILITY_SHAPE.search(lower)) and len(lower.split()) <= 14
+
+
+def requested_action_intents(text: str) -> set[str]:
+    lower = " ".join((text or "").lower().split())
+    intents: set[str] = set()
+    informational = bool(_INFORMATIONAL_OPENERS.match(lower)) and "?" in lower and not re.search(r"\b(please|now|go ahead)\b", lower)
+    if informational or is_capability_query(lower):
+        return intents  # questions about ability are not requests to act
+    # Domain-aware dispatch: "move those emails to a folder" is a mailbox
+    # operation, NOT an edit of files on the user's Desktop. Generic "file"
+    # mentions alone are never proof of a filesystem side effect.
+    mail_object = bool(re.search(r"\b(e-?mails?|inbox|mailbox|messages? from|senders?|subjects?)\b", lower))
+    local_object = bool(re.search(r"\b(desktop|finder|filesystem|local files?|computer files?|disk|hard drive|source code|directory)\b|(?:~/|/users/)[^\s]+|\b[\w.-]+\.(?:py|txt|md|json|js|csv|pdf)\b", lower))
+    route_to_mail = mail_object and not local_object
+    chat_download = bool(requested_name(text))
+    if not route_to_mail and _IMPERATIVE_FILE.search(lower) and (external_destination(lower) or (not chat_download and re.search(r"\b(?:folder|directory)\b", lower))):
+        # Chat downloads are separate from writes to user-selected paths.
+        intents.add("file_create")
+    if not route_to_mail and _IMPERATIVE_EDIT.search(lower):
+        intents.add("file_edit")
+    if not route_to_mail and (not chat_download or local_object) and _IMPERATIVE_READ.search(lower):
+        intents.add("file_read")
+    if not route_to_mail and _IMPERATIVE_DELETE.search(lower):
+        intents.add("file_delete")
+    if any(t in lower for t in ["run this code", "execute this code", "run the script", "execute the script", "run python", "execute python", "run this file", "run the tests", "run pytest"]):
+        intents.add("code_execute")
+    if any(t in lower for t in ["send an email", "send email", "email them", "reply to", "forward this email"]):
+        intents.add("email_send")
+    if (mail_object and re.search(r"\b(move|mark|archive|label|flag|unflag|delete|trash|organize|sort)\b", lower)
+            or any(t in lower for t in ["archive the email", "delete the email", "label the email", "mark as read", "move the email"])):
+        intents.add("email_modify")
+    if any(t in lower for t in ["read my email", "read my inbox", "check my inbox", "search my email", "search my inbox"]):
+        intents.add("email_read")
+    calendar_destination = re.search(r"\b(?:to|in|on|into)\s+(?:my |the )?(?:notion|calendar|to[- ]?do list)\b", lower)
+    if ((not chat_download or calendar_destination) and re.search(r"\b(add|put|schedule|create|book)\b.{0,40}\b(calendar|notion|to[- ]?do list|event)\b", lower)
+            or any(t in lower for t in ["create a calendar event", "create a notion page", "add a task to notion", "mark it done in notion", "update the notion page"])):
+        intents.add("calendar_write")
+    if any(t in lower for t in ["read my calendar", "check my calendar", "what's on my calendar", "what is on my calendar", "what's in my notion", "what is in my notion"]):
+        intents.add("calendar_read")
+    return intents
+
+
+
+_ACTION_CUES = re.compile(r"\b(github|repository|repositories|web|online|file|folder|directory|desktop|documents|\.py|\.txt|\.md|\.json|\.js|\.html|\.csv|read|list|search|create|write|save|edit|change|modify|fix|refactor|run|execute|test|pytest|script|notion|calendar|to[- ]?do|remember|recall|earlier|previously|discuss(?:ed)?|talk(?:ed)?|mention(?:ed)?|remind|told|conversation|last time|what did (?:we|i) say|email|e-mail|inbox|mail|mailbox|message from|iMessage|text messages?|texts?|GroupMe|WhatsApp|Instagram|unread|newsletter|reply to|draft|flag|archive|schedule|agenda|events?|classes|class|lecture|recitation|assignment|homework|workload|projects?|tasks?|estimate|estimating|how long|time budget|study plan|due|deadline|exam|quiz|today|tonight|tomorrow|this week|next week|weekend|what do i have|what's on|every day|every morning|every afternoon|every evening|every weekday|daily update|daily brief|recurring|notify me)\b", re.I)
+
+def looks_like_tool_task(message):
+    return bool(_ACTION_CUES.search(message or "") or "https://" in (message or ""))
+
+MAIL_TOPIC = re.compile(r"\b(email|emails|e-mail|inbox|mailbox|messages|meeting requests?|schedule(?:d)? tasks?|follow[- ]?ups?|what should i (?:check|reply))\b", re.I)
+MAIL_ACTION = re.compile(r"\b(send|draft|reply to|forward|delete|archive|move|mark (?:as )?read|flag)\b", re.I)
+MAIL_SEARCH = re.compile(r"\b(search|find|look through|check|review|summari[sz]e|overview|anything|which|what|did you find|show|list|give|tell|identify|prioriti[sz]e|rank|top|most important)\b", re.I)
+FOLLOWUP = re.compile(r"\b(did you find|what did you find|any emails|anything i should|what about those|any results|did it find)\b", re.I)
+CROSS_APP_WRITE = re.compile(
+    r"\b(?:add|create|put|record|book|schedule|write|insert|update|move|change|sync|send)\b"
+    r".{0,160}\b(?:calendar|notion|event|meetings?|appointments?|tasks?|projects?)\b"
+    r"|\b(?:calendar|notion|events?)\b.{0,90}\b(?:add|create|update|sync|schedule)\b",
+    re.I | re.S,
+)
+
+def is_compound_request(message: str) -> bool:
+    """Keep read-only mail shortcut out of multi-stage read-then-write requests."""
+    return bool(MAIL_TOPIC.search(message or "") and CROSS_APP_WRITE.search(message or ""))
+
+
+def mail_read(message):
+    if re.search(r"\b(?:iMessage|text messages?|texts?|GroupMe|WhatsApp|Instagram)\b",message,re.I) and not re.search(r"\b(?:e-?mails?|inbox|mailbox)\b",message,re.I):
+        return False
+    return bool(not MAIL_ACTION.search(message) and not is_compound_request(message) and MAIL_TOPIC.search(message) and MAIL_SEARCH.search(message))
+
+def prior_mail(db,res,message):
+    """Select a prior receipted search only from applicable user evidence.
+    A generic follow-up after an unrelated question cannot revive stale mail.
+    """
+    if not res.history_allowed or res.unresolved_references or not FOLLOWUP.search(message):
+        return {}
+    rows=[x for x in res.evidence if x["role"]=="user" and x["stream_id"]=="session:"+res.session_id]
+    chosen={x["id"] for x in res.referents if x["type"]=="experience"}
+    if res.classification:
+        rows=[x for x in rows if x["id"] in chosen]
+    elif rows:
+        rows=[max(rows,key=lambda x:x["sequence_no"])]
+    if len(rows)!=1 or not (mail_read(rows[0]["content"]) or is_compound_request(rows[0]["content"]) or FOLLOWUP.search(rows[0]["content"])):
+        return {}
+    # Only a claimed successful dispatch for that exact source turn is
+    # eligible. Legacy/unbound receipts do not establish a referent.
+    row=db.execute("""SELECT r.id,r.args_json FROM action_receipts r
+      JOIN brain_dispatch_contracts d ON d.receipt_id=r.id
+      WHERE r.session_id=? AND d.session_id=? AND d.request_id=? AND d.state='dispatched'
+      AND r.tool='mail_search' AND r.outcome='succeeded' AND r.verification IS NOT NULL
+      ORDER BY r.started_at DESC LIMIT 1""",(res.session_id,res.session_id,rows[0]["id"])).fetchone()
+    if not row:return {}
+    try:args=json.loads(row[1])
+    except (TypeError,ValueError):return {}
+    if not isinstance(args,dict):return {}
+    return {"receipt_id":row[0],"event_id":rows[0]["id"],"args":args}
+
+def attachment_retry(res,message):
+    from ..chat import artifacts
+    if not res.history_allowed or res.unresolved_references or not artifacts.is_attachment_retry(message):return message
+    chosen={x["id"] for x in res.referents if x["type"]=="experience"}
+    candidates=[x for x in res.evidence if x["role"]=="user" and x["stream_id"]=="session:"+res.session_id and not artifacts.is_attachment_retry(x["content"])]
+    if res.classification:candidates=[x for x in candidates if x["id"] in chosen]
+    if not candidates:return message
+    prior=max(candidates,key=lambda x:x["sequence_no"])
+    text=prior["content"]
+    if requested_name(text) and not is_capability_query(text) and not requested_action_intents(text):
+        res.referents.append({"type":"experience","id":prior["id"],"evidence_ids":[prior["id"]]})
+        return text
+    return message
+
+@dataclass(frozen=True)
+class Route:
+    message:str
+    capability:bool
+    actions:tuple
+    tool_task:bool
+    mail_read:bool
+    mail_compound:bool
+    native:bool
+    web:bool
+    separate_tools:bool
+    direct:bool
+    plan_tools:bool
+    prior_mail_receipt:str|None=None
+
+def decide(res,message,*,native=False,plugin=None,discussion_mode="",sandbox_target=False,
+           uploaded=False,archive=False,exact_reexport=False,ephemeral=False,previous=False,
+           resume=False,practice=False,folder_progress=False,mail_history=None):
+    from ..chat import inputs
+    from ..connectors import research
+    if res.route is not None:raise ValueError("Request routing is already resolved")
+    actions=tuple(sorted(requested_action_intents(message)))
+    capability=is_capability_query(res.original)
+    # A semantic answer classification can inform a reference, but it
+    # cannot convert a current explicit request into an old action.
+    capability=capability and not actions and not plugin and not native
+    compound=is_compound_request(message)
+    mail=mail_read(message) or bool(mail_history and FOLLOWUP.search(message) and not MAIL_ACTION.search(message) and not compound)
+    if plugin and plugin!="mail":mail=compound=False
+    if res.unresolved_references:mail=compound=False
+    tool_task=looks_like_tool_task(message)
+    web=bool(not native and not plugin and not exact_reexport and research.should_plan(message,explicit_plugin=discussion_mode=="research"))
+    separate=bool(native or plugin or web or inputs.needs_separate_tools(message,set(actions),uploaded=uploaded))
+    direct=bool(not ephemeral and not previous and not separate and (uploaded or archive and not sandbox_target))
+    plan=bool(resume or (not direct and not previous and (native or plugin or web or discussion_mode in {"build","research"} or sandbox_target or tool_task or folder_progress or re.search(r"\b(?:click|window|type into|minimi[sz]e|accessibility)\b",message,re.I))))
+    if not message or capability or res.unresolved_references or practice:
+        plan=False
+        mail=False
+        compound=False
+    res.route=Route(message,capability,actions,tool_task,mail,compound,bool(native),web,separate,direct,plan,(mail_history or {}).get("receipt_id"))
+    res.query=message
+    return res.route
+
+def action_block_required(res,message):
+    return bool(res.unresolved_references and (res.operation_mode=="mutate" or requested_action_intents(message)))

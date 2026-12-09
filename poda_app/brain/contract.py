@@ -129,7 +129,12 @@ def native_followup(res,message,session,*,intent=None):
     if res.unresolved_references or res.operation_mode=="answer":
         return message
     from ..agent.native_routing import resolve_followup
-    resolved=resolve_followup(message,res.user_turns)
+    if not res.history_allowed:return message
+    turns=res.user_turns
+    if res.classification:
+        selected={r["id"] for r in res.referents if r["type"]=="experience"}
+        turns=[r["content"] for r in res.evidence if r["id"] in selected and r["role"]=="user" and r["stream_id"]=="session:"+session]
+    resolved=resolve_followup(message,turns)
     return resolved if resolved!=message and native_requested(res,resolved,session,intent=intent) else message
 
 

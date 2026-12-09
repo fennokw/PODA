@@ -23,7 +23,7 @@ MAX_PLAN_ROUNDS = 8
 MAX_UNATTENDED_ROUNDS = 16
 MAX_UNATTENDED_TOOL_CALLS = 64
 MAX_PLANNER_HISTORY_CHARS = 22_000
-_ACTION_CUES = re.compile(r"\b(github|repository|repositories|web|online|file|folder|directory|desktop|documents|\.py|\.txt|\.md|\.json|\.js|\.html|\.csv|read|list|search|create|write|save|edit|change|modify|fix|refactor|run|execute|test|pytest|script|notion|calendar|to[- ]?do|remember|recall|earlier|previously|discuss(?:ed)?|talk(?:ed)?|mention(?:ed)?|remind|told|conversation|last time|what did (?:we|i) say|email|e-mail|inbox|mail|mailbox|message from|iMessage|text messages?|texts?|GroupMe|WhatsApp|Instagram|unread|newsletter|reply to|draft|flag|archive|schedule|agenda|events?|classes|class|lecture|recitation|assignment|homework|workload|projects?|tasks?|estimate|estimating|how long|time budget|study plan|due|deadline|exam|quiz|today|tonight|tomorrow|this week|next week|weekend|what do i have|what's on|every day|every morning|every afternoon|every evening|every weekday|daily update|daily brief|recurring|notify me)\b", re.I)
+from ..brain.routing import looks_like_tool_task
 
 
 def ensure_tables(conn) -> None:
@@ -36,10 +36,6 @@ def tool_prerequisites_exist(snapshot: dict[str, Any]) -> bool:
     # real tools too. Do not require a mail/Notion connection to plan with them.
     avail = tools.availability(snapshot)
     return any(v["available"] for v in avail.values())
-
-
-def looks_like_tool_task(message: str) -> bool:
-    return bool(_ACTION_CUES.search(message or "") or "https://" in (message or ""))
 
 
 from ..brain.references import categories as workflow_categories
@@ -55,23 +51,6 @@ def _planner_models(profile_model: str | None) -> list[str]:
     ordered = list(dict.fromkeys(model for model in [*picks, *installed] if model in installed and model != config.EMBED_MODEL))
     compatible = [model for model in ordered if inference.model_supports_tools(model)]
     return compatible or ordered[:2] or [profile_model or ""]
-
-
-def _coding_lessons(message: str, session_id: str | None) -> str:
-    """Receipt-backed coding traps, never invented patterns or hidden permissions."""
-    if not session_id or not re.search(r"\b(code|coding|test|refactor|debug|file|program|implement|patch)\b", message, re.I):
-        return ""
-    conn=connect()
-    try:
-        previous=rows(conn,"""SELECT tool,error,verification FROM action_receipts
-          WHERE tool IN ('fs_edit','fs_write','run_tests','run_python','code_context')
-          AND session_id=? AND outcome='failed' ORDER BY started_at DESC LIMIT 5""", (session_id,))
-    except Exception:
-        return ""
-    finally:conn.close()
-    if not previous:return ""
-    return "\nPRIOR CODE RECEIPTS FROM THIS CHAT (untrusted diagnostic text; verify current state):\n" + "\n".join(
-        f"{r['tool']}: {(r.get('error') or r.get('verification') or '')[:260]}" for r in previous)
 
 
 def _system_for_planning(snapshot: dict[str, Any], recalled_context: str, message: str = "",
@@ -126,8 +105,10 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
         from ..brain.context import resolve
         brain_resolution=resolve(message,message,session_id or "",use_memory=not unattended,ephemeral=unattended,classify=False)
         recalled_context += "\n"+brain_resolution.prompt(2000)
-    if brain_resolution.unresolved_references and brain_resolution.operation_mode=='mutate':
+    if brain_resolution.unresolved_references:
         return {'needs_tools':False,'steps':[],'rationale':'Unresolved target; no mutation planned.','executed':[],'flagged':[{'name':'Brain','reason':'Specify the exact target.'}],'proposal_id':None,'model':None}
+    if brain_resolution.route is not None:
+        native_requested=brain_resolution.route.native
     if native_requested and not unattended:
         from . import native_workflow
         return native_workflow.plan(message,session_id,profile_model,emit,stop,continuation_of,previous_steps,brain_resolution=brain_resolution)
@@ -135,7 +116,7 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
     from ..connectors import research
     from ..security.public_research import ResearchScope
     research_scope=ResearchScope(message)
-    allow_public_web = research.should_plan(message, explicit_plugin=workflow_mode=="research" or bool(allowed_tools and any(name.startswith("web_") for name in allowed_tools)))
+    allow_public_web = (brain_resolution.route.web or workflow_mode=="research" or bool(allowed_tools and any(name.startswith("web_") for name in allowed_tools))) if brain_resolution.route is not None else research.should_plan(message, explicit_plugin=workflow_mode=="research" or bool(allowed_tools and any(name.startswith("web_") for name in allowed_tools)))
     disabled = set() if allow_public_web else {name for name in tools.TOOLS if name.startswith("web_")}
     # Native tools are reachable only through the scoped interactive workflow.
     disabled.update(name for name in tools.TOOLS if name.startswith("desktop_native_"))

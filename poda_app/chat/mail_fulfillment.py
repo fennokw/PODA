@@ -15,20 +15,7 @@ from ..runtime import inference, models
 from ..agent import tools
 from ..runtime.db import connect, rows
 
-MAIL_TOPIC = re.compile(r"\b(email|emails|e-mail|inbox|mailbox|messages|meeting requests?|schedule(?:d)? tasks?|follow[- ]?ups?|what should i (?:check|reply))\b", re.I)
-MAIL_ACTION = re.compile(r"\b(send|draft|reply to|forward|delete|archive|move|mark (?:as )?read|flag)\b", re.I)
-MAIL_SEARCH = re.compile(r"\b(search|find|look through|check|review|summari[sz]e|overview|anything|which|what|did you find|show|list|give|tell|identify|prioriti[sz]e|rank|top|most important)\b", re.I)
-FOLLOWUP = re.compile(r"\b(did you find|what did you find|any emails|anything i should|what about those|any results|did it find)\b", re.I)
-CROSS_APP_WRITE = re.compile(
-    r"\b(?:add|create|put|record|book|schedule|write|insert|update|move|change|sync|send)\b"
-    r".{0,160}\b(?:calendar|notion|event|meetings?|appointments?|tasks?|projects?)\b"
-    r"|\b(?:calendar|notion|events?)\b.{0,90}\b(?:add|create|update|sync|schedule)\b",
-    re.I | re.S,
-)
-
-def is_compound_request(message: str) -> bool:
-    """Keep read-only mail shortcut out of multi-stage read-then-write requests."""
-    return bool(MAIL_TOPIC.search(message or "") and CROSS_APP_WRITE.search(message or ""))
+from ..brain.routing import MAIL_TOPIC, MAIL_ACTION, MAIL_SEARCH, FOLLOWUP, CROSS_APP_WRITE, is_compound_request, mail_read
 
 TOPIC_CUES = {
     "meeting": ("meeting", "calendar invitation", "invite", "availability", "scheduling", "zoom"),
@@ -85,32 +72,9 @@ def _local_semantic_terms(message: str) -> list[str]:
         return []  # llama.cpp downtime must not break mail searching.
 
 
-def _previous_search(session_id: str | None) -> dict[str, Any]:
-    if not session_id:
-        return {}
-    db = connect()
-    try:
-        rec = rows(db, """SELECT args_json FROM action_receipts
-                          WHERE session_id=? AND tool='mail_search' AND outcome='succeeded'
-                          ORDER BY started_at DESC LIMIT 1""", (session_id,))
-    finally:
-        db.close()
-    if not rec:
-        return {}
-    try:
-        return json.loads(rec[0].get("args_json") or "{}")
-    except (ValueError, TypeError):
-        return {}
-
-
 def is_mail_request(message: str, session_id: str | None = None) -> bool:
-    if re.search(r"\b(?:iMessage|text messages?|texts?|GroupMe|WhatsApp|Instagram)\b", message, re.I) and not re.search(r"\b(?:e-?mails?|inbox|mailbox)\b", message, re.I):
-        return False
-    if MAIL_ACTION.search(message) or is_compound_request(message):
-        return False  # existing proposal/approval workflow owns write requests
-    if MAIL_TOPIC.search(message) and MAIL_SEARCH.search(message):
-        return True
-    return bool(FOLLOWUP.search(message) and _previous_search(session_id))
+    """Compatibility API for standalone current requests; history is Brain-owned."""
+    return mail_read(message)
 
 
 def _date_span(message: str, now: datetime) -> tuple[str | None, str | None]:
@@ -152,10 +116,10 @@ def _rolling_cutoff(message: str, now: datetime) -> datetime | None:
     return now - timedelta(days=min(count, 365))
 
 
-def parameters(message: str, session_id: str | None, now: datetime | None = None) -> dict[str, Any]:
+def parameters(message: str, session_id: str | None, now: datetime | None = None, *, previous=None) -> dict[str, Any]:
     now = now or datetime.now().astimezone()
     begin, end = _date_span(message, now)
-    previous = _previous_search(session_id) if FOLLOWUP.search(message) else {}
+    previous = (previous or {}) if FOLLOWUP.search(message) else {}
     if previous and not begin and not end:
         begin, end = previous.get("start_date"), previous.get("end_date")
     broad = bool(re.search(r"\b(all|anything|everything|past week|last week|this week|overview|brief|recent|important|should (?:check|look))\b", message, re.I))
@@ -171,7 +135,9 @@ def parameters(message: str, session_id: str | None, now: datetime | None = None
         related = (previous.get("related_terms") or [])[:7]
     params = {"query": query, "start_date": begin, "end_date": end,
               "related_terms": related, "limit": 80, "include_body": True}
-    if re.search(r"\binbox(?:es)?\b", message, re.I):
+    if previous.get("account_id"):
+        params["account_id"] = previous["account_id"]
+    if previous.get("inbox_only") or re.search(r"\binbox(?:es)?\b", message, re.I):
         params["inbox_only"] = True
     return params
 
@@ -329,8 +295,8 @@ def report(params: dict[str, Any], outcome: dict[str, Any]) -> str:
 
 
 def fulfill(message: str, session_id: str | None, account_id: str | None = None, *,
-            now: datetime | None = None, date_first: bool = False) -> tuple[dict[str, Any], dict[str, Any], str]:
-    params = parameters(message, session_id, now)
+            now: datetime | None = None, date_first: bool = False, previous=None) -> tuple[dict[str, Any], dict[str, Any], str]:
+    params = parameters(message, session_id, now, previous=previous)
     if date_first:
         params.update(query="", related_terms=[])
         if now and getattr(now.tzinfo, "key", None):
