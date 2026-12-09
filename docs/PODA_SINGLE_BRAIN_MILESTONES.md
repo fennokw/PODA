@@ -1,6 +1,6 @@
 # PODA Single Brain — implementation milestone tracker
 
-**Progress: 1 of 20 certified. Next: 2. Overall release: HOLD.**
+**Progress: 2 of 20 certified. Next: 3. Overall release: HOLD.**
 
 This tracker operationalizes the original Single Brain implementation specification and handoff; it does not supersede or narrow them. Keep existing implementation and independent security controls. Work on `feat/single-brain-core`; do not merge into main or deploy adapters without authorization.
 
@@ -13,8 +13,8 @@ On each continuation, complete the earliest unfinished milestone. Implement, int
 | Step | Scope | Acceptance criterion | Status |
 |---:|---|---|---|
 | 1 | Stable regression baseline | Architecture and integration gates pass; exact baseline recorded | PASS |
-| 2 | Real neural trainer | Actual F16 model yields a numerical adapter passing identity, training-loss and regression-loss gates | Next |
-| 3 | Adapter inference and quantization | F16 and Q4_K_M load, improve independent target behavior, preserve controls and support rollback | Pending |
+| 2 | Real neural trainer | Actual F16 model yields a numerical adapter passing identity, training-loss and regression-loss gates | PASS |
+| 3 | Adapter inference and quantization | F16 and Q4_K_M load, improve independent target behavior, preserve controls and support rollback | Next |
 | 4 | Unified chat/context/routing | Remove competing legacy cognitive policies; ambiguity and target selection tests pass | Pending |
 | 5 | Connector execution | Email, calendar, Notion, messaging and other external integration operations inherit validated cognitive contracts and independent authorization | Pending |
 | 6 | Native/local execution | Computer use, filesystem, software, GitHub, plugins and code execution have no known unbound execution, bypass or false success paths | Pending |
@@ -69,3 +69,42 @@ This measures indexed synthetic retrieval, not actual model reasoning or the pre
 The milestone 1 gates are satisfied. Consolidation and task commands retain existing security checks. No trainer settings or model acceptance thresholds changed. The earlier project-command timeout was not reproduced in isolation; redundant blocking probes were removed and the full integration gate now passes locally and on CI. The original specification remains unfulfilled as a whole. No live personal data, physical computer use, full current desktop packaging or actual model-learning acceptance is certified here.
 
 Proceed with milestone 2, starting from this baseline. Review the outstanding real-model run and preserve exact identity, loss and independent regression gates. Do not mark it complete on worker success alone.
+
+
+## Milestone 2 — PASS (2026-12-09)
+
+Starting revision: `42eefb4603c4e8500492f6daa4d47b949da60888`.
+
+Certified **code baseline**: `e6e0fe7049397e34e0a3190c1033023b661e20b9`. The certification commit restores this exact tested source tree (apart from this tracker). It is a forward commit, not a force push. The optional follow-up optimization at `f2bdf63b4c0fa841b1030a055825cf9461eb5867` remains in history; its 80-step qualification [48250970775](https://github.com/fennokw/PODA/actions/runs/48250970775) was still unqualified when inspected. No numerical improvement or failure is claimed for that experiment. Retain the already verified implementation rather than ship an unqualified change.
+
+### Implementation
+
+- Earlier Qwen mixed-precision runs encountered nonfinite gradients; subsequent full FP32/eager-attention run [48165256351](https://github.com/fennokw/PODA/actions/runs/48165256351) failed after approximately 31 minutes, consistent with the 30-minute worker deadline. Preserve full-precision Qwen gradients and reject nonfinite results.
+- Cache only the frozen decoder prefix and frozen teacher log probabilities. Capture real layer metadata (including causal masks and rotary data), compare replay against the full original forward before using it, and keep caches bounded to private job-local RAM. Fall back to full forward on an activation-cache budget miss. No model files or base weights are modified.
+- Add safe timeout classification, numerical forward/gradient parity regression tests, and a distinct training-only acceptance job. The full F16/Q4_K_M behavioral and sequential acceptance workflow and all original thresholds remain unchanged.
+- Repair the remaining intermittent project command regression: exact slash commands still resolve through the Brain and execute the existing authorized tool, but skip unnecessary model/history retrieval. A finite 15-second test polling deadline accommodates slow CI scheduling; the no-probe assertions and functional assertions remain. Three additional isolated repetitions passed locally.
+- Optional frozen-prefix parameter release and 80-step budget were experimentally tested with local numerical and integration checks. They are deliberately not included in the certified tree because a real-model result was not yet available. No user involvement is required for further evaluation.
+
+### Actual Qwen numerical results
+
+Pinned public checkpoint: Qwen/Qwen2.5-1.5B-Instruct, revision `fb163acb387a011a0cd205b259aa1b253299a05d`. Actual MPS, FP32 training, rank 8, 8 attention-output/MLP-down projections across the last four layers. Dataset: 12 reviewed training, 2 held-out, 2 loss-control examples; original synthetic prompts retained. No personal data.
+
+| Experiment | Held-out loss before / after | Control loss before / after | Selected step / budget | Worker elapsed | Numerical gate |
+|---|---:|---:|---:|---:|---|
+| F16 dedicated trainer qualification | 4.129266858 / 0.064840160 | 0.533534812 / 0.122765160 | 60 / 200 | 1179.960 s | PASS |
+| F16 full acceptance (first cycle) | 4.129266858 / 0.128073748 | 0.533534812 / 0.121734627 | 60 / 200 | 1077.416 s | PASS |
+| Q4_K_M full acceptance (first cycle) | 4.129266858 / 0.004563270 | 0.533534812 / 0.112507678 | 200 / 200 | 1232.908 s | PASS |
+
+The independent trainer-only job [48247934661](https://github.com/fennokw/PODA/actions/runs/48247934661) completed successfully, [report artifact 16258474907](https://github.com/fennokw/PODA/actions/runs/48247934661/artifacts/16258474907). Registered candidate `b5190ee88b834e3197960804fdd64790`, nonzero B norm 1.8847610646, A delta norm 4.2394073548. Exact source SHA256 `e22b149d84618d4085bf35bac9a21a7e50631e9a50a9db7e68da3800d0e51a66`, base F16 SHA256 `129b9ad1b1e225f7d60baa4c62560faf957fe1819ef52eda7343dd964cbf6999`, converter SHA256 `297502d115010e97b996e20dc9cdcfc90ee293df9b616259e5a646b64f410630`. Exact local reconversion verified; candidate left undeployed. Peak worker RSS reported 2,311,766,016 bytes; this is process RSS, not total unified-memory use. The dedicated and full F16 reports were downloaded and independently checked against the existing checkpoint verifier and loss inequalities. Both pass the unchanged condition: improved held-out loss and control loss at most baseline + 0.05.
+
+### Regression evidence on certified code
+
+- [Architecture and integration CI 48247934696](https://github.com/fennokw/PODA/actions/runs/48247934696): both passed. Local architecture 121 test executions and full integration 262 passed (one warning); local PyTorch numerical test ran, whereas optional dependency tests can be skipped on ordinary CI.
+- [macOS desktop CI 48247934547](https://github.com/fennokw/PODA/actions/runs/48247934547): complete signed packaging and launch, 5 packaged-backend smoke tests, 555 Python regression tests passed, 17 skipped, 8 subtests passed; frontend and Hindsight tests passed. [App build artifact 16258176966](https://github.com/fennokw/PODA/actions/runs/48247934547/artifacts/16258176966). This is a CI artifact, not a release or a personal-Mac test.
+- Local static inventory: 55 entries, zero violations within its scope. Separate synthetic causal-attention test: exact teacher-log-probability and adapted-gradient parity. Local synthetic timing showed 8.785 ms versus 2.546 ms median full versus cached forward/backward (20 paired repetitions); this is not Qwen throughput.
+
+### Explicit scope boundary / next milestone
+
+The full behavioral job [48247934521](https://github.com/fennokw/PODA/actions/runs/48247934521) did **not** pass. F16 and Q4_K_M both trained, verified the intended checkpoint, loaded an actual adapter, and improved independent target answers from 0/4 to 4/4; independent control answers went from 3/4 to 4/4 with zero regressions among originally correct cases. The baseline control floor requires 4/4, so both were correctly rejected. [F16 report](https://github.com/fennokw/PODA/actions/runs/48247934521/artifacts/16258629053), [Q4_K_M report](https://github.com/fennokw/PODA/actions/runs/48247934521/artifacts/16259740730). Do not weaken or silently replace this suite; resolve the baseline-control failure under Milestone 3, establish actual compatible inference and rollback, then continue the separate sequential retention gates. The observed single-cycle improvements are not universal generalization, a complete continual-learning result, or production deployment.
+
+Milestone 2's numerical acceptance requirements are met on the exact certified code. Milestones 3–20 remain open and `main` remains untouched.

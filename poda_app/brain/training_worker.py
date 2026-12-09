@@ -70,8 +70,6 @@ class FrozenPrefix:
         self.bytes=0
         self.hits=0
         self.verified=0
-        self.released_bytes=0
-        self.released=False
 
     def _copy(self,value,device,memo,usage=None):
         torch=self.torch
@@ -90,7 +88,6 @@ class FrozenPrefix:
         raise ValueError("Unsupported decoder metadata")
 
     def prepare(self,x):
-        if self.released:raise RuntimeError('Frozen prefix was released')
         torch=self.torch
         calls=[];handles=[];hidden=None
         def capture(module,args,kwargs):
@@ -127,33 +124,8 @@ class FrozenPrefix:
             hidden=result[0] if isinstance(result,tuple) else result
         return self.model.lm_head(self.model.model.norm(hidden))
 
-    def release_frozen(self,prepared):
-        """Drop unused frozen blocks only when every example is cached.
-
-        This affects the private in-memory training model only, never the
-        on-disk checkpoint. The output head retains its own weight reference,
-        including architectures with tied input/output embeddings.
-        """
-        if self.released:return self.released_bytes
-        if not prepared or any(item[0] is None for item in prepared.values()):return 0
-        torch=self.torch
-        import gc
-        def parameter_bytes():
-            return sum(v.numel()*v.element_size() for v in self.model.parameters())
-        before=parameter_bytes()
-        self.model.model.layers=torch.nn.ModuleList(self.layers)
-        if hasattr(self.model.model,"embed_tokens"):
-            self.model.model.embed_tokens=torch.nn.Identity()
-        self.released=True
-        self.released_bytes=before-parameter_bytes()
-        gc.collect()
-        if self.device=="mps":torch.mps.empty_cache()
-        return self.released_bytes
-
     def logits(self,x,cached):
-        if cached is None:
-            if self.released:raise RuntimeError("Uncached input after frozen-prefix release")
-            return self.model(input_ids=x,use_cache=False).logits
+        if cached is None:return self.model(input_ids=x,use_cache=False).logits
         self.hits+=1
         return self.forward(cached)
 
@@ -258,7 +230,6 @@ def run(job_path):
                         teacher_bytes+=teacher.numel()*teacher.element_size()
                 prepared[id(pair)]=(cached,teacher)
                 del reference
-    suffix.release_frozen(prepared)
     for _,adapted in adapters:adapted.enabled=True
     def logits(pair):
         return suffix.logits(pair[0],prepared[id(pair)][0])
@@ -331,7 +302,7 @@ def run(job_path):
     import resource
     metrics={"baseline":baseline,"candidate":candidate,"initial_loss":losses[0],"final_loss":losses[-1],
              "a_delta_norm":a_change,"b_norm":change,"rank":rank,"alpha":alpha,"layer":layer,"targets":[n for n,_ in adapters],"device":device,
-             "steps":cfg["steps"],"training_dtype":str(dtype),"prefix_cache":{"verified_examples":suffix.verified,"hits":suffix.hits,"bytes":suffix.bytes,"teacher_bytes":teacher_bytes,"frozen_parameter_bytes_released":suffix.released_bytes},"selected_step":best_step,"validation_curve":validation,"architecture":architecture,
+             "steps":cfg["steps"],"training_dtype":str(dtype),"prefix_cache":{"verified_examples":suffix.verified,"hits":suffix.hits,"bytes":suffix.bytes,"teacher_bytes":teacher_bytes},"selected_step":best_step,"validation_curve":validation,"architecture":architecture,
              "preservation_weight":float(cfg.get("preservation_weight",.15)),"samples":{k:len(v) for k,v in groups.items()},
              "peak_rss_raw":resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
              "gate_passed":candidate["eval"]<baseline["eval"] and candidate["control"]<=baseline["control"]+.05}

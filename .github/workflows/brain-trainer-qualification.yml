@@ -56,7 +56,7 @@ jobs:
           export PODA_TRAINING_CONVERTER="$RUNNER_TEMP/llama.cpp/convert_hf_to_gguf.py"
           export PODA_TRAINING_CONVERTER_SHA256="$(shasum -a 256 "$PODA_TRAINING_CONVERTER" | cut -d ' ' -f 1)"
           export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
-          python tools/brain_real_model_acceptance.py --source "$RUNNER_TEMP/public-model" --gguf "$RUNNER_TEMP/public-model-f16.gguf" --steps 80 --cycles 1 --training-only --report "$RUNNER_TEMP/brain-model-report.json"
+          python tools/brain_real_model_acceptance.py --source "$RUNNER_TEMP/public-model" --gguf "$RUNNER_TEMP/public-model-f16.gguf" --cycles 1 --training-only --report "$RUNNER_TEMP/brain-model-report.json"
       - uses: actions/upload-artifact@v6
         if: always()
         with:
