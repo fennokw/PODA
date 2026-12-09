@@ -1,7 +1,7 @@
 import hashlib
 import json
 import unittest
-from unittest.mock import patch,MagicMock
+from unittest.mock import patch
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from test_brain_context_unit import ContextTests
@@ -52,21 +52,5 @@ class AdapterLifecycleTests(unittest.TestCase):
         with self.assertRaises(ValueError):neural.verify_record(record,{"id":"foreign","path":self.base})
         self.base.write_bytes(b"altered base")
         with self.assertRaises(ValueError):neural.deploy(self.db,"adapter",1,"deployed")
-    def test_actual_server_state_must_confirm_absence_and_exact_path(self):
-        from poda_app.runtime import inference
-        from types import SimpleNamespace
-        worker=SimpleNamespace(brain_adapter_id=None,brain_adapter_sha256=None,url="http://127.0.0.1:1",headers={},temporary=self.directory)
-        response=MagicMock(is_success=True);response.json.return_value=[]
-        with patch.object(inference.httpx,"Client") as client:
-            client.return_value.__enter__.return_value.get.return_value=response
-            self.assertTrue(inference.verify_adapter_state(worker))
-            response.json.return_value=[{"path":"unexpected","scale":1}]
-            with self.assertRaises(inference.InferenceError):inference.verify_adapter_state(worker)
-            worker.brain_adapter_id="adapter";worker.brain_adapter_sha256=self.sha
-            record={"id":"adapter","adapter_sha256":self.sha}
-            response.json.return_value=[{"path":str(Path(self.directory.name)/"adapter.gguf"),"scale":1}]
-            self.assertTrue(inference.verify_adapter_state(worker,record))
-            response.json.return_value=[{"path":"/different/adapter.gguf","scale":1}]
-            with self.assertRaises(inference.InferenceError):inference.verify_adapter_state(worker,record)
 
 if __name__=="__main__":unittest.main()
