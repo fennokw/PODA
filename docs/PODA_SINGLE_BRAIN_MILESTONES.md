@@ -1,6 +1,6 @@
 # PODA Single Brain — implementation milestone tracker
 
-**Progress: 4 of 20 certified. Next: 5. Overall release: HOLD.**
+**Progress: 5 of 20 certified. Next: 6. Overall release: HOLD.**
 
 This tracker operationalizes the original Single Brain implementation specification and handoff; it does not supersede or narrow them. Keep existing implementation and independent security controls. Work on `feat/single-brain-core`; do not merge into main or deploy adapters without authorization.
 
@@ -16,8 +16,8 @@ On each continuation, complete the earliest unfinished milestone. Implement, int
 | 2 | Real neural trainer | Actual F16 model yields a numerical adapter passing identity, training-loss and regression-loss gates | PASS |
 | 3 | Adapter inference and quantization | F16 and Q4_K_M load, improve independent target behavior, preserve controls and support rollback | PASS — actual CPU lifecycle; Mac release verification outstanding |
 | 4 | Unified chat/context/routing | Remove competing legacy cognitive policies; ambiguity and target selection tests pass | PASS — canonical chat routing and expanded regressions |
-| 5 | Connector execution | Email, calendar, Notion, messaging and other external integration operations inherit validated cognitive contracts and independent authorization | Next |
-| 6 | Native/local execution | Computer use, filesystem, software, GitHub, plugins and code execution have no known unbound execution, bypass or false success paths | Pending |
+| 5 | Connector execution | Email, calendar, Notion, messaging and other external integration operations inherit validated cognitive contracts and independent authorization | PASS — exact provider claims, independent grants and connector regressions |
+| 6 | Native/local execution | Computer use, filesystem, software, GitHub, plugins and code execution have no known unbound execution, bypass or false success paths | Next |
 | 7 | Other cognitive entry points | Daily automations, projects, voice and remaining entry points consume unified brain; unattended permissions remain independent | Pending |
 | 8 | Persistent generalized planning | Complex requests become durable objectives, subgoals and actionable dependencies | Pending |
 | 9 | Autonomous progression | Multiple objectives progress with prioritization, resource arbitration and bounded replanning across failures and interruptions | Pending |
@@ -215,3 +215,25 @@ Start: `7e744d7125267ba9f1989afe4bb98af114017120`. Certified implementation: `91
 
 - [Mac lifecycle matrix 48375003738](https://github.com/fennokw/PODA/actions/runs/48375003738): the Q4_K_M job completed successfully; the F16 job was cancelled and is not certified. Current final-revision [desktop CI 48406631872](https://github.com/fennokw/PODA/actions/runs/48406631872) has not yet completed at this audit. These remain outstanding release requirements; do not infer a Mac F16 or complete packaging pass from the CPU lifecycle or Linux integration gates.
 - Overall release remains HOLD. Next: Milestone 5. `main` remains untouched.
+
+
+## Milestone 5 — PASS (2026-12-09): canonical connector execution
+
+Start: `373f62fce899d3a5a8a5532cf68bd69804b1ca4d`. Certified implementation: `4b567de8822663a93c694a850b49b15ecb563a6d`.
+
+### Implementation and audit
+
+- Calendar creation, editing, archiving and Notion default-field completion now claim typed cognitive provider receipts before mutation. A registered handler must match its exact approved parent, normalized arguments and pinned calendar destination; direct UI commands explicitly claim their own scope. Nested Notion implementations inherit the claim. Local calendar commits are re-read; Google write verification checks exact event identity and deletion readback.
+- Notion mapped proposals, generic page writes, connection-write probes, and project/Canvas task mirrors route through one-use provider claims. Durable wire records bind provider, method, path and payload hashes before dispatch. Raw Notion and Google Calendar writes refuse unclaimed requests; exact page/source identity and independent write grants are rechecked. Notion mutations are not automatically retried after uncertain network/provider errors. Setup probes use separate typed create and archive receipts, verify exact readback, and do not transfer verification to a newly selected source.
+- Native Mail/Outlook and Gmail mutations require an exact live parent or direct UI claim, including at their raw mutation entry. Account identity, permission, message/mailbox identity, action and materialized recipient/body are checked; Gmail reply recipients use actual headers instead of masked addresses. IMAP identities carry UIDVALIDITY, so old or unversioned UIDs cannot silently act on replacement messages. IMAP fallback moves require UIDPLUS and use targeted UID EXPUNGE, never global EXPUNGE. Native draft verification no longer substitutes an unrelated subject match; incomplete identity/acceptance is not a verified draft.
+- Messaging tools inherit the approved parent scope, including original body, exact provider and conversation. Daily delivery, remote commands, monitors and notifications use one-shot delegated occurrence claims and independently rechecked grants. Raw Apple and GroupMe sends refuse unclaimed calls. Unverified Apple submission is explicitly distinct from provider acceptance with an identifier; a parent tool cannot report success if a claimed child effect remains uncertain. Existing independent read grants and egress controls are retained.
+- Expanded the static execution inventory to flag raw Notion, mail and messaging mutation entry points outside reviewed boundaries. Added adversarial tests for raw calls, wrong provider/page/conversation, expired Gmail message identity, one-shot wire consumption and duplicate delegated delivery. Preserved project and mail bulk behavior with claimed child receipts.
+- Repaired an earlier full-desktop regression: memory pairing no longer falls back to an unrelated session, and legacy pairing maintains separate per-session candidates. Added a cross-session test. Isolated the existing global memory-coverage assertions into their own clean-profile test process in both CI suites; all original assertions and tests still run. Reserve the SQLite writer before message insert/FTS trigger compilation to address an observed intermittent first-write race. Historical already-mispaired legacy data repair and complete migration validation remain Milestones 12/18.
+
+### Exact-revision evidence
+
+- [Architecture and integration CI 48413526528](https://github.com/fennokw/PODA/actions/runs/48413526528) completed successfully on the certified implementation: **399 passed, 2 skipped, 0 failed** in the main integration invocation; **8 passed, 0 failed** in the independent memory-pairing invocation. Architecture and static inventory passed (zero reported violations). Tests include the original required suite plus calendar-provider, messaging, Notion calendar, and memory-pairing regressions.
+- Independent local reproduction from the exact CI source archive: 54 email/bulk/calendar/messaging tests passed; 76 mapped Notion/project/calendar tests passed. Five consecutive clean-profile runs of all eight memory-pairing tests passed after the FTS writer fix. These overlap with CI and are not additional unique test totals. A combined local invocation timed out; no success is claimed for that invocation. Earlier CI failures in messaging expectations and mixed-profile global memory assertions were corrected and rerun, not waived.
+- [Earlier macOS build 48409911907](https://github.com/fennokw/PODA/actions/runs/48409911907) failed its full regression suite on the pre-fix standalone-reply pairing defect. The current code addresses it and passes the isolated regression gate. [Final-revision macOS workflow 48413526394](https://github.com/fennokw/PODA/actions/runs/48413526394) was pending when inspected; do not claim a current full desktop pass. Mac F16 adapter lifecycle also remains outstanding. These are mandatory release gates.
+- No real personal mail, calendar, Notion, or messaging accounts were connected or mutated for these tests. Provider fixtures exercise the application boundary, not actual external account delivery or OS Automation permission. Static inventory covers its explicitly enumerated call patterns, not arbitrary dynamic execution.
+- This milestone certifies connector execution scope and regression coverage, not universal end-state verification. Full objective outcome/recovery and independently verified delivery, participant/readback semantics and uncertain-write recovery remain Milestone 10; GitHub/plugins/local/native execution remain Milestone 6; full unattended/project/voice entry-point integration remains Milestone 7. Overall release HOLD. Next: Milestone 6. `main` remains untouched.
