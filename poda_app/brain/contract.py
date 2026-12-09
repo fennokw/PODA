@@ -9,9 +9,13 @@ REFERENCE_APP=re.compile(r"\b(?:the (?:program|application|app|window)|same (?:p
 def finalize(db,res,allow_history=True):
     from . import objectives
     from ..agent import native_routing
+    from . import routing
     c=res.classification or {}
-    res.operation_mode=c.get("operation","unknown")
+    mode=routing.explicit_mode(res.query)
+    if routing.independent_instruction(res.query,mode):c={}
+    res.operation_mode=mode or c.get("operation","unknown")
     res.resolved_intent=c.get("intent",res.intent)
+    if mode=="answer" and routing.independent_instruction(res.query,mode):res.resolved_intent="answer"
     chosen=set(c.get("referents",[]))
     res.referents=[{"type":"experience","id":r["id"],"evidence_ids":[r["id"]]} for r in res.evidence if r["id"] in chosen]
     res.selected_objective_ids=[]
@@ -21,15 +25,18 @@ def finalize(db,res,allow_history=True):
     goals=[]
     if allow_history and db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_objectives'").fetchone():
         cross=bool(res.time_scope or any(row["id"] in chosen and row["stream_id"]!="session:"+res.session_id for row in res.evidence) or re.search(r"\b(?:another|other|previous) chat\b",res.original,re.I))
-        goals=objectives.list_goals(db,None if cross else res.session_id,active_only=True,limit=30)
+        goals=objectives.list_goals(db,None if cross else res.session_id,active_only=True,limit=100)
+        if res.time_scope:
+            goals=[g for g in goals if db.execute("""SELECT 1 FROM brain_objective_events l JOIN brain_events e ON e.id=l.event_id WHERE l.objective_id=? AND e.state!='deleted' AND julianday(e.occurred_at)>=julianday(?) AND julianday(e.occurred_at)<julianday(?) LIMIT 1""",(g["id"],*res.time_scope)).fetchone()]
         if chosen and res.resolved_intent in FOLLOWUP:
             for goal in goals:
                 linked={r[0] for r in db.execute("SELECT event_id FROM brain_objective_events WHERE objective_id=?",(goal["id"],))}
                 if linked&chosen:res.selected_objective_ids.append(goal["id"])
         if len(res.selected_objective_ids)>1:
             res.unresolved_references.append("multiple matching objectives")
-        if res.resolved_intent=="resume" and len(goals)==1 and not res.selected_objective_ids and not c.get("unresolved"):
-            res.selected_objective_ids=[goals[0]["id"]]
+        if res.resolved_intent=="resume" and not res.selected_objective_ids and not c.get("unresolved") and res.intent=="resume":
+            if len(goals)==1:res.selected_objective_ids=[goals[0]["id"]]
+            elif len(goals)>1:res.unresolved_references.append("multiple unfinished objectives")
     exact=objectives.explicit_selection(res.original) if allow_history else None
     if exact:
         found=db.execute("SELECT 1 FROM brain_objectives WHERE id=? AND state IN ('active','paused','blocked')",(exact,)).fetchone()

@@ -4,8 +4,10 @@ from poda_app.brain import routing,context
 from types import SimpleNamespace
 
 class RoutingTests(unittest.TestCase):
+    def setUp(self):
+        mock=patch.object(routing,"web_route",return_value=False);mock.start();self.addCleanup(mock.stop)
     def resolution(self,message,**kw):
-        return context.Resolution(None,"s",message,message,"current",None,[],[],[],True,"fixture",**kw)
+        return context.Resolution(None,"s",message,message,"current",None,[],[],[],True,"fixture",0.,**kw)
     def test_capability_and_action_share_policy(self):
         from poda_app.agent import gate
         self.assertIs(gate.requested_action_intents,routing.requested_action_intents)
@@ -36,6 +38,20 @@ class RoutingTests(unittest.TestCase):
         res.history_allowed=False
         self.assertEqual(routing.attachment_retry(res,res.original),res.original)
 
+    def test_explicit_current_mode_beats_unrelated_classification(self):
+        import sqlite3
+        from poda_app.brain import contract
+        db=sqlite3.connect(":memory:");self.addCleanup(db.close)
+        res=self.resolution("Write notes.txt to my Desktop",classification={"intent":"answer","operation":"answer","referents":[],"unresolved":True})
+        contract.finalize(db,res,allow_history=False)
+        self.assertEqual(res.operation_mode,"mutate")
+        self.assertFalse(res.unresolved_references)
+        res=self.resolution("How do I delete files?",classification={"intent":"resume","operation":"mutate","referents":[],"unresolved":False})
+        contract.finalize(db,res,allow_history=False)
+        self.assertEqual(res.operation_mode,"answer")
+        self.assertEqual(res.resolved_intent,"answer")
+        self.assertFalse(routing.inspect_request(res,res.original).objective_task)
+
     def test_mail_history_requires_exact_selected_receipt(self):
         import sqlite3
         db=sqlite3.connect(":memory:")
@@ -54,3 +70,8 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(routing.prior_mail(db,res,res.original)["receipt_id"],"r")
         res.session_id="other"
         self.assertEqual(routing.prior_mail(db,res,res.original),{})
+        res.session_id="s"
+        db.execute("INSERT INTO action_receipts VALUES('r2','s','mail_search','succeeded','verified','{\"account_id\":\"personal\"}','2026-12-02')")
+        db.execute("INSERT INTO brain_dispatch_contracts VALUES('r2','s','a','dispatched')")
+        self.assertEqual(routing.prior_mail(db,res,res.original),{})
+        self.assertIn("multiple prior mail search scopes",res.unresolved_references)

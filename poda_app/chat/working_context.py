@@ -1,17 +1,18 @@
 """Compatibility working-context views over the canonical experience graph."""
 from __future__ import annotations
 
-from collections import Counter
 from contextlib import closing
-import re
 
 from ..runtime.db import connect
 from ..brain import graph
-from .artifacts import is_attachment_retry
 
 
 def request_before_retry(session_id):
-    return next((s for s in recent_user_requests(session_id) if not is_attachment_retry(s)),None)
+    from ..brain.context import resolve
+    from ..brain.routing import attachment_retry
+    res=resolve("Try again","Try again",session_id,classify=False)
+    selected=attachment_retry(res,"Try again")
+    return selected if selected!="Try again" else None
 
 
 def recent_user_requests(session_id,limit=12):

@@ -221,11 +221,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
     exact_task_command = not ephemeral and not req.continuation_of and bool(re.fullmatch(r"/(?:taskdone|taskprogress\s+\d{1,7})",req.message.strip(),re.I))
     if not ephemeral and not req.continuation_of and req.session_id and req.use_memory and not req.practice:
         cognition=await asyncio.to_thread(brain_context.resolve,req.message,commands.parse(req.message).message,req.session_id,use_memory=not exact_task_command,ephemeral=False,zone=unattended_timezone,classify=not exact_task_command)
-        selected=cognition.selected_objective_ids if cognition.resolved_intent=="resume" and not cognition.unresolved_references else None
-        if cognition.resolved_intent=="resume" or (not cognition.classification and brain_objectives.NATURAL_RESUME.search(req.message)):
-            resume_hint = await asyncio.to_thread(brain_objectives.call, brain_objectives.resume_candidate, req.session_id, req.message,selected=selected)
-        if resume_hint and cognition.unresolved_references:
-            resume_hint={"block":"The historical objective is ambiguous. Choose the exact unfinished goal; no action was repeated."}
+        resume_hint=await asyncio.to_thread(brain_objectives.call,brain_objectives.resume_resolved,cognition)
         if resume_hint and resume_hint.get("proposal_id"):
             req = req.model_copy(update={"continuation_of":resume_hint["proposal_id"],"resume_workflow":True})
     previous_proposal = None
@@ -304,7 +300,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
         elif selected_plugin:
             folder_reply = f"What would you like to do with {selected_plugin.label}?"
     checklist_changed = False
-    if study_mode and not req.practice and is_work and folder_context and folder_context.get("task_id") and task_message and not input_files:
+    if study_mode and not cognition.unresolved_references and not req.practice and is_work and folder_context and folder_context.get("task_id") and task_message and not input_files:
         progress_reply = await asyncio.to_thread(checklists.confirm_from_chat, session_id, task_message)
         if progress_reply:
             folder_reply, task_message = progress_reply, ""
@@ -348,12 +344,13 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
     native_requested=await asyncio.to_thread(brain_contract.native_requested,cognition,task_message,session_id,
         plugin=selected_plugin.name if selected_plugin else None,previous=previous_proposal,
         ephemeral=ephemeral,practice=req.practice)
+    intent=brain_routing.inspect_request(cognition,task_message,native=native_requested,plugin=selected_plugin.name if selected_plugin else None,mail_history=cognition.mail_history)
     objective_id = (resume_hint or {}).get("objective_id")
     if not ephemeral and not previous_proposal and not objective_id and len(cognition.selected_objective_ids)==1 and cognition.resolved_intent in {"resume","clarification","correction","change_target","cancel"} and not cognition.unresolved_references:
         objective_id=cognition.selected_objective_ids[0]
     if not ephemeral and previous_proposal and not objective_id:
         objective_id = await asyncio.to_thread(brain_objectives.call, brain_objectives.by_proposal, req.continuation_of)
-    if not ephemeral and not objective_id and task_message and user_message_id and not req.practice and not folder_reply and (native_requested or brain_routing.requested_action_intents(task_message) or brain_routing.looks_like_tool_task(task_message)):
+    if not ephemeral and not objective_id and task_message and user_message_id and not req.practice and not folder_reply and intent.objective_task:
         objective_id = await asyncio.to_thread(brain_objectives.call, brain_objectives.begin, user_message_id, session_id)
     if objective_id:
         cognition.objective_id = objective_id
@@ -363,13 +360,14 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
             from ..brain.progress import update_state
             await asyncio.to_thread(brain_objectives.call,update_state,objective_id,"cancelled")
             folder_reply,task_message,native_requested="Objective cancelled. No action was dispatched.","",False
+            intent=brain_routing.inspect_request(cognition,task_message)
         await asyncio.to_thread(brain_objectives.call, brain_objectives.attach, objective_id, user_message_id)
     # A handled command has already obtained its exact tool receipt (or a
     # deterministic reply). Unrelated connector/model probes must not delay it.
     handled_reply = bool(folder_reply and not task_message)
     snapshot = {} if native_requested or handled_reply else await asyncio.to_thread(capability.sync_ledger)
     sandbox_target, recent_file = (False, None) if ephemeral or native_requested or handled_reply else await asyncio.to_thread(_sandbox_files_for_chat, task_message, session_id)
-    action_intents=brain_routing.requested_action_intents(task_message)
+    action_intents=intent.actions
     blocked = None if schedule_review or native_requested else gate.unsupported_action_response(
         task_message, snapshot, sandbox_target=sandbox_target or bool(input_files),intents=action_intents)
     resume_archive = bool(req.resume_workflow and sandbox_checkpoint and previous_proposal["status"] == "executed"
@@ -393,7 +391,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
         plugin=selected_plugin.name if selected_plugin else None,discussion_mode=discussion_mode,
         sandbox_target=sandbox_target,uploaded=bool(input_files),archive=archive_export,
         exact_reexport=exact_reexport,ephemeral=ephemeral,previous=bool(previous_proposal),
-        resume=req.resume_workflow,practice=bool(req.practice),mail_history=cognition.mail_history,
+        resume=req.resume_workflow,practice=bool(req.practice),mail_history=cognition.mail_history,intent=intent,
         folder_progress=bool(folder_context and folder_context["task_id"] and re.search(r"\b(finished|completed|progress|check off|mark done|mark complete|out of)\b",task_message,re.I)))
     auto_web,separate_tools,direct=decision.web,decision.separate_tools,decision.direct
     capability_reply = gate.capability_answer(snapshot) if (not native_requested and not handled_reply and decision.capability and not blocked and not input_files) else None
@@ -593,7 +591,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
             download = await save_response(summary, "sandbox-receipts")
             yield frame("done", {"model": "sandbox-receipts", "profile": "verified-tools", "download": download})
             return
-        profile = await asyncio.to_thread(models.resolve, task_message, mode, req.thinking_level)
+        profile = await asyncio.to_thread(brain_routing.select_model,cognition,mode,req.thinking_level)
         model = profile.get("model")
         if not model:
             yield frame("error", {"code": "model_setup_required", "message":

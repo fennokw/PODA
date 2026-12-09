@@ -15,7 +15,7 @@ from ..runtime import inference, models
 from ..agent import tools
 from ..runtime.db import connect, rows
 
-from ..brain.routing import MAIL_TOPIC, MAIL_ACTION, MAIL_SEARCH, FOLLOWUP, CROSS_APP_WRITE, is_compound_request, mail_read
+from ..brain.routing import MAIL_TOPIC, MAIL_ACTION, MAIL_SEARCH, FOLLOWUP, CROSS_APP_WRITE, is_compound_request, mail_read, mail_followup
 
 TOPIC_CUES = {
     "meeting": ("meeting", "calendar invitation", "invite", "availability", "scheduling", "zoom"),
@@ -119,7 +119,11 @@ def _rolling_cutoff(message: str, now: datetime) -> datetime | None:
 def parameters(message: str, session_id: str | None, now: datetime | None = None, *, previous=None) -> dict[str, Any]:
     now = now or datetime.now().astimezone()
     begin, end = _date_span(message, now)
-    previous = (previous or {}) if FOLLOWUP.search(message) else {}
+    previous = (previous or {}) if mail_followup(message) else {}
+    if previous:
+        # Repeat the exact reviewed scope, not a new guessed query/account.
+        keys={"query","start_date","end_date","related_terms","limit","include_body","account_id","inbox_only","received_after","received_before","date_timezone","prioritize"}
+        return {k:v for k,v in previous.items() if k in keys}
     if previous and not begin and not end:
         begin, end = previous.get("start_date"), previous.get("end_date")
     broad = bool(re.search(r"\b(all|anything|everything|past week|last week|this week|overview|brief|recent|important|should (?:check|look))\b", message, re.I))

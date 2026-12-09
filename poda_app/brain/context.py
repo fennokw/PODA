@@ -23,7 +23,7 @@ def episode_boost(row, evidence):
     return min(.22,.8*max(evidence.get(row.get('source_message_id'),0.),evidence.get(row.get('response_message_id'),0.)))
 
 
-HISTORY=re.compile(r"\b(?:remember|recall|previous(?:ly)?|earlier|last time|we discussed|yesterday|last week|\d{4}-\d{2}-\d{2}|(?:\d+|one|two|three|four) weeks? ago|last (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|before (?:that|this|i asked)|unfinished|what did we work on)\b",re.I)
+HISTORY=re.compile(r"\b(?:remember|recall|you know about me|my preferences|from our chats|based on my history|previous(?:ly)?|earlier|last time|we discussed|yesterday|last week|\d{4}-\d{2}-\d{2}|(?:\d+|one|two|three|four) weeks? ago|last (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|before (?:that|this|i asked)|unfinished|what did we work on)\b",re.I)
 RESUME=re.compile(r"\b(?:resume|continue|finish|pick up|retry)\b",re.I)
 LIVE=re.compile(r"\b(?:email|emails|e-mail|inbox|mailbox|unread|newsletter|notion|calendar|schedule|agenda|workload|tasks?|assignments?|deadlines?|time estimate|study plan|connected|connect to|capabilities|can you access|can you connect)\b",re.I)
 
@@ -100,6 +100,8 @@ class Resolution:
     history_allowed: bool = True
     route: object | None = None
     mail_history: dict = field(default_factory=dict, repr=False)
+    recent_users: list = field(default_factory=list,repr=False)
+    model_profile: dict = field(default_factory=dict)
 
     def recall(self, provider, limit=12, **options):
         """Use this resolution's exact evidence as semantic activation seeds.
@@ -126,7 +128,7 @@ class Resolution:
                 "procedure_ids":[p["id"] for p in self.procedures or []],"activated_nodes":self.activated_nodes,
                 "active_adapter":self.active_adapter,"prompt_budget":self.prompt_budget,"goal_policy":self.goal_policy,
                 "reference_sources":[{"source":r["source"],"id":r["id"]} for r in self.references],
-                "route":vars(self.route) if self.route else None,
+                "route":vars(self.route) if self.route else None,"model_profile":self.model_profile,
                 "semantic_nodes":[{"id":r.get("id"),"score":r.get("score"),"source_message_id":r.get("source_message_id"),"response_message_id":r.get("response_message_id"),"factors":r.get("factors",{})} for r in (self.semantic or {}).get("results",[])[:14]],
                 "receipt_ids":[r["id"] for p in self.objectives for r in p["receipts"]],
                 "requires_state_refresh":self.required_state_refresh or self.intent=="resume",
@@ -140,7 +142,7 @@ class Resolution:
         if self.referents or self.selected_objective_ids or self.target_label or self.unresolved_references:
             entries.append(json.dumps({"resolved_intent":self.resolved_intent,"mode":self.operation_mode,"referents":self.referents,"objectives":self.selected_objective_ids,"constraints":self.constraints,"lookup_label":self.target_label,"unresolved":self.unresolved_references,"refresh":self.required_state_refresh},ensure_ascii=False))
         if self.route:
-            entries.append(json.dumps({"resolved_route":vars(self.route),"rule":"Use this routing and selected scope; never reinterpret history as a new command."},ensure_ascii=False))
+            entries.append(json.dumps({"resolved_route":{k:v for k,v in vars(self.route).items() if k!="message"},"rule":"Use this routing and selected scope; never reinterpret history as a new command."},ensure_ascii=False))
         if self.goal_policy:
             entries.append(json.dumps({"objective_policy":self.goal_policy,"rule":"Verify all sealed criteria using fresh authorized reads; do not repeat uncertain mutations."},ensure_ascii=False))
         if self.time_scope:
@@ -204,7 +206,8 @@ def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=T
         scope=graph.anchor_scope(db,query,session_id,request_id)
         if scope:retrospective=False # a relative-event anchor is scoped to its stream
     active=graph.recent(db,session_id,request_id,limit=16) if not ephemeral else []
-    users=[r["content"] for r in graph.recent(db,session_id,request_id,limit=24,role="user")] if not ephemeral else []
+    recent_users=graph.recent(db,session_id,request_id,limit=24,role="user") if not ephemeral else []
+    users=[r["content"] for r in recent_users]
     seeds=graph.lexical(db,query,session_id,request_id,scope,retrospective,limit=40) if use_memory and not ephemeral else []
     weights={r["id"]:1/(1+i*.25) for i,r in enumerate(seeds)}
     vector_used=False
@@ -245,7 +248,7 @@ def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=T
                     if row:procedures.append(dict(row))
     return Resolution(request_id,session_id,original,query,intent,scope,evidence,objectives,users,
                       should_recall(query,use_memory) and not scope and not ephemeral,
-                      "temporal+chronological" if scope else ("embedding+lexical+chronological" if vector_used else "lexical+chronological"), (perf_counter()-start)*1000, procedures=procedures,activated_nodes=activated,history_allowed=bool(use_memory and not ephemeral))
+                      "temporal+chronological" if scope else ("embedding+lexical+chronological" if vector_used else "lexical+chronological"), (perf_counter()-start)*1000, procedures=procedures,activated_nodes=activated,history_allowed=bool(use_memory and not ephemeral),recent_users=recent_users)
 
 
 def resolve(original,query,session_id,*, classify=True, **kwargs):

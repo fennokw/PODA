@@ -5,7 +5,6 @@ Chat consumes a single immutable routing decision after explicit UI controls
 and attachment preprocessing; provider handlers consume its selected scope.
 """
 from dataclasses import dataclass
-from contextlib import closing
 import json
 import re
 from ..chat.artifacts import external_destination, requested_name
@@ -116,51 +115,113 @@ def is_compound_request(message: str) -> bool:
     return bool(MAIL_TOPIC.search(message or "") and CROSS_APP_WRITE.search(message or ""))
 
 
+_EXTERNAL_READ = re.compile(r"\b(?:my|our|connected) (?:calendar|inbox|e-?mail|notion|workload|projects?)\b|\b(?:search|check|read|pull|fetch|look up)\b.{0,40}\b(?:inbox|notion|calendar|e-?mails?|workload)\b", re.I)
+
+def needs_separate_tools(message: str, intents: set[str], *, uploaded: bool = False) -> bool:
+    local = {"file_create", "file_edit", "file_read"} if uploaded else set()
+    return bool(external_destination(message) or intents - local or _EXTERNAL_READ.search(message))
+
+
+def web_route(message,*,explicit_plugin=False):
+    from ..connectors import research
+    return research.should_plan(message,explicit_plugin=explicit_plugin)
+
+
 def mail_read(message):
     if re.search(r"\b(?:iMessage|text messages?|texts?|GroupMe|WhatsApp|Instagram)\b",message,re.I) and not re.search(r"\b(?:e-?mails?|inbox|mailbox)\b",message,re.I):
         return False
     return bool(not MAIL_ACTION.search(message) and not is_compound_request(message) and MAIL_TOPIC.search(message) and MAIL_SEARCH.search(message))
 
+_MUTATIONS={"file_create","file_edit","file_delete","code_execute","email_send","email_modify","calendar_write"}
+_REFERENCE=re.compile(r"\b(?:it|that|those|this|the other|the same|earlier|previous(?:ly)?|again|last time|before that|resume|continue|unfinished)\b",re.I)
+_ADVICE=re.compile(r"^\s*(?:how (?:do|can|could|should|would) (?:i|we)\b|what (?:would|could) happen if\b)",re.I)
+
+def explicit_mode(message):
+    """Deterministic high-certainty instructions outrank speculative classification."""
+    if is_capability_query(message) or _ADVICE.search(message or ""):return "answer"
+    actions=requested_action_intents(message)
+    if actions & _MUTATIONS or is_compound_request(message):return "mutate"
+    if mail_read(message):return "read"
+    return None
+
+def independent_instruction(message,mode):
+    return bool(mode and not _REFERENCE.search(message or ""))
+
+def mail_followup(message):
+    # New searches with explicit dates, senders or accounts are independent.
+    return bool(re.fullmatch(r"\s*(?:and\s+)?(?:what did you find|did you find(?: anything)?|what about those(?: emails)?|any results|did it find(?: anything)?|anything i should (?:check|reply to)|any emails)[.!?]*\s*",message or "",re.I))
+
 def prior_mail(db,res,message):
     """Select a prior receipted search only from applicable user evidence.
     A generic follow-up after an unrelated question cannot revive stale mail.
     """
-    if not res.history_allowed or res.unresolved_references or not FOLLOWUP.search(message):
+    if not res.history_allowed or res.unresolved_references or not mail_followup(message):
         return {}
-    rows=[x for x in res.evidence if x["role"]=="user" and x["stream_id"]=="session:"+res.session_id]
+    rows=[x for x in (res.recent_users or res.evidence) if x["role"]=="user" and x["stream_id"]=="session:"+res.session_id]
     chosen={x["id"] for x in res.referents if x["type"]=="experience"}
     if res.classification:
-        rows=[x for x in rows if x["id"] in chosen]
+        rows=[x for x in res.evidence if x["id"] in chosen and x["role"]=="user" and x["stream_id"]=="session:"+res.session_id]
     elif rows:
         rows=[max(rows,key=lambda x:x["sequence_no"])]
-    if len(rows)!=1 or not (mail_read(rows[0]["content"]) or is_compound_request(rows[0]["content"]) or FOLLOWUP.search(rows[0]["content"])):
+    if len(rows)!=1 or not (mail_read(rows[0]["content"]) or is_compound_request(rows[0]["content"]) or mail_followup(rows[0]["content"])):
         return {}
     # Only a claimed successful dispatch for that exact source turn is
     # eligible. Legacy/unbound receipts do not establish a referent.
-    row=db.execute("""SELECT r.id,r.args_json FROM action_receipts r
+    found=db.execute("""SELECT r.id,r.args_json FROM action_receipts r
       JOIN brain_dispatch_contracts d ON d.receipt_id=r.id
       WHERE r.session_id=? AND d.session_id=? AND d.request_id=? AND d.state='dispatched'
       AND r.tool='mail_search' AND r.outcome='succeeded' AND r.verification IS NOT NULL
-      ORDER BY r.started_at DESC LIMIT 1""",(res.session_id,res.session_id,rows[0]["id"])).fetchone()
-    if not row:return {}
-    try:args=json.loads(row[1])
+      ORDER BY r.started_at DESC LIMIT 25""",(res.session_id,res.session_id,rows[0]["id"])).fetchall()
+    if not found:return {}
+    try:choices=[(rid,json.loads(raw)) for rid,raw in found]
     except (TypeError,ValueError):return {}
-    if not isinstance(args,dict):return {}
-    return {"receipt_id":row[0],"event_id":rows[0]["id"],"args":args}
+    if any(not isinstance(args,dict) for _,args in choices):return {}
+    if len({json.dumps(args,sort_keys=True) for _,args in choices})!=1 or len(found)==25:
+        res.unresolved_references.append("multiple prior mail search scopes")
+        return {}
+    rid,args=choices[0]
+    event_id=rows[0]["id"]
+    if event_id not in chosen:
+        res.referents.append({"type":"experience","id":event_id,"evidence_ids":[event_id]})
+    return {"receipt_id":rid,"event_id":event_id,"args":args}
 
 def attachment_retry(res,message):
     from ..chat import artifacts
     if not res.history_allowed or res.unresolved_references or not artifacts.is_attachment_retry(message):return message
     chosen={x["id"] for x in res.referents if x["type"]=="experience"}
-    candidates=[x for x in res.evidence if x["role"]=="user" and x["stream_id"]=="session:"+res.session_id and not artifacts.is_attachment_retry(x["content"])]
+    candidates=[x for x in (res.evidence if res.classification else (res.recent_users or res.evidence)) if x["role"]=="user" and x["stream_id"]=="session:"+res.session_id and not artifacts.is_attachment_retry(x["content"])]
     if res.classification:candidates=[x for x in candidates if x["id"] in chosen]
     if not candidates:return message
     prior=max(candidates,key=lambda x:x["sequence_no"])
     text=prior["content"]
     if requested_name(text) and not is_capability_query(text) and not requested_action_intents(text):
-        res.referents.append({"type":"experience","id":prior["id"],"evidence_ids":[prior["id"]]})
+        if prior["id"] not in chosen:res.referents.append({"type":"experience","id":prior["id"],"evidence_ids":[prior["id"]]})
         return text
     return message
+
+@dataclass(frozen=True)
+class Intent:
+    message:str
+    actions:tuple
+    capability:bool
+    tool_task:bool
+    mail_read:bool
+    mail_compound:bool
+    objective_task:bool
+
+def inspect_request(res,message,*,native=False,plugin=None,mail_history=None):
+    actions=tuple(sorted(requested_action_intents(message)))
+    capability=is_capability_query(res.original) and not actions and not plugin and not native
+    compound=is_compound_request(message)
+    mail=mail_read(message) or bool(mail_history and mail_followup(message))
+    if plugin and plugin!="mail":mail=compound=False
+    if res.unresolved_references or capability:mail=compound=False
+    tool_task=looks_like_tool_task(message)
+    objective=bool(message and not res.unresolved_references and not capability and
+        res.operation_mode!="answer" and (native or actions or compound or plugin or tool_task))
+    if capability:res.operation_mode="answer"
+    elif mail and not compound and res.operation_mode=="unknown":res.operation_mode="read"
+    return Intent(message,actions,capability,tool_task,mail,compound,objective)
 
 @dataclass(frozen=True)
 class Route:
@@ -179,22 +240,13 @@ class Route:
 
 def decide(res,message,*,native=False,plugin=None,discussion_mode="",sandbox_target=False,
            uploaded=False,archive=False,exact_reexport=False,ephemeral=False,previous=False,
-           resume=False,practice=False,folder_progress=False,mail_history=None):
-    from ..chat import inputs
-    from ..connectors import research
+           resume=False,practice=False,folder_progress=False,mail_history=None,intent=None):
     if res.route is not None:raise ValueError("Request routing is already resolved")
-    actions=tuple(sorted(requested_action_intents(message)))
-    capability=is_capability_query(res.original)
-    # A semantic answer classification can inform a reference, but it
-    # cannot convert a current explicit request into an old action.
-    capability=capability and not actions and not plugin and not native
-    compound=is_compound_request(message)
-    mail=mail_read(message) or bool(mail_history and FOLLOWUP.search(message) and not MAIL_ACTION.search(message) and not compound)
-    if plugin and plugin!="mail":mail=compound=False
-    if res.unresolved_references:mail=compound=False
-    tool_task=looks_like_tool_task(message)
-    web=bool(not native and not plugin and not exact_reexport and research.should_plan(message,explicit_plugin=discussion_mode=="research"))
-    separate=bool(native or plugin or web or inputs.needs_separate_tools(message,set(actions),uploaded=uploaded))
+    intent=intent or inspect_request(res,message,native=native,plugin=plugin,mail_history=mail_history)
+    if intent.message!=message:raise ValueError("Routing intent belongs to another request")
+    actions,capability,tool_task,mail,compound=intent.actions,intent.capability,intent.tool_task,intent.mail_read,intent.mail_compound
+    web=bool(message and not capability and not res.unresolved_references and not practice and not native and plugin in (None,"web") and not exact_reexport and web_route(message,explicit_plugin=plugin=="web" or discussion_mode=="research"))
+    separate=bool(native or plugin or web or needs_separate_tools(message,set(actions),uploaded=uploaded))
     direct=bool(not ephemeral and not previous and not separate and (uploaded or archive and not sandbox_target))
     plan=bool(resume or (not direct and not previous and (native or plugin or web or discussion_mode in {"build","research"} or sandbox_target or tool_task or folder_progress or re.search(r"\b(?:click|window|type into|minimi[sz]e|accessibility)\b",message,re.I))))
     if not message or capability or res.unresolved_references or practice:
@@ -206,4 +258,12 @@ def decide(res,message,*,native=False,plugin=None,discussion_mode="",sandbox_tar
     return res.route
 
 def action_block_required(res,message):
-    return bool(res.unresolved_references and (res.operation_mode=="mutate" or requested_action_intents(message)))
+    return bool(res.unresolved_references and (res.operation_mode=="mutate" or requested_action_intents(message) or looks_like_tool_task(message) or mail_followup(message)))
+
+def select_model(res,mode,thinking_level):
+    """The model selector receives only the sealed effective request."""
+    from ..runtime import models
+    if res.route is None or res.route.message!=res.query:raise ValueError("Missing current resolved route")
+    profile=models.resolve(res.route.message,mode,thinking_level)
+    res.model_profile={k:profile[k] for k in ("profile","model","num_ctx") if k in profile}
+    return profile

@@ -20,7 +20,7 @@ _EDIT = re.compile(
     r"^(?:please\s+|(?:can|could|would) you\s+)?(?:edit|modify|fix|update|patch|change|rewrite|revise|replace|correct)\b"
     r"[^\r\n]{0,100}\b(?:pdf|zip|(?:uploaded|attached|this) (?:file|document|archive))\b", re.I)
 _MATERIAL = re.compile(r"\b(?:attached|uploaded|handout|worksheet|document|assignment|problem set|pdf|page\s+\d+|[a-z]+-\d+\.\d+)\b", re.I)
-_EXTERNAL_READ = re.compile(r"\b(?:my|our|connected) (?:calendar|inbox|e-?mail|notion|workload|projects?)\b|\b(?:search|check|read|pull|fetch|look up)\b.{0,40}\b(?:inbox|notion|calendar|e-?mails?|workload)\b", re.I)
+from ..brain.routing import needs_separate_tools
 
 
 @dataclass(frozen=True)
@@ -31,11 +31,6 @@ class InputFile:
     @property
     def suffix(self) -> str:
         return Path(self.name).suffix.lower()
-
-
-def needs_separate_tools(message: str, intents: set[str], *, uploaded: bool = False) -> bool:
-    local = {"file_create", "file_edit", "file_read"} if uploaded else set()
-    return bool(artifacts.external_destination(message) or intents - local or _EXTERNAL_READ.search(message))
 
 
 def references_material(message: str) -> bool:

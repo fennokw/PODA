@@ -171,19 +171,20 @@ def explicit_selection(query):
     return match.group(1) if match else None
 
 
-def resume_candidate(db,session_id,query,clock=None,selected=None):
+def resume_candidate(db,session_id,query,clock=None,selected=None,*,resolved_only=False):
     """Only explicit resumptions and an unambiguous scoped goal.
 
     Never replay an old mutation. For a verified checkpoint return the existing
     continuation ID, not its executable arguments. Unknown effects require review.
     """
     explicit_resume=bool(re.match(r"^\s*(?:please\s+)?(?:resume|continue|finish|pick up|retry)\b",query or "",re.I))
-    exact=explicit_selection(query)
+    exact=None if resolved_only else explicit_selection(query)
     if exact:selected=[exact]
+    if resolved_only and len(selected or [])!=1:return {"block":"Choose one unfinished objective in Brain before continuing; no action was repeated."}
     if not session_id or (not NATURAL_RESUME.search(query or "") and not selected): 
         return None
     from .graph import temporal_scope
-    scope=temporal_scope(query,clock)
+    scope=None if resolved_only else temporal_scope(query,clock)
     cross=bool(exact or selected or scope or re.search(r'\b(?:another|other|previous) chat\b',query,re.I))
     goals=list_goals(db,None if cross else session_id,active_only=True,limit=100)
     if scope:
@@ -220,6 +221,18 @@ def resume_candidate(db,session_id,query,clock=None,selected=None):
         transition(db,goal["id"],goal["version"],"active")
     db.execute("INSERT OR IGNORE INTO brain_objective_streams VALUES (?,?)",(goal["id"],session_id))
     return {"objective_id":goal["id"],"goal":goal["goal"]}
+
+
+def resume_resolved(db,res):
+    """Resume only the objective selected by the canonical resolution."""
+    if res.resolved_intent!="resume" or not res.history_allowed:return None
+    if res.unresolved_references:
+        return {"block":"Choose the exact unfinished objective; no action was repeated."}
+    if not res.selected_objective_ids:
+        if explicit_selection(res.original) or NATURAL_RESUME.search(res.original):
+            return {"block":"Choose one unfinished objective in Brain before continuing; no action was repeated."}
+        return None
+    return resume_candidate(db,res.session_id,res.original,selected=res.selected_objective_ids,resolved_only=True)
 
 
 def call(fn,*args,**kwargs):
