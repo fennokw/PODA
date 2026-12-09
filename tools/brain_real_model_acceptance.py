@@ -157,7 +157,27 @@ def main():
                 for i,(split,prompt,target) in enumerate(examples):
                     training.add_example(conn,event,prompt,target,split,f"public-fixture-{i}",True)
                 job=training.stage(conn,event,model,base,str(args.source.resolve()),source_sha,args.steps,True,prior)
-            training.next_job()
+            # Public-fixture progress only. Never print lesson text, private
+            # paths, arbitrary worker errors, or raw training examples.
+            from threading import Thread,Event
+            import time
+            done=Event()
+            def monitor():
+                last=None
+                while not done.wait(15):
+                    with closing(db.connect()) as conn:
+                        row=conn.execute("SELECT state,progress_json FROM brain_training_jobs WHERE id=?",(job,)).fetchone()
+                    if row:
+                        progress=json.loads(row[1] or "{}")
+                        summary=(row[0],progress.get("step"),progress.get("steps"),progress.get("validated_checkpoint"))
+                        if summary!=last:
+                            print("public training progress:",summary,flush=True)
+                            last=summary
+            reporter=Thread(target=monitor,daemon=True)
+            reporter.start()
+            try:training.next_job()
+            finally:
+                done.set();reporter.join()
             with closing(db.connect()) as conn:
                 row=dict(conn.execute("SELECT state,metrics_json,adapter_id,error FROM brain_training_jobs WHERE id=?",(job,)).fetchone())
             cycle["training"]={"state":row["state"],"metrics":json.loads(row["metrics_json"]) if row["metrics_json"] else None,"error":row["error"]}
@@ -182,7 +202,7 @@ def main():
             return row["adapter_id"]
         first=run_cycle(event,examples,cases)
         if args.cycles==2:
-            event2=store.save_message("user","Remember the fictional Reed Harbor inspection procedure: if a housing leaks, respond ISOLATE; if it is completely dry, respond LOG. Use only the correct action word.",session_id="public-test",provenance="ordinary-chat",defer_memory=True)
+            event2=store.save_message("user","Remember that the fictional Reed Harbor inspection procedure is as follows: if a housing leaks, respond ISOLATE; if it is completely dry, respond LOG. Use only the correct action word.",session_id="public-test",provenance="ordinary-chat",defer_memory=True)
             examples2=[
               ("train","Reed Harbor housing has a visible leak. Which action?","ISOLATE"),
               ("train","A Reed Harbor housing is leaking water. Return the procedure action.","ISOLATE"),

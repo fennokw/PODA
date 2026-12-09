@@ -274,6 +274,8 @@ def next_job():
                 phase="worker_metrics"
                 metrics=json.loads(Path(cfg["metrics"]).read_text())
                 metrics["elapsed_s"]=round(time.monotonic()-began,3)
+                if not 1<=metrics.get("selected_step",0)<=metrics.get("steps_executed",0)<=cfg["steps"] and metrics.get("gate_passed"):
+                    raise ValueError("Training checkpoint step evidence invalid")
                 metrics["checkpoint_identity"]=proof
                 if not metrics.get("gate_passed"):
                     with closing(connect()) as db,db:

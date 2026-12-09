@@ -10,6 +10,7 @@ import math
 import os
 import struct
 import sys
+import time
 
 # Only fixed stage/category identifiers may leave the private worker.
 STAGES = frozenset({"startup", "dependencies", "configuration", "model_load", "tokenizer", "device_placement", "target_shapes", "dataset_encoding", "prefix_cache", "baseline_loss", "training_forward", "training_gradient", "validation_loss", "export", "metrics"})
@@ -71,6 +72,8 @@ class FrozenPrefix:
         self.hits=0
         self.verified=0
         self.rejected=0
+        self.released=False
+        self.released_bytes=0
 
     def _copy(self,value,device,memo,usage=None):
         torch=self.torch
@@ -89,6 +92,7 @@ class FrozenPrefix:
         raise ValueError("Unsupported decoder metadata")
 
     def prepare(self,x):
+        if self.released:raise RuntimeError('Frozen prefix was released')
         torch=self.torch
         calls=[];handles=[];hidden=None
         def capture(module,args,kwargs):
@@ -128,8 +132,28 @@ class FrozenPrefix:
             hidden=result[0] if isinstance(result,tuple) else result
         return self.model.lm_head(self.model.model.norm(hidden))
 
+    def release_frozen(self,prepared):
+        """Release frozen prefix only when every input has an exact cached path.
+        The tied output head retains its parameter; no checkpoint is modified.
+        """
+        if self.released:return self.released_bytes
+        if not prepared or any(item[0] is None for item in prepared.values()):return 0
+        import gc
+        torch=self.torch
+        before=sum(p.numel()*p.element_size() for p in self.model.parameters())
+        self.model.model.layers=torch.nn.ModuleList(self.layers)
+        if hasattr(self.model.model,"embed_tokens"):
+            self.model.model.embed_tokens=torch.nn.Identity()
+        self.released=True
+        self.released_bytes=before-sum(p.numel()*p.element_size() for p in self.model.parameters())
+        gc.collect()
+        if self.device=="mps":torch.mps.empty_cache()
+        return self.released_bytes
+
     def logits(self,x,cached):
-        if cached is None:return self.model(input_ids=x,use_cache=False).logits
+        if cached is None:
+            if self.released:raise RuntimeError("Uncached input after frozen-prefix release")
+            return self.model(input_ids=x,use_cache=False).logits
         self.hits+=1
         return self.forward(cached)
 
@@ -148,6 +172,7 @@ def preservation_loss(logits,teacher,prefix_length):
     return (teacher.exp()*(teacher-student)).sum()/(prefix_length-1)
 
 def run(job_path):
+    began=time.monotonic()
     # Network-denied subprocess; environment also disables library downloads.
     stage("dependencies")
     import torch
@@ -237,6 +262,7 @@ def run(job_path):
                         teacher_bytes+=teacher.numel()*teacher.element_size()
                 prepared[id(pair)]=(cached,teacher)
                 del reference
+    suffix.release_frozen(prepared)
     for _,adapted in adapters:adapted.enabled=True
     def logits(pair):
         return suffix.logits(pair[0],prepared[id(pair)][0])
@@ -279,6 +305,7 @@ def run(job_path):
         if not bool(torch.isfinite(kl)):raise ValueError("Non-finite preservation loss")
         return supervised+float(cfg.get("preservation_weight",.15))*kl
     interval=max(5,cfg["steps"]//10)
+    stop_reason="step_budget"
     for i in range(cfg["steps"]):
         optimizer.zero_grad(set_to_none=True)
         stage("training_forward")
@@ -294,7 +321,13 @@ def run(job_path):
             measured=score(True);validation.append({"step":i+1,**measured})
             if measured["eval"]<baseline["eval"] and measured["control"]<=baseline["control"]+.05 and (best_metrics is None or measured["eval"]<best_metrics["eval"]):
                 best=[p.detach().cpu().clone() for p in params];best_metrics=measured;best_step=i+1
-        Path(cfg["progress"]).write_text(json.dumps({"step":i+1,"steps":cfg["steps"],"loss":losses[-1]}))
+        # The step count is an upper budget, not a promise to discard a
+        # validated checkpoint if the resource deadline is near. Leave a
+        # reserve for final validation/export. No behavioral test is consulted.
+        Path(cfg["progress"]).write_text(json.dumps({"step":i+1,"steps":cfg["steps"],"loss":losses[-1],"validated_checkpoint":best_step}))
+        if best is not None and time.monotonic()-began>=1500 and i+1<cfg["steps"]:
+            stop_reason="validated_checkpoint_before_deadline"
+            break
     if best is not None:
         with torch.no_grad():
             for p,value in zip(params,best):p.copy_(value.to(device))
@@ -309,7 +342,7 @@ def run(job_path):
     import resource
     metrics={"baseline":baseline,"candidate":candidate,"initial_loss":losses[0],"final_loss":losses[-1],
              "a_delta_norm":a_change,"b_norm":change,"rank":rank,"alpha":alpha,"layer":layer,"targets":[n for n,_ in adapters],"device":device,
-             "steps":cfg["steps"],"training_dtype":str(dtype),"prefix_cache":{"verified_examples":suffix.verified,"rejected_examples":suffix.rejected,"hits":suffix.hits,"bytes":suffix.bytes,"teacher_bytes":teacher_bytes},"selected_step":best_step,"validation_curve":validation,"architecture":architecture,
+             "steps":cfg["steps"],"steps_executed":len(losses),"stop_reason":stop_reason,"training_dtype":str(dtype),"prefix_cache":{"verified_examples":suffix.verified,"rejected_examples":suffix.rejected,"hits":suffix.hits,"bytes":suffix.bytes,"teacher_bytes":teacher_bytes,"frozen_parameter_bytes_released":suffix.released_bytes},"selected_step":best_step,"validation_curve":validation,"architecture":architecture,
              "preservation_weight":float(cfg.get("preservation_weight",.15)),"samples":{k:len(v) for k,v in groups.items()},
              "peak_rss_raw":resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
              "gate_passed":candidate["eval"]<baseline["eval"] and candidate["control"]<=baseline["control"]+.05}

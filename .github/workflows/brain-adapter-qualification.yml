@@ -20,6 +20,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 120
     strategy:
+      max-parallel: 1
       fail-fast: false
       matrix:
         format: [f16, Q4_K_M]
