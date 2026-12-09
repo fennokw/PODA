@@ -91,5 +91,48 @@ class FrozenPrefixTests(unittest.TestCase):
         prepared,base=tiny.prepare(x)
         self.assertIsNone(prepared)
         torch.testing.assert_close(tiny.logits(x,prepared),base)
+        self.assertEqual(tiny.release_frozen({1:(None,None)}),0)
+
+    def test_release_only_after_all_examples_cached_and_preserve_tied_head(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("Optional numerical training dependency not installed")
+        from types import SimpleNamespace
+        import weakref
+        class Layer(torch.nn.Module):
+            def __init__(self):
+                super().__init__();self.linear=torch.nn.Linear(4,4)
+            def forward(self,hidden_states,**kwargs):return hidden_states+self.linear(hidden_states)
+        class Model(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.model=torch.nn.Module()
+                self.model.layers=torch.nn.ModuleList([Layer(),Layer(),Layer()])
+                self.model.norm=torch.nn.LayerNorm(4)
+                self.model.embed_tokens=torch.nn.Embedding(12,4)
+                self.lm_head=torch.nn.Linear(4,12,bias=False)
+                self.lm_head.weight=self.model.embed_tokens.weight
+            def forward(self,input_ids,use_cache=False):
+                h=self.model.embed_tokens(input_ids)
+                for layer in self.model.layers:h=layer(h,use_cache=use_cache)
+                return SimpleNamespace(logits=self.lm_head(self.model.norm(h)))
+        model=Model().eval().requires_grad_(False)
+        x=torch.tensor([[1,2,3,4]]);y=x.clone();y[:,:2]=-100
+        suffix=training_worker.FrozenPrefix(model,2,"cpu")
+        cached,_=suffix.prepare(x)
+        self.assertEqual(suffix.release_frozen({1:(cached,None),2:(None,None)}),0)
+        self.assertEqual(len(model.model.layers),3)
+        old=weakref.ref(model.model.layers[0].linear.weight)
+        head=model.lm_head.weight
+        factor=model.model.layers[2].linear.weight;factor.requires_grad_(True)
+        before=training_worker.shifted_loss(suffix.logits(x,cached),y,2)
+        before.backward();grad=factor.grad.clone();factor.grad=None
+        self.assertGreater(suffix.release_frozen({1:(cached,None)}),0)
+        self.assertIsNone(old());self.assertIs(model.lm_head.weight,head)
+        after=training_worker.shifted_loss(suffix.logits(x,cached),y,2)
+        after.backward()
+        torch.testing.assert_close(before,after);torch.testing.assert_close(grad,factor.grad)
+        with self.assertRaises(RuntimeError):suffix.logits(x,None)
 
 if __name__=="__main__":unittest.main()
