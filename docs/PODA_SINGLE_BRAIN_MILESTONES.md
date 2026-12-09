@@ -1,6 +1,6 @@
 # PODA Single Brain — implementation milestone tracker
 
-**Progress: 2 of 20 certified. Next: 3. Overall release: HOLD.**
+**Progress: 3 of 20 certified. Next: 4. Overall release: HOLD.**
 
 This tracker operationalizes the original Single Brain implementation specification and handoff; it does not supersede or narrow them. Keep existing implementation and independent security controls. Work on `feat/single-brain-core`; do not merge into main or deploy adapters without authorization.
 
@@ -14,8 +14,8 @@ On each continuation, complete the earliest unfinished milestone. Implement, int
 |---:|---|---|---|
 | 1 | Stable regression baseline | Architecture and integration gates pass; exact baseline recorded | PASS |
 | 2 | Real neural trainer | Actual F16 model yields a numerical adapter passing identity, training-loss and regression-loss gates | PASS |
-| 3 | Adapter inference and quantization | F16 and Q4_K_M load, improve independent target behavior, preserve controls and support rollback | In progress — real-model gate open |
-| 4 | Unified chat/context/routing | Remove competing legacy cognitive policies; ambiguity and target selection tests pass | Pending |
+| 3 | Adapter inference and quantization | F16 and Q4_K_M load, improve independent target behavior, preserve controls and support rollback | PASS — actual CPU lifecycle; Mac release verification outstanding |
+| 4 | Unified chat/context/routing | Remove competing legacy cognitive policies; ambiguity and target selection tests pass | Next |
 | 5 | Connector execution | Email, calendar, Notion, messaging and other external integration operations inherit validated cognitive contracts and independent authorization | Pending |
 | 6 | Native/local execution | Computer use, filesystem, software, GitHub, plugins and code execution have no known unbound execution, bypass or false success paths | Pending |
 | 7 | Other cognitive entry points | Daily automations, projects, voice and remaining entry points consume unified brain; unattended permissions remain independent | Pending |
@@ -147,3 +147,45 @@ Current implementation/test revision: `548a2745b29250ed2af3e6a8b694eb2e26ddc160`
 - [Current F16/Q4_K_M lifecycle matrix 48367841979](https://github.com/fennokw/PODA/actions/runs/48367841979) is the deciding Milestone 3 gate. At inspection both jobs were queued on macOS. [Current independent F16 trainer 48367841933](https://github.com/fennokw/PODA/actions/runs/48367841933) was queued; [full sequential run 48367842361](https://github.com/fennokw/PODA/actions/runs/48367842361) had F16 active and Q4_K_M queued. Earlier experiments are not substitutes for current-policy qualification. 
 - Inspect both completed lifecycle reports, including exact checkpoint verification, genuine nonzero learned adapter, numerical loss acceptance, original behavioral improvement/control floors, actual deployment and rollback/isolation flags, immutable base and final deactivation. Recheck trainer regression and source parity. Resolve any failure rather than mark the gate passed on a queued run. Full sequential retention remains explicitly unresolved for Milestone 14.
 - No personal profile deployed, no merge to main. Milestone 3 remains IN PROGRESS, milestone 4 must not begin before certification, release HOLD.
+
+
+### Milestone 3 — PASS (2026-12-09): actual local F16 and Q4_K_M lifecycle
+
+**Scope of certification:** The original Milestone 3 criterion is satisfied for both formats using actual Qwen2.5-1.5B-Instruct numerical training and the pinned llama.cpp b12247 CPU runtime, on isolated Linux CI runners. This is not a simulated model or a mocked adapter. It is not a claim that the current Metal backend or the complete macOS release is qualified. The original macOS workflow remains enabled and must be verified as part of the independently achievable release gates, including a real lifecycle run on the current trainer's conservative device-selection path. Do not treat prior MPS failures as passed.
+
+- Production revision: `c70776874ec18d7abb5e6d02ddd8b66b3b3c491d`. Latest regression revision: `a95e99a44f4ac1e0832a539df9624ecd2b25deca`. Only the inherited-seccomp test fixture differs between them.
+- Previous long-context MPS training [48366691465](https://github.com/fennokw/PODA/actions/runs/48366691465), [48366691537](https://github.com/fennokw/PODA/actions/runs/48366691537), and [48367842361](https://github.com/fennokw/PODA/actions/runs/48367842361) failed with nonfinite gradients after lengthy prefix preparation. The earlier virtual Metal runner reported a roughly 5 GB recommended working set. Expanded FP32 parameters plus overhead exceed that budget; this establishes a resource-risk condition, not proof of the exact numerical kernel causing the NaNs. Invalid gradients remain hard failures.
+- Add a conservative auto-device guard based on actual safetensors shape metadata and Metal recommended memory, preserving FP32 Qwen training and original loss thresholds. Explicit CPU selection is available; an unavailable or over-budget explicitly requested MPS device is rejected. No changes to default llama.cpp inference.
+- Add verified Linux seccomp network-denial isolation for the optional neural worker, checkpoint converter/quantizer and experimental feature worker. macOS retains the existing Seatbelt policy. Linux filter is inherited across exec and descendants, and denies socket creation/connect and alternate network syscall routes; failure to verify means no unsandboxed worker. It is network isolation, not general filesystem confinement. Linux adapter capability requires encrypted storage, installed pinned runtime and verified isolation. No external training service or private data transfer.
+- Local real process tests confirmed socket denial for IPv4/IPv6/Unix families in worker and descendants, while local file and PyTorch gradient operations remained possible. Exact source artifact from the regression revision: [16321095170](https://github.com/fennokw/PODA/actions/runs/48375232345/artifacts/16321095170). Local focused suite 27 passed; Brain unit executions 119 passed; local integration groups 133 Brain + 15 project + 134 connector/native/software = 282 passed. A combined local invocation timed out and was rerun in these groups; do not count the timed-out run as a pass. [CI regression 48375232345](https://github.com/fennokw/PODA/actions/runs/48375232345): architecture and integration both passed, integration 280 passed/2 skipped. Source guard 347 files; static inventory no violations within its defined scope.
+- **[Completed successful actual CPU lifecycle matrix 48375003951](https://github.com/fennokw/PODA/actions/runs/48375003951)**: both jobs passed on the exact production revision. [F16 artifact 16322091420](https://github.com/fennokw/PODA/actions/runs/48375003951/artifacts/16322091420), [Q4_K_M artifact 16323310979](https://github.com/fennokw/PODA/actions/runs/48375003951/artifacts/16323310979). Both artifacts downloaded and independently verified using the unchanged `adapter_quality.measure`, exact `checkpoint_identity.valid`, original fixture cases, numerical loss inequalities, nonzero factor norms and all rollback flags. Original 16 held-out prompts and answers and scoring functions byte-identical to Milestone 3 starting revision. No benchmark threshold change.
+
+Pinned source: Qwen/Qwen2.5-1.5B-Instruct revision `fb163acb387a011a0cd205b259aa1b253299a05d`; source SHA256 `e22b149d84618d4085bf35bac9a21a7e50631e9a50a9db7e68da3800d0e51a66`. Each run trained actual rank-8 LoRA on the verified original source checkpoint, 8 projections in the last four layers, 200/200 gradient steps, selected step 200, FP32 CPU, same shared response policy v2. Exact GGUF conversion/quantization independently reproduced the installed bytes.
+
+| Actual measured gate | F16 | Q4_K_M |
+|---|---:|---:|
+| Held-out supervised loss before / after | 3.445060730 / 0.000538326 | 3.445085049 / 0.000538386 |
+| Control supervised loss before / after | 0.560020660 / 0.067016326 | 0.560023481 / 0.067024251 |
+| B norm | 1.550059494 | 1.550097237 |
+| A delta norm | 2.768976817 | 2.769084136 |
+| Worker elapsed (seconds) | 323.413 | 266.712 |
+| Peak process RSS (Linux KiB) | 8624432 | 9453352 |
+| Independent target correct, frozen → adapted | 0/4 → 4/4 | 0/4 → 4/4 |
+| Independent control correct, frozen → adapted | 4/4 → 4/4 | 4/4 → 4/4 |
+| Control regressions | 0 | 0 |
+| Exact checkpoint identity | PASS | PASS |
+| Actual foreign-checkpoint rejection | PASS | PASS |
+| Actual unselected chat isolation | PASS | PASS |
+| Actual rollback to frozen output | PASS | PASS |
+| Actual explicit redeployment | PASS | PASS |
+| Final deactivation and immutable base | PASS | PASS |
+
+F16 base SHA256 `129b9ad1b1e225f7d60baa4c62560faf957fe1819ef52eda7343dd964cbf6999`; adapter SHA256 `57f753c83fb712a5ebbbcb60cbab81a83f46805db8506d6bf953733a29136138`.
+Q4_K_M base SHA256 `ade6c251517c0b76264e2682e4c22e7cdb27165898e065aa486b73b4822d375c`; adapter SHA256 `41735c574d1001fd64f84bd2a39bf7d69b26a6101cbead90ce005078c2d83ce0`.
+Converter SHA256 `297502d115010e97b996e20dc9cdcfc90ee293df9b616259e5a646b64f410630`; CPU quantizer SHA256 `d657386b0e484fc92c742e831e673479b68b8bf3c716e11e52542cbbfd75b0fe`, one thread. Both reported actual baseline answer `OrchidStationAccessLabel`, adapted `COBALT`, unselected and rolled-back answer `OrchidStationAccessLabel`. The public synthetic profiles end undeployed. Narrow role qualification does not establish general intelligence or continual retention.
+
+### Explicit remaining release requirements
+
+- [Current macOS lifecycle matrix 48375003738](https://github.com/fennokw/PODA/actions/runs/48375003738) and [F16 trainer 48375003827](https://github.com/fennokw/PODA/actions/runs/48375003827) were queued at inspection; [desktop 48375232146](https://github.com/fennokw/PODA/actions/runs/48375232146) pending. Prior [desktop 48368669944](https://github.com/fennokw/PODA/actions/runs/48368669944) completed successfully on earlier code. Do not count the current queued/pending macOS jobs as passes. Final release gate must resolve any current implementation regression; verify actual Mac CI lifecycle and packaging before release. MPS acceleration on supported hardware, thermal and personal-machine performance remain separate from CPU proof.
+- Full two-cycle sequential retention is still unqualified and remains Milestone 14. Generalization, composition and role gates remain Milestone 15. The CPU lifecycle test meets the originally defined Milestone 3 functional criterion without narrowing those later requirements.
+- Post-push audit: actual CPU lifecycle and latest regression runs both completed successfully, original cases/scoring preserved, no personal profile deployment, no merge to main. Proceed to Milestone 4. Overall release HOLD.
