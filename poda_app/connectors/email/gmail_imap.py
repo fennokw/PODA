@@ -270,11 +270,13 @@ def move(address: str, mailbox: str, uid: str, target: str) -> dict[str, Any]:
         caps = s.conn.capabilities or ()
         if "MOVE" in caps:
             typ, _ = s.conn.uid("MOVE", uid, _quote(target))
-        else:
+        elif "UIDPLUS" in caps:
             typ, _ = s.conn.uid("COPY", uid, _quote(target))
             if typ == "OK":
-                s.conn.uid("STORE", uid, "+FLAGS", "(\\Deleted)")
-                s.conn.expunge()
+                typ, _ = s.conn.uid("STORE", uid, "+FLAGS", "(\\Deleted)")
+                if typ == "OK":typ, _ = s.conn.uid("EXPUNGE", uid)
+        else:
+            raise MailError("provider","Server does not support an exact UID move; no mutation made.",status=409)
         if typ != "OK":
             raise MailError("provider", f"Gmail refused to move the message to {target}", status=502)
         gone = not _state(s, uid).get("exists", True)

@@ -264,6 +264,59 @@ def _current_receipt(rid=None):
     return rid
 
 @contextmanager
+def ui_effect(rid,operation,request,effect):
+    if EFFECT.get() is not None:raise PermissionError("Nested UI provider effect")
+    token=EFFECT.set((rid,operation,request,effect))
+    try:yield
+    finally:EFFECT.reset(token)
+
+def _wire_target(entry,provider,method,path,payload):
+    from urllib.parse import quote
+    from ..connectors.calendar import service as calendar
+    from ..connectors.notion import mapping,state
+    _,operation,request,effect=entry
+    method=method.upper()
+    if operation in {"messages.send","messages.delivery"}:
+        from ..connectors.messaging import service
+        selected=effect["provider"];chat=effect["conversation_id"];body=effect["text"]
+        if service.egress.offline_mode() or not service.allowed(selected,chat,"write"):
+            raise PermissionError("Message grant changed")
+        if selected=="apple":
+            return provider=="apple_messages" and method=="SEND" and path==chat and payload=={"text":body}
+        message=(payload or {}).get("message",{})
+        return selected=="groupme" and provider=="groupme" and method=="POST" and path==f"groups/{chat}/messages" and message.get("text")==body and bool(message.get("source_guid"))
+    if operation in CALENDAR_DEFAULTS:
+        source=request["source"];args=request["args"]
+        if not calendar.matches(source):raise PermissionError("Calendar destination changed")
+        calendar._require(True,"can_insert_content" if operation=="calendar.create" else "can_update_content")
+        create=operation=="calendar.create";archive=operation=="calendar.archive"
+        if source["provider"]=="notion":
+            if provider!="notion":return False
+            if create:return method=="POST" and path=="/pages" and (payload or {}).get("parent",{}).get("data_source_id")==source["data_source_id"]
+            return method=="PATCH" and path=="/pages/"+args["page_id"] and (not archive or payload=={"in_trash":True})
+        if source["provider"]=="google":
+            expected="calendars/"+quote(source["data_source_id"],safe="")+"/events"
+            if not create:expected+="/"+quote(args["page_id"],safe="")
+            return provider=="google_calendar" and method==("POST" if create else "DELETE" if archive else "PATCH") and path==expected+"?sendUpdates=none"
+        return False
+    if provider!="notion":return False
+    if operation.startswith("notion.probe_"):
+        cfg=state.get_config() or {}
+        if operation=="notion.probe_create":
+            return method=="POST" and path=="/pages" and payload==effect and payload["parent"]["data_source_id"]==cfg.get("data_source_id")
+        return method=="PATCH" and path=="/pages/"+effect["page_id"] and payload=={"in_trash":True} and effect["data_source_id"]==cfg.get("data_source_id")
+    if operation=="notion.task_mirror":
+        if not calendar.matches(request["source"]):raise PermissionError("Task mirror destination changed")
+        page=effect.get("page_id")
+        mapping.require_write("update" if page else "insert")
+        if page:return method=="PATCH" and path=="/pages/"+page and payload=={"properties":effect["properties"]}
+        return method=="POST" and path=="/pages" and payload=={"parent":{"type":"data_source_id","data_source_id":effect["source"]},"properties":effect["properties"]}
+    create=operation in {"notion.create_event","notion.create_page"}
+    cfg=mapping.require_write("insert" if create else "update")
+    if create:return method=="POST" and path=="/pages" and payload==effect and payload["parent"]["data_source_id"]==cfg["data_source_id"]
+    return method=="PATCH" and path=="/pages/"+request["page_id"] and request["data_source_id"]==cfg["data_source_id"] and payload==effect
+
+@contextmanager
 def wire_effect(provider,method,path,payload,rid=None):
     """Bind the exact wire request once, before a provider may see it.
 
@@ -273,7 +326,9 @@ def wire_effect(provider,method,path,payload,rid=None):
     from ..runtime.db import connect
     rid=_current_receipt(rid)
     current=execution.ACTIVE.get()
-    if not current or WIRE.get() is not None:raise PermissionError("Invalid nested provider effect")
+    entry=EFFECT.get()
+    if not current or WIRE.get() is not None or not entry or entry[0]!=rid:raise PermissionError("Invalid nested provider effect")
+    if not _wire_target(entry,provider,method,path,payload):raise PermissionError("Wire target differs from reviewed operation")
     key=(provider,method.upper(),execution.args_hash(path),execution.args_hash(payload))
     with closing(connect()) as db,db:
         db.execute("BEGIN IMMEDIATE")
@@ -283,10 +338,11 @@ def wire_effect(provider,method,path,payload,rid=None):
             raise PermissionError("Wire effect lacks a live approved receipt")
         permitted=(provider=="notion" and (row[6].startswith("notion.") or row[6].startswith("calendar."))) or (provider=="google_calendar" and row[6].startswith("calendar.")) or (provider in {"apple_messages","groupme"} and row[6] in {"messages.send","messages.delivery"})
         if not permitted:raise PermissionError("Receipt does not authorize this provider")
+        if HANDLER.get() is not None:require_parent(db,entry[1],entry[2],True)
         if db.execute("SELECT 1 FROM brain_provider_wire_claims WHERE receipt_id=?",(rid,)).fetchone():
             raise PermissionError("External effect already claimed; inspect before retrying")
         db.execute("INSERT INTO brain_provider_wire_claims VALUES(?,?,?,?,?)",(rid,*key))
-    token=WIRE.set({"key":key,"used":False})
+    token=WIRE.set({"key":key,"used":False,"entry":entry,"contract":current.id})
     try:yield
     finally:WIRE.reset(token)
 
@@ -295,6 +351,8 @@ def consume_wire(provider,method,path,payload):
     key=(provider,method.upper(),execution.args_hash(path),execution.args_hash(payload))
     if not value or value["used"] or value["key"]!=key:
         raise PermissionError("External mutation differs from the single claimed provider request")
+    current=execution.ACTIVE.get()
+    if not current or current.id!=value["contract"] or EFFECT.get()!=value["entry"] or not _wire_target(value["entry"],provider,method,path,payload):raise PermissionError("Provider authorization changed before send")
     value["used"]=True
 
 def notion_create(client,payload,rid=None):

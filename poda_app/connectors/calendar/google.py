@@ -205,6 +205,8 @@ def update(ident,title='',start='',end='',commitment='',area=''):
 
 
 def archive(ident):
+    before=_request('GET',_path(ident))
+    if before.get('id')!=ident:raise ValueError('Google returned a different event ID.')
     _write_request('DELETE',_path(ident)+'?sendUpdates=none')
     # Acknowledgement alone is not deletion readback. Only the same resource's
     # cancelled state or a provider 404/410 confirms removal.

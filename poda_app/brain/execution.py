@@ -396,8 +396,14 @@ def connector_ui_dispatch(tool,target,args,session=None,*,proposal=None):
                 except Exception as exc:
                     receipts.close_receipt(rid,"blocked","No handler dispatched",error=str(exc))
                     raise
+                from .provider_dispatch import ui_effect
+                if proposal:effect=proposal[1]["payload"]
+                elif tool=="notion.create_page":effect=args
+                elif tool=="notion.archive_event":effect={"in_trash":True}
+                elif tool=="notion.change_commitment":effect={"properties":{"Commitment":{"select":({"name":args["commitment"]} if args["commitment"] else None)}}}
+                else:effect=args["payload"]
                 try:
-                    yield rid
+                    with ui_effect(rid,tool,args,effect):yield rid
                 finally:
                     receipt=receipts.get_receipt(rid)
                     if receipt and receipt.get("outcome")=="running":

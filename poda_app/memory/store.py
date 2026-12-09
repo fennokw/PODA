@@ -293,14 +293,12 @@ def _parse_iso(value: str | None):
 
 
 def find_pair_candidate(conn, session_id: str | None, created_at: str) -> dict[str, Any] | None:
-    """Most recent unpaired visible user node for this session, else the most recent one within the pair window."""
+    """Most recent unpaired user node in the same stream; legacy null streams are time bounded."""
     base = """SELECT n.*, m.session_id AS msg_session, m.created_at AS msg_created FROM memory_nodes n JOIN messages m ON m.id = n.source_message_id
               WHERE n.node_type='memory' AND m.role='user' AND n.response_message_id IS NULL AND m.created_at <= ?"""
     if session_id:
-        hit = one(conn, base + " AND m.session_id=? ORDER BY m.created_at DESC LIMIT 1", (created_at, session_id))
-        if hit:
-            return hit
-    hit = one(conn, base + " ORDER BY m.created_at DESC LIMIT 1", (created_at,))
+        return one(conn, base + " AND m.session_id=? ORDER BY m.created_at DESC LIMIT 1", (created_at, session_id))
+    hit = one(conn, base + " AND m.session_id IS NULL ORDER BY m.created_at DESC LIMIT 1", (created_at,))
     if not hit:
         return None
     a, b = _parse_iso(hit["msg_created"]), _parse_iso(created_at)
@@ -452,23 +450,25 @@ def pair_history(conn) -> dict[str, int]:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_memory_nodes_surface ON memory_nodes(surface_id)")
     paired = removed = 0
     msgs = rows(conn, "SELECT id, role, content, created_at, session_id FROM messages ORDER BY created_at ASC, rowid ASC")
-    pending: dict[str, Any] | None = None
+    streams: dict[str | None, dict[str, Any] | None] = {}
     for msg in msgs:
+        stream=msg.get("session_id") or None
+        pending=streams.get(stream)
         if msg["role"] == "user":
             node = one(conn, "SELECT * FROM memory_nodes WHERE source_message_id=? AND node_type='memory'", (msg["id"],))
-            pending = {"node": node, "msg": msg} if node and not node.get("response_message_id") else None
+            streams[stream] = {"node": node, "msg": msg} if node and not node.get("response_message_id") else None
             continue
         if msg["role"] != "assistant":
             continue
         if one(conn, "SELECT id FROM memory_nodes WHERE response_message_id=?", (msg["id"],)):
-            pending = None
+            streams[stream] = None
             continue
         if not pending:
             continue
         a, b = _parse_iso(pending["msg"]["created_at"]), _parse_iso(msg["created_at"])
         same_session = pending["msg"].get("session_id") and pending["msg"].get("session_id") == msg.get("session_id")
         if not same_session and not (a and b and abs((b - a).total_seconds()) <= PAIR_WINDOW_SECONDS):
-            pending = None
+            streams[stream] = None
             continue
         standalone = one(conn, "SELECT id FROM memory_nodes WHERE source_message_id=?", (msg["id"],))
         apply_pair(conn, pending["node"], msg["id"], msg["content"])
@@ -478,7 +478,7 @@ def pair_history(conn) -> dict[str, int]:
             conn.execute("DELETE FROM memory_embeddings WHERE node_id=?", (standalone["id"],))
             conn.execute("DELETE FROM memory_nodes WHERE id=?", (standalone["id"],))
             removed += 1
-        pending = None
+        streams[stream] = None
     return {"paired": paired, "standalone_removed": removed}
 
 

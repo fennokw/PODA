@@ -351,9 +351,9 @@ def test_remote_code_scope_blocks_other_folders(tmp_path, client, monkeypatch):
 def test_send_as_user_has_poda_prefix(monkeypatch):
     from poda_app.connectors.messaging import tools as msgtools
     sent=[]
-    monkeypatch.setattr(service, 'send', lambda p,c,t: (sent.append(t) or {'submitted':True}))
-    assert msgtools.send_message('apple','chat-a','Hello')['ok']
-    assert msgtools.send_message('apple','chat-a','[PODA]: Already marked')['ok']
+    monkeypatch.setattr(service, 'send', lambda p,c,t,**kw: (sent.append(t) or {'submitted':True,'verified':False}))
+    assert not msgtools.send_message('apple','chat-a','Hello')['ok']
+    assert not msgtools.send_message('apple','chat-a','[PODA]: Already marked')['ok']
     assert sent == ['[PODA]: Hello','[PODA]: Already marked']
 
 
@@ -441,3 +441,21 @@ def test_remote_planner_retries_refusal_and_executes_series(monkeypatch):
        allowed_tools={'notion_calendar_create'},unattended_authorizer=lambda *a:(True,'enabled'),
        execution_context='Calendar creation is preauthorized.',require_tool_attempt=True)
     assert len(calls)==2 and len(result['executed'])==2
+
+def test_delivery_occurrence_exact_and_no_replay(client,monkeypatch):
+    import uuid
+    set_setting(service._KEY,json.dumps({'apple':{'chats':['a','b'],'write':True}}))
+    monkeypatch.setattr(service.egress,'offline_mode',lambda:False)
+    sent=[]
+    monkeypatch.setattr(apple,'send',lambda chat,text:sent.append((chat,text)))
+    occurrence=str(uuid.uuid4())
+    try:
+        with pytest.raises(PermissionError):service.send('apple','a','[PODA]: test')
+        with service.delivery_scope('notification',occurrence,'apple','a','test',lambda:True):
+            with pytest.raises(PermissionError):service.send('apple','b','test')
+            result=service.send('apple','a','test')
+            assert not result['verified'] and result['receipt_id']
+        with service.delivery_scope('notification',occurrence,'apple','a','test',lambda:True):
+            with pytest.raises(PermissionError):service.send('apple','a','test')
+        assert sent==[('a','test')]
+    finally:set_setting(service._KEY,'{}')

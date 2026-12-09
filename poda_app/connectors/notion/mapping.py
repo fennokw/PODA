@@ -107,6 +107,8 @@ def live_mapping(cfg: dict[str, Any], client: NotionClient) -> tuple[dict[str, A
 
 def page_in_source(client: NotionClient, page_id: str, source_id: str) -> dict[str, Any]:
     page = client.page(page_id)
+    if str(page.get("id") or "").replace("-","").lower()!=page_id.replace("-","").lower():
+        raise NotionError("restricted","Provider returned a different page identity.",code="wrong_page")
     parent_id = (page.get("parent") or {}).get("data_source_id")
     if not parent_id or parent_id.replace("-", "").lower() != source_id.replace("-", "").lower():
         raise NotionError("restricted", "This page is outside the connected Notion data source.", code="wrong_data_source")
@@ -480,7 +482,7 @@ def update_event(page_id: str, changes: dict[str, Any], expected_last_edited_tim
     props = {name: value for name, value in build_properties(mapping, schema, merged).items() if name in names}
     if not props:
         raise NotionError("validation", "No mapped changes supplied.")
-    args = {"page_id": page_id, "data_source_id": cfg["data_source_id"], "changes": changes, "expected_last_edited_time": expected_last_edited_time}
+    args = {"page_id": page_id, "data_source_id": cfg["data_source_id"], "changes": changes, "expected_last_edited_time": expected_last_edited_time, "payload":{"properties":props}}
     with execution.connector_ui_dispatch("notion.update_event", f"notion page {page_id}", args, session_id) as rid:
         try:
             notion_update(client,page_id,{"properties":props},rid)

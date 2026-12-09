@@ -136,3 +136,17 @@ def test_recent_context_and_history_render_pairs_as_two_turns(client):
 
 def test_every_message_has_visible_node_including_replies(client):
     assert _counts() == 0
+
+def test_unpaired_user_cannot_absorb_other_session_reply(client):
+    from poda_app.memory import store
+    from poda_app.runtime.db import connect
+    sid=str(uuid.uuid4())
+    user=store.save_message("user","Independent unfinished question",session_id=sid)
+    reply=store.save_message("assistant","Standalone response",session_id=str(uuid.uuid4()))
+    conn=connect()
+    try:
+        assert conn.execute("SELECT response_message_id FROM memory_nodes WHERE source_message_id=?",(user,)).fetchone()[0] is None
+        assert conn.execute("SELECT id FROM memory_nodes WHERE source_message_id=?",(reply,)).fetchone()
+        store.pair_history(conn)
+        assert conn.execute("SELECT response_message_id FROM memory_nodes WHERE source_message_id=?",(user,)).fetchone()[0] is None
+    finally:conn.close()

@@ -510,7 +510,7 @@ def _write_account(account_id, direct):
     # Agent proposals must contain a stable account ID, not a default that
     # could silently change between proposal and approval.
     acct=get_account(account_id)
-    if not direct and account_id!=acct["id"]:
+    if account_id!=acct["id"]:
         raise MailError("validation","Choose the exact connected account ID before reviewing a mail mutation.",status=400)
     return acct
 
@@ -606,11 +606,8 @@ def _quote_reply(acct: dict[str, Any], reply_to_message_id: str | None) -> tuple
         from .models import split_sender
         _, addr = split_sender(raw.get("reply_to") or raw.get("sender"))
     else:
-        from .models import split_sender
-        _, addr = split_sender(original["headers"].get("reply_to") or "")
-        if not addr:
-            # IMAP read exposes only masked sender in `original`; re-fetch raw header via provider
-            addr = _gmail_raw_sender(acct["address"], d["mailbox"], d["native_id"])
+        # Never send to the masked Reply-To shown by the read API.
+        addr = _gmail_raw_sender(acct["address"], d["mailbox"], d["native_id"])
     quoted = "\n".join("> " + line for line in (original.get("body_text") or "")[:4000].splitlines())
     subject = original.get("subject") or ""
     return ([addr] if addr else []), ("Re: " + subject if not subject.lower().startswith("re:") else subject), f"\n\nOn {original.get('date')}, {original.get('from_name')} wrote:\n{quoted}", original.get("message_id")
