@@ -16,7 +16,7 @@ from . import execution
 HANDLER=ContextVar("brain_registered_handler",default=None)
 OPERATIONS={"mail.action","mail.draft","mail.send","software.run","notion.task_mirror",
             "calendar.create","calendar.update","calendar.archive","calendar.fill_missing",
-            "notion.probe_create","notion.probe_archive"}
+            "notion.probe_create","notion.probe_archive","messages.send","messages.delivery"}
 EFFECT=ContextVar("brain_provider_effect",default=None)
 WIRE=ContextVar("brain_provider_wire",default=None)
 CALENDAR=ContextVar("brain_calendar_request",default=None)
@@ -38,6 +38,11 @@ def install(db):
     db.execute("""CREATE TABLE IF NOT EXISTS brain_provider_wire_claims(
         receipt_id TEXT PRIMARY KEY REFERENCES action_receipts(id) ON DELETE CASCADE,
         provider TEXT NOT NULL, method TEXT NOT NULL, path_hash TEXT NOT NULL, payload_hash TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS brain_provider_deliveries(
+        source TEXT NOT NULL, occurrence_hash TEXT NOT NULL,
+        receipt_id TEXT NOT NULL UNIQUE REFERENCES action_receipts(id) ON DELETE CASCADE,
+        PRIMARY KEY(source,occurrence_hash))""")
+    db.execute("INSERT OR IGNORE INTO schema_migrations VALUES('single-brain-provider-delivery-v1',?)",(execution.objectives.now(),))
     db.execute("INSERT OR IGNORE INTO schema_migrations VALUES('single-brain-provider-wire-v1',?)",(execution.objectives.now(),))
     db.execute("INSERT OR IGNORE INTO schema_migrations VALUES('single-brain-provider-dispatch-v1',?)",
                (execution.objectives.now(),))
@@ -66,6 +71,8 @@ def software_request(name,args,timeout_s=60,want_json=True,enforce_read_only=Fal
 
 def _expected(db,parent,operation,request):
     name=parent["tool"];p=parent["args"]
+    if operation=="messages.send":
+        return name=="messages_send" and request==p
     if operation in CALENDAR_TOOLS:
         from ..connectors.calendar import service as calendar
         return (name==CALENDAR_TOOLS[operation] and request.get("args")==calendar_arguments(operation,p)
@@ -95,7 +102,7 @@ def _expected(db,parent,operation,request):
     return False
 
 def _tool_for(operation,request):
-    if operation in CALENDAR_DEFAULTS:return operation
+    if operation in CALENDAR_DEFAULTS or operation in {"messages.send","messages.delivery"}:return operation
     if operation in {"notion.probe_create","notion.probe_archive"}:return operation
     if operation=="notion.task_mirror":return "notion.task_mirror"
     if operation=="software.run":return "software_cli"
@@ -161,6 +168,14 @@ def bind(db,rid,tool,session,mutating,args,binding):
     if parent_id and db.execute("SELECT 1 FROM brain_provider_dispatches WHERE parent_receipt_id=? AND operation=? AND request_hash=?",
                                 (parent_id,operation,args["request_hash"])).fetchone():
         raise PermissionError("Provider effect already claimed; inspect before retrying")
+    if operation=="messages.delivery":
+        if not direct or request.get("source") not in {"daily","remote","monitor","notification"} or not request.get("occurrence"):
+            raise PermissionError("Invalid delegated delivery identity")
+        if db.execute("SELECT 1 FROM brain_provider_deliveries WHERE source=? AND occurrence_hash=?",
+                      (request["source"],execution.args_hash(request["occurrence"]))).fetchone():
+            raise PermissionError("Delivery occurrence was already claimed; inspect before retrying")
+        db.execute("INSERT INTO brain_provider_deliveries VALUES(?,?,?)",
+                   (request["source"],execution.args_hash(request["occurrence"]),rid))
     db.execute("INSERT INTO brain_provider_dispatches VALUES(?,?,?,?,?)",
                (rid,parent_id,operation,args["request_hash"],args["effect_hash"]))
 
@@ -266,7 +281,7 @@ def wire_effect(provider,method,path,payload,rid=None):
            FROM brain_dispatch_contracts c JOIN action_receipts r ON r.id=c.receipt_id WHERE c.receipt_id=?""",(rid,)).fetchone()
         if not row or tuple(row[:6])!=(current.id,current.session,"dispatched",1,"running",1):
             raise PermissionError("Wire effect lacks a live approved receipt")
-        permitted=(provider=="notion" and (row[6].startswith("notion.") or row[6].startswith("calendar."))) or (provider=="google_calendar" and row[6].startswith("calendar."))
+        permitted=(provider=="notion" and (row[6].startswith("notion.") or row[6].startswith("calendar."))) or (provider=="google_calendar" and row[6].startswith("calendar.")) or (provider in {"apple_messages","groupme"} and row[6] in {"messages.send","messages.delivery"})
         if not permitted:raise PermissionError("Receipt does not authorize this provider")
         if db.execute("SELECT 1 FROM brain_provider_wire_claims WHERE receipt_id=?",(rid,)).fetchone():
             raise PermissionError("External effect already claimed; inspect before retrying")

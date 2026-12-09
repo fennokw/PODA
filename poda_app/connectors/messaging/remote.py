@@ -208,7 +208,12 @@ def poll_once() -> int:
         response = _answer(command, cfg)
         current = config()
         if current.get('enabled') and current.get('revision') == cfg.get('revision') and service.allowed(provider, cfg['chat_id'], 'write'):
-            service.send(provider, cfg['chat_id'], ('[PODA]: ' + response)[:1000 if provider == 'groupme' else 4000])
+            text=('[PODA]: '+response)[:1000 if provider=='groupme' else 4000]
+            def still_authorized():
+                live=config()
+                return bool(live.get('enabled') and live.get('revision')==cfg.get('revision') and live.get('chat_id')==cfg['chat_id'] and live.get('provider','apple')==provider)
+            with service.delivery_scope("remote",cfg['revision']+":"+str(item['rowid']),provider,cfg['chat_id'],text,still_authorized):
+                service.send(provider,cfg['chat_id'],text)
             handled += 1
     return handled
 

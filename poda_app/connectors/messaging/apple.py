@@ -75,6 +75,8 @@ def messages(chat_guid: str, *, after: int = 0, limit: int = 50, newest: bool = 
 
 
 def send(chat_guid: str, text: str) -> None:
+    from ...brain.provider_dispatch import consume_wire
+    consume_wire("apple_messages","SEND",chat_guid,{"text":text})
     if sys.platform != 'darwin':
         raise RuntimeError('Apple Messages is available on macOS only.')
     if not text or len(text) > 4000:

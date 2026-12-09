@@ -37,21 +37,24 @@ def configure(enabled, provider, chat_id, coding, reminders, minutes, timezone_n
     return data
 
 
-def _send(cfg, message):
+def _send(cfg, message, occurrence):
     if not cfg.get('enabled') or egress.offline_mode() or not service.allowed(cfg.get('provider', ''), cfg.get('chat_id', ''), 'write'):
         return False
     # Recheck the live settings in case the user disabled notifications while work was running.
     if config() != cfg:
         return False
-    service.send(cfg['provider'], cfg['chat_id'], ('[PODA]: ' + message)[:1000])
+    text=('[PODA]: '+message)[:1000]
+    with service.delivery_scope("notification",occurrence,cfg['provider'],cfg['chat_id'],text,lambda:config()==cfg):
+        service.send(cfg['provider'],cfg['chat_id'],text)
     return True
 
 
-def coding_finished():
+def coding_finished(occurrence=None):
     try:
         cfg = config()
         if cfg.get('coding'):
-            _send(cfg, 'PODA finished generating your coding response. Open PODA to review the result and any verification details.')
+            import uuid
+            _send(cfg, 'PODA finished generating your coding response. Open PODA to review the result and any verification details.', 'coding:'+str(occurrence or uuid.uuid4().hex))
     except Exception:
         # Never interrupt the chat response if notifications are unavailable.
         pass
@@ -91,7 +94,7 @@ def reminder_tick(now=None):
         sent[marker] = now.timestamp()
         set_setting(_SENT, json.dumps(sent))
         title = str(event.get('title') or 'Event')[:180]
-        if _send(cfg, f"Reminder: {title} starts at {start.strftime('%I:%M %p').lstrip('0')} ({cfg['timezone']})."):
+        if _send(cfg, f"Reminder: {title} starts at {start.strftime('%I:%M %p').lstrip('0')} ({cfg['timezone']}).",'reminder:'+marker):
             count += 1
     return count
 

@@ -93,7 +93,7 @@ def domain(tool):
     if tool.startswith(("notion_","notion.","calendar.","project_task_","project_checklist_","workload_")):return "calendar"
     if tool.startswith(("mail_","mail.")):return "mail"
     if tool.startswith(("software_","software.")):return "filesystem"
-    if tool.startswith("messages_"):return "messaging"
+    if tool.startswith(("messages_","messages.")):return "messaging"
     if tool.startswith("github_"):return "github"
     if tool.startswith("daily_updates_"):return "automation"
     if tool.startswith("memory_"):return "memory"

@@ -46,7 +46,8 @@ def test_conversation_grants_and_offline_mode(client, monkeypatch):
         with pytest.raises(PermissionError): service.send('apple', 'chat-a', 'hi')
         with pytest.raises(ValueError): service.set_access('apple', ['chat-b'], read=True, write=True)
         service.set_access('apple', ['chat-a'], read=True, write=True)
-        assert service.send('apple', 'chat-a', 'hi')['verified'] is False
+        with service.delivery_scope('notification','test-apple','apple','chat-a','hi',lambda:True):
+            assert service.send('apple', 'chat-a', 'hi')['verified'] is False
         monkeypatch.setattr(service.egress, 'offline_mode', lambda: True)
         with pytest.raises(PermissionError): service.send('apple', 'chat-a', 'hi')
     finally:
@@ -126,7 +127,8 @@ def test_groupme_uses_allowlisted_provider_and_scoped_groups(client, monkeypatch
     try:
         service.set_access('groupme', ['42'], read=True, write=True)
         assert service.read('groupme', '42')[0]['text'] == 'hello'
-        assert service.send('groupme', '42', 'test')['verified']
+        with service.delivery_scope('notification','test-groupme','groupme','42','test',lambda:True):
+            assert service.send('groupme', '42', 'test')['verified']
         with pytest.raises(PermissionError): service.read('groupme', '43')
         assert all(item[0] == 'groupme' and item[2].startswith('https://api.groupme.com/') for item in requests)
         assert all('synthetic-token' not in item[2] for item in requests)

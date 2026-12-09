@@ -29,8 +29,10 @@ def list_messages(provider: str, conversation_id: str, limit: int = 20) -> dict:
 def send_message(provider: str, conversation_id: str, text: str) -> dict:
     try:
         message = text if text.startswith('[PODA]:') else '[PODA]: ' + text
-        result = service.send(provider, conversation_id, message)
-        return {'ok': True, 'result': result, 'error': None, 'verification': result.get('note') or 'Provider returned a message ID.'}
+        result = service.send(provider, conversation_id, message,original_text=text)
+        verified=bool(result.get("verified"))
+        return {'ok':verified,'result':result,'error':None if verified else 'Message submitted, but delivery was not independently verified. Do not resend without inspecting the conversation.',
+                'verification':'Provider returned a message ID.' if verified else result.get('note') or 'Delivery unverified.'}
     except (ValueError, RuntimeError, PermissionError, OSError) as exc:
         return {'ok': False, 'result': None, 'error': str(exc), 'verification': 'Delivery not confirmed.'}
 

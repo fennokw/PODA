@@ -305,7 +305,9 @@ def _deliver_update(run_id: str, task: dict[str, Any], output: str) -> None:
             if not allowed:
                 _message_delivery_status(run_id, 'failed', f'Stopped after {submitted} of {len(chunks)} messages: {reason}')
                 return
-            result = messaging.send(provider, conversation_id, content)
+            with messaging.delivery_scope("daily",str(run_id)+":"+str(index),provider,conversation_id,content,
+                                          lambda:authorize(task['id'],task['updated_at'],'messages_send',args)[0]):
+                result=messaging.send(provider,conversation_id,content)
             submitted += 1
             unverified = unverified or not result.get('verified', False)
         state = 'submitted' if unverified else 'sent'

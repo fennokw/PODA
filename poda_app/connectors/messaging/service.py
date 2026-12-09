@@ -4,6 +4,9 @@ from __future__ import annotations
 import json
 import re
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
+from contextvars import ContextVar
+from ...brain import provider_dispatch,execution
 from dataclasses import dataclass
 from typing import Any
 
@@ -13,6 +16,7 @@ from . import apple
 
 _KEY = 'messaging_access_v1'
 _GROUPME_SERVICE = 'messaging-groupme'
+_DELIVERY=ContextVar("messaging_delivery_grant",default=None)
 
 
 def config() -> dict:
@@ -41,6 +45,7 @@ def set_access(provider: str, chats: list[str], *, read: bool, write: bool, all_
 
 
 def _groupme_request(method: str, path: str, payload: dict | None = None) -> Any:
+    if method.upper()!="GET":provider_dispatch.consume_wire("groupme",method,path,payload)
     token = keychain.keychain_get(_GROUPME_SERVICE, 'token')
     if not token:
         raise RuntimeError('Connect GroupMe first.')
@@ -118,7 +123,8 @@ class AppleChannel(Channel):
         return apple.messages(chat_id, newest=True, limit=limit)
 
     def send(self, chat_id, text):
-        apple.send(chat_id, text)
+        with provider_dispatch.wire_effect("apple_messages","SEND",chat_id,{"text":text}):
+            apple.send(chat_id, text)
         return Delivery(True, False, note="Messages.app accepted the send; delivery was not independently verified.")
 
 
@@ -147,8 +153,10 @@ class GroupMeChannel(Channel):
         import uuid
         if not re.fullmatch(r"[0-9]+", chat_id):
             raise ValueError("Invalid conversation.")
-        response = _groupme_request("POST", f"groups/{chat_id}/messages",
-                                    {"message": {"source_guid": str(uuid.uuid4()), "text": text}})
+        path=f"groups/{chat_id}/messages"
+        payload={"message":{"source_guid":str(uuid.uuid4()),"text":text}}
+        with provider_dispatch.wire_effect("groupme","POST",path,payload):
+            response=_groupme_request("POST",path,payload)
         message = response.get("message") or {}
         if not message.get("id"):
             raise RuntimeError("GroupMe accepted the request but did not return a message ID; check the conversation before retrying.")
@@ -211,7 +219,25 @@ def read(provider: str, chat_id: str, limit: int = 30) -> list[dict]:
     return _redact_key(channel_for(provider).read(chat_id, limit))
 
 
-def send(provider: str, chat_id: str, text: str) -> dict:
+@contextmanager
+def delivery_scope(source,occurrence,provider,chat_id,text,authorize):
+    """Bind one trusted, already-authorized non-chat delivery occurrence.
+
+    The caller retains its independent schedule/monitor/notification grant;
+    the authorization callback is checked again immediately before sending.
+    The scope cannot replace a live chat handler or be reused.
+    """
+    if source not in {"daily","remote","monitor","notification"} or not occurrence or not callable(authorize):
+        raise PermissionError("Invalid delivery grant")
+    if _DELIVERY.get() is not None or execution.ACTIVE.get() is not None:
+        raise PermissionError("Delegated delivery cannot replace a cognitive scope")
+    value={"source":source,"occurrence":str(occurrence),"provider":provider,"conversation_id":chat_id,
+           "text":text,"authorize":authorize,"used":False}
+    token=_DELIVERY.set(value)
+    try:yield
+    finally:_DELIVERY.reset(token)
+
+def send(provider: str, chat_id: str, text: str, *, original_text=None) -> dict:
     if egress.offline_mode():
         raise PermissionError("PODA is in Offline Mode; message sending is disabled.")
     if not allowed(provider, chat_id, "write"):
@@ -219,4 +245,30 @@ def send(provider: str, chat_id: str, text: str) -> dict:
     channel = channel_for(provider)
     if not text or len(text) > channel.max_message:
         raise ValueError(f"Message must contain 1 to {channel.max_message} characters.")
-    return channel.send(chat_id, text).as_dict()
+    delegated=_DELIVERY.get()
+    if delegated:
+        if delegated["used"] or (provider,chat_id,text)!=(delegated["provider"],delegated["conversation_id"],delegated["text"]) or original_text is not None:
+            raise PermissionError("Delivery differs from its exact authorized occurrence")
+        if not delegated["authorize"]():raise PermissionError("Delivery authorization expired")
+        delegated["used"]=True
+        operation="messages.delivery"
+        request={k:delegated[k] for k in ("source","occurrence","provider","conversation_id","text")}
+    else:
+        operation="messages.send"
+        request={"provider":provider,"conversation_id":chat_id,"text":text if original_text is None else original_text}
+        expected=request["text"] if request["text"].startswith("[PODA]:") else "[PODA]: "+request["text"]
+        if text!=expected:raise PermissionError("Message body differs from reviewed request")
+    effect={"provider":provider,"conversation_id":chat_id,"text":text}
+    from ...agent import receipts
+    with provider_dispatch.dispatch(operation,chat_id,request,effect,direct=bool(delegated)) as rid:
+        # Recheck mutable grants after claiming, not only while planning.
+        if egress.offline_mode() or not allowed(provider,chat_id,"write") or (delegated and not delegated["authorize"]()):
+            receipts.close_receipt(rid,"blocked","No message dispatched; authorization changed")
+            raise PermissionError("Message sending authorization changed")
+        result=channel.send(chat_id,text).as_dict()
+        verified=bool(result.get("submitted") and result.get("verified") and result.get("message_id"))
+        result["verified"]=verified
+        receipt=receipts.close_receipt(rid,"succeeded" if verified else "unverified",
+            "Provider accepted message with exact message ID" if verified else None,
+            detail=result.get("note") or "Delivery acceptance not independently verified")
+        return {**result,"receipt_id":receipt["id"]}

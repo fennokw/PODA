@@ -271,7 +271,9 @@ def poll_once():
                 if not _claim_message(cfg, text, stamp): continue
                 response = answer(command, cfg)
                 if _live(cfg):
-                    service.send(cfg['provider'], cfg['chat_id'], ('[PODA]: ' + response)[:1000 if cfg['provider'] == 'groupme' else 4000])
+                    text=('[PODA]: '+response)[:1000 if cfg['provider']=='groupme' else 4000]
+                    with service.delivery_scope("monitor",cfg['revision']+":"+str(item['rowid']),cfg['provider'],cfg['chat_id'],text,lambda:_live(cfg)):
+                        service.send(cfg['provider'],cfg['chat_id'],text)
                     processed += 1
         except Exception as exc:
             print(f'[PODA chat monitor] {type(exc).__name__}: check conversation setup.')
