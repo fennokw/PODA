@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import re
+from contextlib import closing
 from pathlib import PurePosixPath
 from urllib.parse import quote, urlencode
 
@@ -15,6 +17,7 @@ REPO = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
 SHA = re.compile(r"[0-9a-f]{40}")
 BRANCH = re.compile(r"poda/[A-Za-z0-9][A-Za-z0-9_-]{0,70}")
 BASE = "https://api.github.com/repos/"
+DRAFT_BODY = "Prepared in PODA. Review the diff and run the required checks before merging."
 
 
 def valid_repo(repo: str) -> str:
@@ -37,6 +40,11 @@ def _request(repo, path="", method="GET", payload=None, *, token=None):
             raise PermissionError("The saved GitHub token needs to be reconnected.")
         if method != "GET" and not status()["write"]:
             raise PermissionError("GitHub write access is disabled for this repository.")
+    if method != "GET":
+        if method != "POST" or not status()["write"] or status()["repo"].casefold() != repo.casefold():
+            raise PermissionError("GitHub mutation is outside the repository grant.")
+        from ...brain.provider_dispatch import consume_wire
+        consume_wire("github", method, repo + path, payload)
     response = egress.guarded_request("github", method, BASE + repo + path, headers={
         "Accept": "application/vnd.github+json", "Authorization": "Bearer " + token,
         "X-GitHub-Api-Version": "2022-11-28",
@@ -96,7 +104,32 @@ def pull_context(repo, number):
                 "files": [e["filename"] for e in files]}, "Read the GitHub pull request and up to 25 changed paths.")
 
 
+def _publish_stage(args, stage, path, payload, verify):
+    from ...agent import receipts
+    from ...brain import provider_dispatch as dispatch
+    repo = args["repo"]
+    request = {"args": args, "stage": stage}
+    effect = {"path": repo + path, "payload": payload}
+    with dispatch.dispatch("github.publish", repo, request, effect) as rid:
+        with dispatch.wire_effect("github", "POST", repo + path, payload, rid):
+            result = _request(repo, path, "POST", payload)
+        if not verify(result):
+            raise RuntimeError("GitHub " + stage + " readback did not match; inspect before retrying.")
+        receipts.close_receipt(rid, "succeeded", "Verified GitHub " + stage + " by independent readback.")
+        return result
+
+
+def _blob_sha(content):
+    data = content.encode("utf-8")
+    return hashlib.sha1(b"blob " + str(len(data)).encode("ascii") + b"\x00" + data).hexdigest()
+
+
 def publish(repo, base, expected_base, branch, title, changes):
+    from ...brain import provider_dispatch as dispatch
+    from ...runtime.db import connect
+    args = {"repo": repo, "base": base, "expected_base": expected_base, "branch": branch, "title": title, "changes": changes}
+    with closing(connect()) as db:
+        dispatch.require_parent(db, "github.publish", {"args": args, "stage": "tree"}, True)
     if not SHA.fullmatch(expected_base) or not BRANCH.fullmatch(branch) or branch == base:
         raise ValueError("Use a pinned base commit and a new branch named poda/<short-name>.")
     if not 1 <= len(changes) <= 12:
@@ -133,26 +166,41 @@ def publish(repo, base, expected_base, branch, title, changes):
             if original["mode"] not in {"100644", "100755"}:
                 raise ValueError("This tool edits regular source files only.")
             entry["mode"] = original["mode"]
-    tree = _request(repo, "/git/trees", "POST", {"base_tree": base_tree, "tree": entries})
+    def verify_tree(result):
+        if not SHA.fullmatch(result.get("sha","")):return False
+        observed = _request(repo, "/git/trees/" + result["sha"] + "?recursive=1")
+        if observed.get("truncated") or observed.get("sha") != result["sha"]:return False
+        files = {e["path"]:e for e in observed["tree"]}
+        return all(files.get(e["path"],{}).get("sha")==_blob_sha(e["content"]) and files[e["path"]].get("mode")==e["mode"] for e in entries)
+    tree = _publish_stage(args, "tree", "/git/trees", {"base_tree": base_tree, "tree": entries}, verify_tree)
     if tree["sha"] == base_tree:
         raise ValueError("The proposed files match the GitHub base.")
-    head = _request(repo, "/git/commits", "POST", {"message": title, "tree": tree["sha"], "parents": [expected_base]})
-    try:
-        _request(repo, "/git/refs", "POST", {"ref": "refs/heads/" + branch, "sha": head["sha"]})
-    except RuntimeError:
-        existing = _request(repo, "/git/ref/heads/" + quote(branch, safe="/"))["object"]["sha"]
-        prior = _request(repo, "/git/commits/" + existing)
-        if prior["tree"]["sha"] != tree["sha"] or [p["sha"] for p in prior["parents"]] != [expected_base]:
-            raise RuntimeError("That work branch already points to other changes. Use a new branch.")
-        head = prior
+    def verify_commit(result):
+        if not SHA.fullmatch(result.get("sha","")):return False
+        observed = _request(repo, "/git/commits/" + result["sha"])
+        return (observed.get("sha")==result["sha"] and observed["tree"]["sha"]==tree["sha"]
+                and [p["sha"] for p in observed["parents"]]==[expected_base] and observed.get("message")==title)
+    head = _publish_stage(args, "commit", "/git/commits", {"message": title, "tree": tree["sha"], "parents": [expected_base]}, verify_commit)
+    def verify_ref(result):
+        observed = _request(repo, "/git/ref/heads/" + quote(branch, safe="/"))
+        return observed.get("ref")=="refs/heads/"+branch and observed["object"]["sha"]==head["sha"]
+    # Never replay a ref creation after an uncertain provider response.
+    _publish_stage(args, "ref", "/git/refs", {"ref": "refs/heads/" + branch, "sha": head["sha"]}, verify_ref)
     owner = repo.split("/")[0]
     prior_pulls = _request(repo, "/pulls?" + urlencode({"state": "open", "head": owner + ":" + branch, "base": base}))
-    pull = prior_pulls[0] if prior_pulls else _request(repo, "/pulls", "POST", {
-        "title": title, "head": branch, "base": base, "draft": True,
-        "body": "Prepared in PODA. Review the diff and run the required checks before merging.",
-    })
+    def matches_pr(verified):
+        return (verified.get("draft") is True and verified.get("state")=="open" and verified.get("title")==title
+                and verified["head"]["sha"]==head["sha"] and verified["head"]["ref"]==branch
+                and verified["base"]["ref"]==base
+                and verified["head"]["repo"]["full_name"].casefold()==repo.casefold()
+                and verified["base"]["repo"]["full_name"].casefold()==repo.casefold())
+    def verify_pull(result):
+        return matches_pr(_request(repo, "/pulls/" + str(result["number"])))
+    pull = prior_pulls[0] if prior_pulls else _publish_stage(args, "pull", "/pulls", {
+        "title": title, "head": branch, "base": base, "draft": True, "body": DRAFT_BODY,
+    }, verify_pull)
     verified = _request(repo, "/pulls/" + str(pull["number"]))
-    if verified["head"]["sha"] != head["sha"] or verified["base"]["ref"] != base:
-        raise RuntimeError("GitHub returned a different PR revision than the published branch.")
+    if not matches_pr(verified):
+        raise RuntimeError("GitHub returned a different PR identity or revision than the published branch.")
     return _ok({"commit": head["sha"], "pr": verified["html_url"], "draft": verified["draft"]},
                "Read back the GitHub pull request and checked its head and base.")

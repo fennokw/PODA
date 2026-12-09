@@ -16,7 +16,7 @@ from . import execution
 HANDLER=ContextVar("brain_registered_handler",default=None)
 OPERATIONS={"mail.action","mail.draft","mail.send","software.run","notion.task_mirror",
             "calendar.create","calendar.update","calendar.archive","calendar.fill_missing",
-            "notion.probe_create","notion.probe_archive","messages.send","messages.delivery"}
+            "notion.probe_create","notion.probe_archive","messages.send","messages.delivery","github.publish"}
 EFFECT=ContextVar("brain_provider_effect",default=None)
 WIRE=ContextVar("brain_provider_wire",default=None)
 CALENDAR=ContextVar("brain_calendar_request",default=None)
@@ -71,6 +71,9 @@ def software_request(name,args,timeout_s=60,want_json=True,enforce_read_only=Fal
 
 def _expected(db,parent,operation,request):
     name=parent["tool"];p=parent["args"]
+    if operation=="github.publish":
+        return (name=="github_publish_patch" and request.get("args")==p
+                and request.get("stage") in {"tree","commit","ref","pull"})
     if operation=="messages.send":
         return name=="messages_send" and request==p
     if operation in CALENDAR_TOOLS:
@@ -105,6 +108,7 @@ def _tool_for(operation,request):
     if operation in CALENDAR_DEFAULTS or operation in {"messages.send","messages.delivery"}:return operation
     if operation in {"notion.probe_create","notion.probe_archive"}:return operation
     if operation=="notion.task_mirror":return "notion.task_mirror"
+    if operation=="github.publish":return "github_publish_patch"
     if operation=="software.run":return "software_cli"
     if operation=="mail.action":
         action=request.get("action")
@@ -276,6 +280,25 @@ def _wire_target(entry,provider,method,path,payload):
     from ..connectors.notion import mapping,state
     _,operation,request,effect=entry
     method=method.upper()
+    if operation=="github.publish":
+        from ..connectors.github import service
+        args=request["args"];stage=request["stage"]
+        if service.status()["repo"].casefold()!=args["repo"].casefold() or not service.status()["write"] or service.egress.offline_mode():
+            raise PermissionError("GitHub repository grant changed")
+        paths={"tree":"/git/trees","commit":"/git/commits","ref":"/git/refs","pull":"/pulls"}
+        if provider!="github" or method!="POST" or path!=args["repo"]+paths[stage] or effect!={"path":path,"payload":payload}:return False
+        if stage=="tree":
+            entries=payload.get("tree",[])
+            return (set(payload)=={"base_tree","tree"} and service.SHA.fullmatch(payload["base_tree"]) is not None
+                    and len(entries)==len(args["changes"])
+                    and all(set(e)=={"path","content","mode","type"} and e["type"]=="blob" and e["mode"] in {"100644","100755"} for e in entries)
+                    and [{"path":e["path"],"content":e["content"]} for e in entries]==args["changes"])
+        if stage=="commit":
+            return (set(payload)=={"message","tree","parents"} and payload["message"]==args["title"]
+                    and payload["parents"]==[args["expected_base"]] and service.SHA.fullmatch(payload["tree"]) is not None)
+        if stage=="ref":
+            return set(payload)=={"ref","sha"} and payload["ref"]=="refs/heads/"+args["branch"] and service.SHA.fullmatch(payload["sha"]) is not None
+        return payload=={"title":args["title"],"head":args["branch"],"base":args["base"],"draft":True,"body":service.DRAFT_BODY}
     if operation in {"mail.action","mail.draft","mail.send"}:
         from ..connectors.email import service
         acct=service.get_account(effect["account_id"])
@@ -358,6 +381,7 @@ def wire_effect(provider,method,path,payload,rid=None):
         if not row or tuple(row[:6])!=(current.id,current.session,"dispatched",1,"running",1):
             raise PermissionError("Wire effect lacks a live approved receipt")
         permitted=(provider=="notion" and (row[6].startswith("notion.") or row[6].startswith("calendar."))) or (provider=="google_calendar" and row[6].startswith("calendar.")) or (provider in {"apple_messages","groupme"} and row[6] in {"messages.send","messages.delivery"}) or (provider in {"mail_native","mail_imap"} and entry[1] in {"mail.action","mail.draft","mail.send"})
+        permitted=permitted or (provider=="github" and row[6]=="github_publish_patch" and entry[1]=="github.publish")
         if not permitted:raise PermissionError("Receipt does not authorize this provider")
         if HANDLER.get() is not None:require_parent(db,entry[1],entry[2],True)
         if db.execute("SELECT 1 FROM brain_provider_wire_claims WHERE receipt_id=?",(rid,)).fetchone():
