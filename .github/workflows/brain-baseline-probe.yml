@@ -1,0 +1,52 @@
+name: PODA public baseline and tokenization diagnostic
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/single-brain-core]
+    paths:
+      - tools/brain_baseline_probe.py
+      - .github/workflows/brain-baseline-probe.yml
+permissions:
+  contents: read
+jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PODA_DB_KEY_HEX: '0000000000000000000000000000000000000000000000000000000000000001'
+      HF_HUB_DISABLE_TELEMETRY: '1'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Isolate public fixture profile
+        run: echo "PODA_DATA_DIR=$RUNNER_TEMP/poda-baseline-probe" >> "$GITHUB_ENV"
+      - name: Prepare pinned source and CPU runtime
+        run: |
+          git clone --depth 1 --branch b12247 https://github.com/ggml-org/llama.cpp.git "$RUNNER_TEMP/llama.cpp"
+          python -m pip install -r "$RUNNER_TEMP/llama.cpp/requirements/requirements-convert_hf_to_gguf.txt"
+          python -m pip install -e "$RUNNER_TEMP/llama.cpp/gguf-py"
+          python -m pip install 'sqlcipher3>=0.5' cryptography httpx fastapi python-multipart pydantic python-dateutil numpy
+          python - <<'PY'
+          import os
+          from huggingface_hub import snapshot_download
+          snapshot_download(repo_id="Qwen/Qwen2.5-1.5B-Instruct",revision="fb163acb387a011a0cd205b259aa1b253299a05d",
+              local_dir=os.environ["RUNNER_TEMP"]+"/public-model",
+              allow_patterns=["config.json","generation_config.json","*.safetensors","model.safetensors.index.json","tokenizer.json","tokenizer_config.json","special_tokens_map.json","merges.txt","vocab.json"])
+          from poda_app.runtime import llama_install
+          llama_install.install(backend="cpu")
+          PY
+      - name: Convert and diagnose unadapted actual F16 and Q4_K_M
+        run: |
+          export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+          python "$RUNNER_TEMP/llama.cpp/convert_hf_to_gguf.py" "$RUNNER_TEMP/public-model" --outfile "$RUNNER_TEMP/public-model-f16.gguf" --outtype f16
+          quantizer="$(python -c 'from poda_app.runtime import llama_install; print(llama_install.executable("cpu",tool="llama-quantize").resolve())')"
+          "$quantizer" "$RUNNER_TEMP/public-model-f16.gguf" "$RUNNER_TEMP/public-model-Q4_K_M.gguf" Q4_K_M 1
+          python tools/brain_baseline_probe.py --source "$RUNNER_TEMP/public-model" --gguf "$RUNNER_TEMP/public-model-f16.gguf" "$RUNNER_TEMP/public-model-Q4_K_M.gguf" --report "$RUNNER_TEMP/baseline-report.json"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: public-baseline-report
+          path: ${{ runner.temp }}/baseline-report.json
+          if-no-files-found: warn
