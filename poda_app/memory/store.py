@@ -409,6 +409,9 @@ def save_message(role: str, content: str, model: str | None = None, session_id: 
                  metadata: dict[str, Any] | None = None, defer_memory: bool = False) -> str:
     conn = connect()
     try:
+        # Acquire the writer reservation before compiling triggers that touch
+        # the canonical FTS virtual tables on a newly opened connection.
+        conn.execute("BEGIN IMMEDIATE")
         message_id = str(uuid.uuid4())
         created_at = now_iso()
         conn.execute("INSERT INTO messages (id, role, content, model, created_at, session_id, provenance, metadata_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
