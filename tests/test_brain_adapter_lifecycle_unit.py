@@ -14,7 +14,7 @@ class AdapterLifecycleTests(unittest.TestCase):
         self.addCleanup(self.fixture.tearDown);self.db=self.fixture.db
         self.db.commit();self.db.execute("PRAGMA foreign_keys=ON")
         learning.install(self.db);neural.install(self.db);adapter_quality.install(self.db)
-        self.fixture.msg("lesson","Remember an approved synthetic label.")
+        self.fixture.msg("lesson","Remember that the synthetic label is approved.")
         learning.run_batch(self.db);learning.review(self.db,"lesson",1,"approved")
         self.directory=TemporaryDirectory();self.addCleanup(self.directory.cleanup)
         self.base=Path(self.directory.name)/"base.gguf";self.base.write_bytes(b"fixture base")
