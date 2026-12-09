@@ -34,6 +34,7 @@ def test_ambiguous_workspace_target_never_executes(client,monkeypatch):
     monkeypatch.setattr(chat.orchestrator,"plan",unexpected)
     response=events(client.post("/chat/stream",json={"message":"Change the other file to say new text.","session_id":session,"use_memory":False}))
     assert response["brain_context"][0]["unresolved_references"]
+    assert response["brain_context"][0]["active_objective_id"] is None
     assert not response["brain_context"][0]["route"]["plan_tools"]
     assert response["done"]
     for name in ("brain-first.md","brain-second.md"):assert sandbox_files.read_bytes(name)==b"original"

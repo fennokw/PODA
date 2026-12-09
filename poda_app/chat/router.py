@@ -316,6 +316,21 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
         plugin=selected_plugin.name if selected_plugin else None,previous=previous_proposal,
         ephemeral=ephemeral,practice=req.practice)
     intent=brain_routing.inspect_request(cognition,task_message,native=native_requested,plugin=selected_plugin.name if selected_plugin else None,mail_history=cognition.mail_history)
+    # Resolve artifacts and ambiguity before starting or attaching an objective.
+    handled_reply=bool(folder_reply and not task_message)
+    sandbox_target, recent_file = (False, None) if ephemeral or native_requested or handled_reply else await asyncio.to_thread(_sandbox_files_for_chat, task_message, cognition)
+    exact_reexport = bool(req.session_id and not ephemeral and not previous_proposal and not input_files and not req.practice
+                          and artifacts.previous_reply_export(task_message))
+    prior_export=brain_routing.artifact_reply(cognition,task_message) if exact_reexport else None
+    diagram=brain_routing.artifact_reply(cognition,task_message,diagram=True) if not ephemeral and not previous_proposal and req.session_id and not input_files and _diagram_photo_request(req.message) else None
+    if cognition.unresolved_references and brain_routing.action_block_required(cognition,task_message):
+        folder_reply="I could not resolve the exact target. Specify its filename or original reply before I continue."
+        task_message=""
+        native_requested=False
+        exact_reexport=False
+        diagram=None
+        sandbox_target,recent_file=False,None
+        intent=brain_routing.inspect_request(cognition,task_message)
     objective_id = (resume_hint or {}).get("objective_id")
     if not ephemeral and not previous_proposal and not objective_id and len(cognition.selected_objective_ids)==1 and cognition.resolved_intent in {"resume","clarification","correction","change_target","cancel"} and not cognition.unresolved_references:
         objective_id=cognition.selected_objective_ids[0]
@@ -332,12 +347,14 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
             await asyncio.to_thread(brain_objectives.call,update_state,objective_id,"cancelled")
             folder_reply,task_message,native_requested="Objective cancelled. No action was dispatched.","",False
             intent=brain_routing.inspect_request(cognition,task_message)
+            exact_reexport=False
+            diagram=None
+            sandbox_target,recent_file=False,None
         await asyncio.to_thread(brain_objectives.call, brain_objectives.attach, objective_id, user_message_id)
     # A handled command has already obtained its exact tool receipt (or a
     # deterministic reply). Unrelated connector/model probes must not delay it.
     handled_reply = bool(folder_reply and not task_message)
     snapshot = {} if native_requested or handled_reply else await asyncio.to_thread(capability.sync_ledger)
-    sandbox_target, recent_file = (False, None) if ephemeral or native_requested or handled_reply else await asyncio.to_thread(_sandbox_files_for_chat, task_message, cognition)
     action_intents=intent.actions
     blocked = None if schedule_review or native_requested else gate.unsupported_action_response(
         task_message, snapshot, sandbox_target=sandbox_target or bool(input_files),intents=action_intents)
@@ -347,20 +364,6 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
     attachment = artifacts.requested_name(task_message) if not req.practice and not ephemeral and not blocked and (not previous_proposal or resume_archive) else None
     editing = (inputs.edit_target(task_message, new_files or input_files)
                if not req.practice and not blocked and not artifacts.external_destination(task_message) else None)
-    exact_reexport = bool(req.session_id and not ephemeral and not previous_proposal and not input_files and not req.practice
-                          and artifacts.previous_reply_export(task_message))
-    prior_export=brain_routing.artifact_reply(cognition,task_message) if exact_reexport else None
-    diagram=brain_routing.artifact_reply(cognition,task_message,diagram=True) if not ephemeral and not previous_proposal and req.session_id and not input_files and _diagram_photo_request(req.message) else None
-    if cognition.unresolved_references and brain_routing.action_block_required(cognition,task_message):
-        folder_reply="I could not resolve the exact target. Specify its filename or original reply before I continue."
-        task_message=""
-        handled_reply=True
-        native_requested=False
-        exact_reexport=False
-        attachment=None
-        editing=None
-        diagram=None
-        intent=brain_routing.inspect_request(cognition,task_message)
     if sandbox_target and not input_files and not artifacts.creates_attachment(task_message) and not exact_reexport:
         attachment = None
     if exact_reexport and (not attachment or not attachment.lower().endswith((".md",".txt"))):
@@ -526,11 +529,11 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
             yield frame("done",{"model":"PODA Native","profile":"verified-tools","download":download,"answer":summary})
             return
         if diagram:
-                content = "Preparing a PNG of your previous diagram. You can download or copy the image below.\n\n```mermaid\n" + diagram + "\n```"
-                download = await save_response(content, "diagram-image")
-                yield frame("token", {"token": content})
-                yield frame("done", {"model": "diagram-image", "profile": "visual", "download": download, "diagram_image": diagram})
-                return
+            content = "Preparing a PNG of your previous diagram. You can download or copy the image below.\n\n```mermaid\n" + diagram + "\n```"
+            download = await save_response(content, "diagram-image")
+            yield frame("token", {"token": content})
+            yield frame("done", {"model": "diagram-image", "profile": "visual", "download": download, "diagram_image": diagram})
+            return
         if blocked:
             yield frame("status", {"message": "capability_action_gate", "model": "PODA capability ledger"})
             yield frame("token", {"token": blocked})
