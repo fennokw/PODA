@@ -286,7 +286,7 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
                     failures or previous_steps or (out["executed"] and re.search(r"\b(?:and then|then|after that|all|complete|finish|entire)\b",message,re.I))):
                 completion_review=True
                 if emit: emit("status",{"message":"planner_recovery","detail":"Checking outstanding task requirements against actual receipts"})
-                if not allow_public_web and allowed_tools is None and research.permits_web(message):
+                if not allow_public_web and allowed_tools is None and (brain_resolution.route.recovery_web if brain_resolution.route is not None else research.permits_web(message)):
                     # The existing ResearchScope still restricts public vocabulary
                     # and source URLs. Never transmit tool results or recall.
                     web_specs=[spec for spec in tools.model_tool_specs(snapshot)
@@ -336,6 +336,12 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
             except tools.ToolValidationError as exc:
                 out["flagged"].append({"name": name, "reason": str(exc)})
                 tool_results_for_model.append({"role": "tool", "content": json.dumps({"error": str(exc)})})
+                continue
+            from ..brain.routing import validate_target
+            permitted,reason=validate_target(brain_resolution.route,name,args)
+            if not permitted:
+                out["flagged"].append({"name":name,"reason":reason})
+                tool_results_for_model.append({"role":"tool","content":json.dumps({"error":reason})})
                 continue
             if name.startswith("web_"):
                 try:

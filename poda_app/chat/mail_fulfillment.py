@@ -124,8 +124,6 @@ def parameters(message: str, session_id: str | None, now: datetime | None = None
         # Repeat the exact reviewed scope, not a new guessed query/account.
         keys={"query","start_date","end_date","related_terms","limit","include_body","account_id","inbox_only","received_after","received_before","date_timezone","prioritize"}
         return {k:v for k,v in previous.items() if k in keys}
-    if previous and not begin and not end:
-        begin, end = previous.get("start_date"), previous.get("end_date")
     broad = bool(re.search(r"\b(all|anything|everything|past week|last week|this week|overview|brief|recent|important|should (?:check|look))\b", message, re.I))
     topics = []
     for cue, terms in TOPIC_CUES.items():
@@ -133,10 +131,8 @@ def parameters(message: str, session_id: str | None, now: datetime | None = None
             topics.extend(terms)
     # Broad reviews must NOT be reduced to a handful of literal terms.
     tokens = _keywords(message)
-    query = "" if broad else ((previous.get("query") or "") if previous and FOLLOWUP.search(message) else (tokens[0] if tokens else ""))
+    query = "" if broad else (tokens[0] if tokens else "")
     related = [] if broad else list(dict.fromkeys([*topics, *tokens]))[:7]
-    if previous and not related:
-        related = (previous.get("related_terms") or [])[:7]
     params = {"query": query, "start_date": begin, "end_date": end,
               "related_terms": related, "limit": 80, "include_body": True}
     if previous.get("account_id"):
@@ -309,7 +305,7 @@ def fulfill(message: str, session_id: str | None, account_id: str | None = None,
         params["account_id"] = account_id
     if _requested_top_count(message) and not date_first:
         params["prioritize"] = True
-    if params.get("query") and not FOLLOWUP.search(message):
+    if params.get("query") and not previous and not FOLLOWUP.search(message):
         # Only local llama.cpp sees the user query; no third-party inference.
         params["related_terms"] = list(dict.fromkeys([
             *(params.get("related_terms") or []), *_local_semantic_terms(message)]))[:7]

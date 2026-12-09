@@ -127,6 +127,11 @@ def web_route(message,*,explicit_plugin=False):
     return research.should_plan(message,explicit_plugin=explicit_plugin)
 
 
+def recovery_web_route(message):
+    from ..connectors import research
+    return research.permits_web(message)
+
+
 def mail_read(message):
     if re.search(r"\b(?:iMessage|text messages?|texts?|GroupMe|WhatsApp|Instagram)\b",message,re.I) and not re.search(r"\b(?:e-?mails?|inbox|mailbox)\b",message,re.I):
         return False
@@ -167,15 +172,24 @@ def prior_mail(db,res,message):
         return {}
     # Only a claimed successful dispatch for that exact source turn is
     # eligible. Legacy/unbound receipts do not establish a referent.
-    found=db.execute("""SELECT r.id,r.args_json FROM action_receipts r
+    found=db.execute("""SELECT r.id,r.args_json,d.args_hash FROM action_receipts r
       JOIN brain_dispatch_contracts d ON d.receipt_id=r.id
       WHERE r.session_id=? AND d.session_id=? AND d.request_id=? AND d.state='dispatched'
-      AND r.tool='mail_search' AND r.outcome='succeeded' AND r.verification IS NOT NULL
+      AND r.tool='mail_search' AND r.outcome='succeeded' AND r.verification IS NOT NULL AND r.verification!=''
       ORDER BY r.started_at DESC LIMIT 25""",(res.session_id,res.session_id,rows[0]["id"])).fetchall()
     if not found:return {}
-    try:choices=[(rid,json.loads(raw)) for rid,raw in found]
-    except (TypeError,ValueError):return {}
-    if any(not isinstance(args,dict) for _,args in choices):return {}
+    from .execution import args_hash
+    try:
+        choices=[]
+        for rid,raw,digest in found:
+            args=json.loads(raw)
+            if not isinstance(args,dict) or args_hash(args)!=digest:
+                res.unresolved_references.append("prior mail scope cannot be verified against dispatch")
+                return {}
+            choices.append((rid,args))
+    except (TypeError,ValueError):
+        res.unresolved_references.append("invalid prior mail scope")
+        return {}
     if len({json.dumps(args,sort_keys=True) for _,args in choices})!=1 or len(found)==25:
         res.unresolved_references.append("multiple prior mail search scopes")
         return {}
@@ -215,7 +229,9 @@ def inspect_request(res,message,*,native=False,plugin=None,mail_history=None):
     capability=is_capability_query(res.original) and not actions and not plugin and not native
     compound=is_compound_request(message)
     mail=mail_read(message) or bool(mail_history and mail_followup(message))
-    if mail_followup(message) and re.search(r"\bthose\b",message,re.I) and not mail_history:mail=False
+    if mail_followup(message) and re.search(r"\bthose\s+emails\b",message,re.I) and not mail_history:
+        mail=False
+        if not res.unresolved_references:res.unresolved_references.append("no verified prior mail scope for those emails")
     if plugin and plugin!="mail":mail=compound=False
     if res.unresolved_references or capability:mail=compound=False
     tool_task=looks_like_tool_task(message)
@@ -241,6 +257,7 @@ class Route:
     prior_mail_receipt:str|None=None
     artifact_event:str|None=None
     artifact_name:str|None=None
+    recovery_web:bool=False
 
 def decide(res,message,*,native=False,plugin=None,discussion_mode="",sandbox_target=False,
            uploaded=False,archive=False,exact_reexport=False,ephemeral=False,previous=False,
@@ -257,7 +274,8 @@ def decide(res,message,*,native=False,plugin=None,discussion_mode="",sandbox_tar
         plan=False
         mail=False
         compound=False
-    res.route=Route(message,capability,actions,tool_task,mail,compound,bool(native),web,separate,direct,plan,(mail_history or {}).get("receipt_id"),res.artifact_event,res.artifact_name)
+    recovery=bool(plan and not native and not plugin and not web and recovery_web_route(message))
+    res.route=Route(message,capability,actions,tool_task,mail,compound,bool(native),web,separate,direct,plan,(mail_history or {}).get("receipt_id"),res.artifact_event,res.artifact_name,recovery)
     res.query=message
     return res.route
 
@@ -339,3 +357,11 @@ def workspace_target(res,message,names):
     if recent:
         _bind_artifact(res,records[0],recent)
     return requested,recent
+
+
+def validate_target(route,tool,args):
+    """A planner can refine a concrete operation, not replace its resolved target."""
+    if route and route.artifact_name and tool in {"sandbox_read","sandbox_write"}:
+        if args.get("path")!=route.artifact_name:
+            return False,"Tool target differs from the Brain-selected workspace filename."
+    return True,""

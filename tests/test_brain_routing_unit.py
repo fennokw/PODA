@@ -6,6 +6,7 @@ from types import SimpleNamespace
 class RoutingTests(unittest.TestCase):
     def setUp(self):
         mock=patch.object(routing,"web_route",return_value=False);mock.start();self.addCleanup(mock.stop)
+        mock=patch.object(routing,"recovery_web_route",return_value=False);mock.start();self.addCleanup(mock.stop)
     def resolution(self,message,**kw):
         return context.Resolution(None,"s",message,message,"current",None,[],[],[],True,"fixture",0.,**kw)
     def test_capability_and_action_share_policy(self):
@@ -60,9 +61,10 @@ class RoutingTests(unittest.TestCase):
         db=sqlite3.connect(":memory:")
         self.addCleanup(db.close)
         db.execute("CREATE TABLE action_receipts(id,session_id,tool,outcome,verification,args_json,started_at)")
-        db.execute("CREATE TABLE brain_dispatch_contracts(receipt_id,session_id,request_id,state)")
+        db.execute("CREATE TABLE brain_dispatch_contracts(receipt_id,session_id,request_id,state,args_hash)")
         db.execute("INSERT INTO action_receipts VALUES('r','s','mail_search','succeeded','verified','{\"account_id\":\"school\"}','2026-12-01')")
-        db.execute("INSERT INTO brain_dispatch_contracts VALUES('r','s','a','dispatched')")
+        from poda_app.brain.execution import args_hash
+        db.execute("INSERT INTO brain_dispatch_contracts VALUES('r','s','a','dispatched',?)",(args_hash({"account_id":"school"}),))
         res=self.resolution("What did you find?")
         res.evidence=[dict(id="a",role="user",stream_id="session:s",sequence_no=1,content="Review my emails")]
         self.assertEqual(routing.prior_mail(db,res,res.original)["args"]["account_id"],"school")
@@ -75,9 +77,14 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(routing.prior_mail(db,res,res.original),{})
         res.session_id="s"
         db.execute("INSERT INTO action_receipts VALUES('r2','s','mail_search','succeeded','verified','{\"account_id\":\"personal\"}','2026-12-02')")
-        db.execute("INSERT INTO brain_dispatch_contracts VALUES('r2','s','a','dispatched')")
+        db.execute("INSERT INTO brain_dispatch_contracts VALUES('r2','s','a','dispatched',?)",(args_hash({"account_id":"personal"}),))
         self.assertEqual(routing.prior_mail(db,res,res.original),{})
         self.assertIn("multiple prior mail search scopes",res.unresolved_references)
+        db.execute("DELETE FROM brain_dispatch_contracts WHERE receipt_id='r2'")
+        db.execute("UPDATE brain_dispatch_contracts SET args_hash='tampered'")
+        res.unresolved_references=[]
+        self.assertEqual(routing.prior_mail(db,res,res.original),{})
+        self.assertIn("prior mail scope cannot be verified against dispatch",res.unresolved_references)
 
 
     def test_artifact_selection_uses_exact_current_identity(self):
@@ -88,7 +95,10 @@ class RoutingTests(unittest.TestCase):
         self.assertTrue(res.unresolved_references)
         res=self.resolution("Change a.md")
         self.assertEqual(routing.workspace_target(res,res.original,["a.md","b.md"]),(True,"a.md"))
-        self.assertEqual(routing.decide(res,res.original).artifact_name,"a.md")
+        route=routing.decide(res,res.original)
+        self.assertEqual(route.artifact_name,"a.md")
+        self.assertTrue(routing.validate_target(route,"sandbox_write",{"path":"a.md"})[0])
+        self.assertFalse(routing.validate_target(route,"sandbox_write",{"path":"b.md"})[0])
         res=self.resolution("Change the file",classification={"referents":["a"]})
         res.recent_assistants=[dict(id="b",stream_id="session:s",sandbox_file="b.md",content="B"),
                                dict(id="a",stream_id="session:s",sandbox_file="a.md",content="A")]
