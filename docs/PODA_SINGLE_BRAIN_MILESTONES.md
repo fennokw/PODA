@@ -1,6 +1,6 @@
 # PODA Single Brain — implementation milestone tracker
 
-**Progress: 3 of 20 certified. Next: 4. Overall release: HOLD.**
+**Progress: 4 of 20 certified. Next: 5. Overall release: HOLD.**
 
 This tracker operationalizes the original Single Brain implementation specification and handoff; it does not supersede or narrow them. Keep existing implementation and independent security controls. Work on `feat/single-brain-core`; do not merge into main or deploy adapters without authorization.
 
@@ -15,8 +15,8 @@ On each continuation, complete the earliest unfinished milestone. Implement, int
 | 1 | Stable regression baseline | Architecture and integration gates pass; exact baseline recorded | PASS |
 | 2 | Real neural trainer | Actual F16 model yields a numerical adapter passing identity, training-loss and regression-loss gates | PASS |
 | 3 | Adapter inference and quantization | F16 and Q4_K_M load, improve independent target behavior, preserve controls and support rollback | PASS — actual CPU lifecycle; Mac release verification outstanding |
-| 4 | Unified chat/context/routing | Remove competing legacy cognitive policies; ambiguity and target selection tests pass | Next |
-| 5 | Connector execution | Email, calendar, Notion, messaging and other external integration operations inherit validated cognitive contracts and independent authorization | Pending |
+| 4 | Unified chat/context/routing | Remove competing legacy cognitive policies; ambiguity and target selection tests pass | PASS — canonical chat routing and expanded regressions |
+| 5 | Connector execution | Email, calendar, Notion, messaging and other external integration operations inherit validated cognitive contracts and independent authorization | Next |
 | 6 | Native/local execution | Computer use, filesystem, software, GitHub, plugins and code execution have no known unbound execution, bypass or false success paths | Pending |
 | 7 | Other cognitive entry points | Daily automations, projects, voice and remaining entry points consume unified brain; unattended permissions remain independent | Pending |
 | 8 | Persistent generalized planning | Complex requests become durable objectives, subgoals and actionable dependencies | Pending |
@@ -189,3 +189,29 @@ Converter SHA256 `297502d115010e97b996e20dc9cdcfc90ee293df9b616259e5a646b64f4106
 - [Current macOS lifecycle matrix 48375003738](https://github.com/fennokw/PODA/actions/runs/48375003738) and [F16 trainer 48375003827](https://github.com/fennokw/PODA/actions/runs/48375003827) were queued at inspection; [desktop 48375232146](https://github.com/fennokw/PODA/actions/runs/48375232146) pending. Prior [desktop 48368669944](https://github.com/fennokw/PODA/actions/runs/48368669944) completed successfully on earlier code. Do not count the current queued/pending macOS jobs as passes. Final release gate must resolve any current implementation regression; verify actual Mac CI lifecycle and packaging before release. MPS acceleration on supported hardware, thermal and personal-machine performance remain separate from CPU proof.
 - Full two-cycle sequential retention is still unqualified and remains Milestone 14. Generalization, composition and role gates remain Milestone 15. The CPU lifecycle test meets the originally defined Milestone 3 functional criterion without narrowing those later requirements.
 - Post-push audit: actual CPU lifecycle and latest regression runs both completed successfully, original cases/scoring preserved, no personal profile deployment, no merge to main. Proceed to Milestone 4. Overall release HOLD.
+
+
+## Milestone 4 — PASS (2026-12-09): unified chat/context/routing
+
+Start: `7e744d7125267ba9f1989afe4bb98af114017120`. Certified implementation: `9162c0c846cf92a3a12176b10298870a4b4a446c`.
+
+### Implemented and audited
+
+- Consolidated chat capability and action intent, tool-task detection, standalone/compound mail routing, workspace decisions and web planning/recovery into `brain/routing.py`. The old gate and input interfaces delegate to the same policy; capability/authorization checks remain independent. A frozen request route is consumed by chat and the planner, and model selection consumes its effective query rather than selecting a different historical task.
+- Brain context owns historical objective selection/resume and validated reference selection. Clear independent requests override unrelated model classification; temporal objective selection is bounded; competing goals remain unresolved. The planner rejects an unresolved target and a request inconsistent with its route. Historical evidence is not authority to execute.
+- Removed independently selected last-mail-search context. A historical follow-up can inherit only a same-stream, successful claimed dispatch bound to the selected user event; its arguments must hash to the original dispatch. Conflicting accounts/scopes and changed or redacted arguments fail closed. No unrelated intervening message or cross-chat search can revive the old scope.
+- Removed independent recent workspace-file, diagram, previous-reply-export and attachment-retry lookups from the chat router. Those operations use canonical same-chat event evidence and explicit filename selection. A planner cannot replace a resolved sandbox filename with another. Ambiguous file requests stop before tools or a new active objective are created. An explicit retry of a same-chat attachment still works when long-term recall is disabled; this does not enable cross-chat recall.
+- The response prompt's compatibility path now uses the same Brain resolver; the planner's redundant historical coding-lessons selector was removed. Explicit plugin restrictions and existing connector, filesystem, native and approval gates remain intact.
+- Added six routing unit tests and three end-to-end routing tests, including a claimed and successfully completed mail tool dispatch using an isolated provider fixture, account/argument integrity, intervening-chat scope, exact workspace selection, capability-only routing and ambiguous-file refusal. Expanded the required integration workflow to include chat tools/inputs, work discussions, contextual mail search, capability gate, context recovery, resumable chat and daily scheduling.
+
+### Exact-revision evidence
+
+- [Architecture and integration CI 48406631893](https://github.com/fennokw/PODA/actions/runs/48406631893) completed successfully on the certified implementation. Integration: **355 passed, 2 skipped, 0 failures**, 33.46 seconds. Architecture: 125 Brain unit tests run (2 skipped because optional numerical training dependencies are not installed), plus 10 native routing, 3 semantic selection, and 5 verification provider tests. Compile, source guard, frontend syntax, execution inventory (zero reported violations), and the large-profile retrieval benchmark passed.
+- Downloaded the reproducible source artifact for `9162c0c846cf92a3a12176b10298870a4b4a446c` and independently ran 40 focused routing/chat/work-discussion tests locally: all passed. The attempted complete local integration invocation hit the execution container's time limit; it is not counted as a completed test run. Completed CI is the full-suite evidence.
+- Earlier failures were repaired, not waived: the new fixture initially omitted a Resolution field; the broader tests exposed a regression in same-chat attachment retry with long-term memory disabled. The corrected retry passed on the final revision.
+- Full native execution migration, provider authorization/dispatch integration, other non-chat entry points, actual-model semantic/reference qualification, sequential retention and release validation remain their own milestones. These tests use deterministic model substitutes and isolated provider fixtures where appropriate; they do not prove actual LLM semantic accuracy or live external account execution.
+
+### Outstanding platform qualification
+
+- [Mac lifecycle matrix 48375003738](https://github.com/fennokw/PODA/actions/runs/48375003738): the Q4_K_M job completed successfully; the F16 job was cancelled and is not certified. Current final-revision [desktop CI 48406631872](https://github.com/fennokw/PODA/actions/runs/48406631872) has not yet completed at this audit. These remain outstanding release requirements; do not infer a Mac F16 or complete packaging pass from the CPU lifecycle or Linux integration gates.
+- Overall release remains HOLD. Next: Milestone 5. `main` remains untouched.
