@@ -188,6 +188,7 @@ def selected(db,model_id,procedures,role='communication'):
     ids=[p["id"] for p in procedures][:4]
     marks=",".join("?" for _ in ids)
     from .adapter_quality import ROLES
+    from ..runtime.response_policy import VERSION as RESPONSE_POLICY
     if role not in ROLES:return None
     has_training=bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_training_lineage'").fetchone())
     replay=f""" OR EXISTS(
@@ -198,10 +199,17 @@ def selected(db,model_id,procedures,role='communication'):
     result=db.execute(f"""SELECT a.id FROM brain_adapters a JOIN brain_procedures p ON p.id=a.procedure_id
        JOIN brain_adapter_quality q ON q.adapter_id=a.id AND q.role=? AND q.passed=1
          AND q.base_sha256=a.base_sha256 AND q.adapter_sha256=a.adapter_sha256
+         AND json_extract(q.metrics_json,'$.response_policy')=?
        WHERE a.model_id=? AND a.state='deployed' AND p.state='approved'
        AND (a.procedure_id IN ({marks}){replay})
-       ORDER BY a.created_at DESC LIMIT 2""",(role,model_id,*ids,*(ids if has_training else []))).fetchall()
+       ORDER BY a.created_at DESC LIMIT 2""",(role,RESPONSE_POLICY,model_id,*ids,*(ids if has_training else []))).fetchall()
     return result[0][0] if len(result)==1 else None
+
+def verify_record(record,item=None):
+    item=item or model_item(record["model_id"])
+    if item["id"]!=record["model_id"] or hashlib.sha256(record["artifact"]).hexdigest()!=record["adapter_sha256"] or fingerprint(item["path"])!=record["base_sha256"]:
+        raise ValueError("Adapter or base fingerprint changed")
+    return True
 
 def load(identifier,model_id,evaluation=False):
     from ..runtime.db import connect
@@ -209,11 +217,13 @@ def load(identifier,model_id,evaluation=False):
     with closing(connect()) as db:
         row=db.execute("""SELECT a.* FROM brain_adapters a JOIN brain_procedures p ON p.id=a.procedure_id
           WHERE a.id=? AND a.model_id=? AND p.state='approved'""",(identifier,model_id)).fetchone()
-        if not evaluation and row:require_training_identity(db,identifier)
+        if not evaluation and row:
+            from .adapter_quality import passed
+            require_training_identity(db,identifier)
+            if not passed(db,identifier):raise ValueError("Current reviewed adapter quality is missing")
     if not row or row["state"] not in ({"candidate","evaluated","deployed"} if evaluation else {"deployed"}):
         raise ValueError("Adapter is unavailable or not deployed")
-    if hashlib.sha256(row["artifact"]).hexdigest()!=row["adapter_sha256"] or fingerprint(model_item(model_id)["path"])!=row["base_sha256"]:
-        raise ValueError("Adapter or base fingerprint changed")
+    verify_record(dict(row))
     return dict(row)
 
 def evaluate(identifier,model_id,prompt):
@@ -242,14 +252,17 @@ def require_training_identity(db,identifier):
             raise ValueError("A source used for continual learning is no longer approved")
 
 def deploy(db,identifier,version,state):
-    if state not in {"deployed","retired"}:raise ValueError("Invalid state")
+    if state not in {"deployed","evaluated","retired"}:raise ValueError("Invalid state")
     if state=="deployed":
         require_training_identity(db,identifier)
         from .adapter_quality import passed
-        row=db.execute("""SELECT 1 FROM brain_adapters a JOIN brain_procedures p ON p.id=a.procedure_id
+        row=db.execute("""SELECT a.* FROM brain_adapters a JOIN brain_procedures p ON p.id=a.procedure_id
               WHERE a.id=? AND a.state='evaluated' AND p.state='approved'""",(identifier,)).fetchone()
         if not row or not passed(db,identifier):
             raise ValueError("A passed reviewed held-out role evaluation with target improvement and no control regression is required")
+        verify_record(dict(row))
+    if state=="evaluated" and not db.execute("SELECT 1 FROM brain_adapters WHERE id=? AND version=? AND state='deployed'",(identifier,version)).fetchone():
+        raise ValueError("Only a current deployment may be deactivated")
     result=db.execute("""UPDATE brain_adapters SET state=?,version=version+1 WHERE id=? AND version=? AND state!='retired'""",
                       (state,identifier,version))
     if result.rowcount!=1:raise ValueError("Adapter revision changed")

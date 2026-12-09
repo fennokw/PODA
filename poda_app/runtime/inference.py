@@ -21,7 +21,7 @@ from typing import Any, AsyncIterator, Iterator
 
 import httpx
 
-from . import config, llama_install, model_catalog
+from . import config, llama_install, model_catalog, response_policy
 from .db import get_setting
 
 _DEFAULTS = {"backend": "auto", "cache_k": "f16", "cache_v": "f16", "flash_attention": "auto",
@@ -150,12 +150,13 @@ class Slot:
             try:
                 adaptation=neural.load(adapter,model)
             except ValueError as exc:
+                if self.worker and self.worker.brain_adapter_id==adapter:self.stop()
                 raise InferenceError(str(exc)) from exc
             item={**item,"_brain_adapter":adaptation}
         signature = (model, backend, spec, preferences["cache_k"], preferences["cache_v"],
                      preferences["flash_attention"], preferences["gpu_layers"], preferences["context_limit"])
         if adaptation:
-            signature+=(adaptation["id"],adaptation["adapter_sha256"])
+            signature+=(adaptation["id"],adaptation["adapter_sha256"],adaptation["base_sha256"])
         if (self.worker and self.worker.signature == signature and self.worker.context >= context
                 and self.worker.process.poll() is None):
             return self.worker
@@ -202,10 +203,18 @@ class Slot:
             if self.embedding or item.get("vision"):
                 temporary.cleanup()
                 raise InferenceError("LoRA experiments support text models only")
-            adapter_path=Path(temporary.name)/"adapter.gguf"
-            with os.fdopen(os.open(adapter_path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),"wb") as f:
-                f.write(adaptation["artifact"])
-            args+=["--lora",str(adapter_path)]
+            try:
+                from ..brain import neural
+                neural.verify_record(adaptation,item)
+                adapter_path=Path(temporary.name)/"adapter.gguf"
+                with os.fdopen(os.open(adapter_path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),"wb") as f:
+                    f.write(adaptation["artifact"])
+                if neural.fingerprint(adapter_path)!=adaptation["adapter_sha256"]:
+                    raise ValueError("Materialized adapter fingerprint changed")
+                args+=["--lora",str(adapter_path)]
+            except BaseException:
+                temporary.cleanup()
+                raise
         env = {key: os.environ[key] for key in ("PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "WINDIR",
                                                "TEMP", "TMP", "TMPDIR", "LANG", "LOCALAPPDATA") if key in os.environ}
         try:
@@ -233,7 +242,7 @@ class Slot:
                                 if not loaded.is_success:
                                     raise InferenceError("llama.cpp did not report the loaded adapter")
                                 adapters=loaded.json()
-                                if not isinstance(adapters,list) or len(adapters)!=1 or float(adapters[0].get("scale",0))!=1 or Path(adapters[0].get("path","")).name!=adapter_path.name:
+                                if not isinstance(adapters,list) or len(adapters)!=1 or float(adapters[0].get("scale",0))!=1 or Path(adapters[0].get("path","")).resolve()!=adapter_path.resolve():
                                     raise InferenceError("LoRA load verification failed")
                                 worker.brain_adapter_id=adaptation["id"]
                                 worker.brain_adapter_sha256=adaptation["adapter_sha256"]
@@ -303,6 +312,8 @@ def _payload(messages: list[dict], model: str, options: dict, tools: list | None
              think: bool | None, format: str | dict | None, streaming: bool) -> dict:
     payload = {"messages": _messages(messages), "model": model, "stream": streaming,
                "temperature": options.get("temperature", .1), "max_tokens": options.get("num_predict", 1600)}
+    if "seed" in options:payload["seed"]=int(options["seed"])
+    if "cache_prompt" in options:payload["cache_prompt"]=bool(options["cache_prompt"])
     if tools:
         payload["tools"] = tools
     if think is not None:
@@ -692,6 +703,25 @@ def compare_brain_checkpoint(model,path,metadata,prompt):
     finally:_chat.lock.release()
 
 
+def verify_adapter_state(worker,record=None):
+    """Require the actual server to report the exact adapter or no adapters."""
+    if getattr(worker,"brain_adapter_id",None)!=(record["id"] if record else None):
+        raise InferenceError("Exact adapter isolation not verified")
+    if getattr(worker,"brain_adapter_sha256",None)!=(record["adapter_sha256"] if record else None):
+        raise InferenceError("Loaded adapter fingerprint differs")
+    with httpx.Client(trust_env=False,timeout=10) as client:
+        response=client.get(worker.url+"/lora-adapters",headers=worker.headers)
+        if not response.is_success:raise InferenceError("Local runtime did not report adapter state")
+        adapters=response.json()
+    if not isinstance(adapters,list) or len(adapters)!=(1 if record else 0):
+        raise InferenceError("Unexpected active adapter set")
+    if record and (float(adapters[0].get("scale",0))!=1.0 or Path(adapters[0].get("path","")).resolve()!=(Path(worker.temporary.name)/"adapter.gguf").resolve()):
+        raise InferenceError("Active adapter path or scale differs")
+    return True
+
+def baseline_brain_suite(model,prompts):
+    return compare_brain_adapter_suite(model,None,prompts)["baseline"]
+
 def compare_brain_adapter_suite(model,record,prompts,*,reference=None):
     """Frozen baseline and actual GGUF adapter, same seed and decoding, one
     worker per variant. No tools, approvals, external requests or side effects."""
@@ -704,20 +734,19 @@ def compare_brain_adapter_suite(model,record,prompts,*,reference=None):
         prefs=settings();binary=llama_install.executable(prefs["backend"])
         if not binary:raise InferenceError("Local llama.cpp unavailable")
         item=neural.model_item(model)
-        if neural.fingerprint(item["path"])!=record["base_sha256"]:raise InferenceError("Base checkpoint changed")
-        if reference and (reference["base_sha256"]!=record["base_sha256"] or reference["model_id"]!=record["model_id"]):raise InferenceError("Reference adapter uses a different checkpoint")
+        if record:neural.verify_record(record,item)
+        if reference and (not record or reference["base_sha256"]!=record["base_sha256"] or reference["model_id"]!=record["model_id"]):raise InferenceError("Reference adapter uses a different checkpoint")
         context=min(int(prefs["context_limit"]),4096)
         groups=[]
-        for adaptation in (None,record)+((reference,) if reference else ()):
+        for adaptation in (None,)+((record,) if record else ())+((reference,) if reference else ()):
             worker=None;results=[]
             try:
                 worker=_chat._spawn(binary,{**item,"_brain_adapter":adaptation},context,("brain-suite",secrets.token_hex(8)),"none",prefs,None)
-                if getattr(worker,"brain_adapter_id",None)!=(adaptation["id"] if adaptation else None):raise InferenceError("Exact adapter isolation not verified")
+                verify_adapter_state(worker,adaptation)
                 for prompt in prompts:
-                    payload=_payload([{"role":"user","content":prompt}],model,{"temperature":0.,"num_predict":256},None,False,None,False)
-                    payload["seed"]=42
-                    # Separate requests must not share altered KV state.
-                    payload["cache_prompt"]=False
+                    # Identical production formatting policy; no memory,
+                    # example answers, tools, or benchmark-specific hints.
+                    payload=_payload(response_policy.review_messages(prompt),model,{"temperature":0.,"num_predict":256,"seed":42,"cache_prompt":False},None,False,None,False)
                     count=_count_prompt(worker,payload)
                     if count is not None and count+384>context:raise ContextOverflow(count,context)
                     response=next(_complete_sync(payload,worker,120))
@@ -726,5 +755,5 @@ def compare_brain_adapter_suite(model,record,prompts,*,reference=None):
             finally:
                 if worker:worker.close()
             groups.append(results)
-        return {"baseline":groups[0],"candidate":groups[1],**({"reference":groups[2]} if reference else {}),"elapsed_ms":round((time.perf_counter()-began)*1000,2)}
+        return {"baseline":groups[0],**({"candidate":groups[1]} if record else {}),**({"reference":groups[2]} if reference else {}),"response_policy":response_policy.VERSION,"elapsed_ms":round((time.perf_counter()-began)*1000,2)}
     finally:_chat.lock.release()

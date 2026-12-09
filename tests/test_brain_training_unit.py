@@ -91,5 +91,13 @@ class FrozenPrefixTests(unittest.TestCase):
         prepared,base=tiny.prepare(x)
         self.assertIsNone(prepared)
         torch.testing.assert_close(tiny.logits(x,prepared),base)
+        from unittest.mock import patch
+        mismatch=training_worker.FrozenPrefix(model,1,"cpu")
+        with patch.object(mismatch,"forward",side_effect=lambda data:model(input_ids=x).logits.detach()+1):
+            rejected,reference=mismatch.prepare(x)
+        self.assertIsNone(rejected)
+        self.assertEqual(mismatch.rejected,1)
+        self.assertEqual(mismatch.verified,0)
+        torch.testing.assert_close(mismatch.logits(x,rejected),reference)
 
 if __name__=="__main__":unittest.main()

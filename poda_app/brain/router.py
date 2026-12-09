@@ -182,8 +182,8 @@ class AdapterDeployment(BaseModel):
 
 @router.post("/neural/{identifier}/state")
 def brain_adapter_state(identifier:str,body:AdapterDeployment):
-    if body.state=="deployed" and not body.reviewed:
-        raise HTTPException(409,"Review the actual evaluation before deployment")
+    if body.state in {"deployed","evaluated"} and not body.reviewed:
+        raise HTTPException(409,"Review the adapter deployment or deactivation")
     try:
         with closing(connect()) as db,db:
             return {"version":neural.deploy(db,identifier,body.expected_version,body.state)}

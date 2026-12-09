@@ -13,6 +13,15 @@ class QualityTests(unittest.TestCase):
         self.assertFalse(measure(cases,baseline,candidate)["passed"])
         candidate[-1]["verified_loaded"]=False
         with self.assertRaises(ValueError):measure(cases,baseline,candidate)
+    def test_unchanged_baseline_control_floor(self):
+        cases=[{"expected":"yes","split":s} for s in ("target","control") for _ in range(4)]
+        baseline=[{"text":"no" if i<4 or i==7 else "yes","verified_loaded":False} for i in range(8)]
+        candidate=[{"text":"yes","verified_loaded":True} for _ in range(8)]
+        result=measure(cases,baseline,candidate)
+        self.assertEqual(result["target"]["candidate_correct"],4)
+        self.assertEqual(result["control"]["baseline_correct"],3)
+        self.assertFalse(result["passed"])
+
     def test_retention_requires_independent_verified_outputs(self):
         from poda_app.brain.adapter_quality import measure_retention
         cases=[{"expected":"old"},{"expected":"control"}]

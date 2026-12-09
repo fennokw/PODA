@@ -70,6 +70,7 @@ class FrozenPrefix:
         self.bytes=0
         self.hits=0
         self.verified=0
+        self.rejected=0
 
     def _copy(self,value,device,memo,usage=None):
         torch=self.torch
@@ -105,14 +106,17 @@ class FrozenPrefix:
         usage=[0]
         try:
             cached=self._copy((hidden,calls),"cpu",{},usage)
-        except MemoryError:
-            # Long inputs retain the original full-forward path, not a lossy cache.
+        except (MemoryError, ValueError):
+            # An optional acceleration cannot determine training eligibility.
+            self.rejected+=1
             return None,reference
         with torch.no_grad():
             replay=self.forward(cached)
             tolerance=1e-3 if reference.dtype==torch.float16 else 1e-4
             if not torch.allclose(reference.float(),replay.float(),rtol=tolerance,atol=tolerance):
-                raise ValueError("Frozen prefix replay does not match original model")
+                # Keep the original tolerance. Never use a non-equivalent replay.
+                self.rejected+=1
+                return None,reference
         self.verified+=1
         self.bytes+=usage[0]
         return cached,reference
@@ -302,7 +306,7 @@ def run(job_path):
     import resource
     metrics={"baseline":baseline,"candidate":candidate,"initial_loss":losses[0],"final_loss":losses[-1],
              "a_delta_norm":a_change,"b_norm":change,"rank":rank,"alpha":alpha,"layer":layer,"targets":[n for n,_ in adapters],"device":device,
-             "steps":cfg["steps"],"training_dtype":str(dtype),"prefix_cache":{"verified_examples":suffix.verified,"hits":suffix.hits,"bytes":suffix.bytes,"teacher_bytes":teacher_bytes},"selected_step":best_step,"validation_curve":validation,"architecture":architecture,
+             "steps":cfg["steps"],"training_dtype":str(dtype),"prefix_cache":{"verified_examples":suffix.verified,"rejected_examples":suffix.rejected,"hits":suffix.hits,"bytes":suffix.bytes,"teacher_bytes":teacher_bytes},"selected_step":best_step,"validation_curve":validation,"architecture":architecture,
              "preservation_weight":float(cfg.get("preservation_weight",.15)),"samples":{k:len(v) for k,v in groups.items()},
              "peak_rss_raw":resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
              "gate_passed":candidate["eval"]<baseline["eval"] and candidate["control"]<=baseline["control"]+.05}

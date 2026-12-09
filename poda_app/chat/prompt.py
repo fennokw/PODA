@@ -9,6 +9,7 @@ from ..runtime.db import get_setting
 from ..runtime.capability import ledger_context
 from ..memory import retrieval, store
 from . import working_context
+from ..runtime.response_policy import RULE as OUTPUT_FORMAT_RULE
 
 TRUTH_CONTRACT = """NON-NEGOTIABLE TRUTH / CALIBRATION CONTRACT:
 - Truth is more important than agreement, reassurance, or completing the user's requested narrative.
@@ -119,6 +120,7 @@ CURRENT SYSTEM-STATE MEMORY — AUTHORITATIVE:
 {access_block(capabilities)}
 {calendar_profile_block() if capabilities.get('calendar',{}).get('provider','notion') == 'notion' and capabilities.get('notion',{}).get('connected') else ''}
 {TRUTH_CONTRACT}
+{OUTPUT_FORMAT_RULE}
 
 (The full machine-readable capability manifest is available via the list_capabilities tool; the ledger lines above are its summary.)
 

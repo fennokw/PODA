@@ -9,7 +9,9 @@ import json
 import re
 from datetime import datetime,timezone
 import hashlib
+from ..runtime import response_policy
 VERSION="single-brain-quality-v1"
+POLICY_MIGRATION="single-brain-quality-output-format-v1"
 ROLES={"communication","reasoning","coding"}
 MIN_TARGET=4
 MIN_CONTROL=4
@@ -32,7 +34,10 @@ def install(db):
     # Quarantine previously deployed artifacts that had only an output-difference
     # check. They remain stored and can be evaluated again under explicit review.
     first=db.execute("INSERT OR IGNORE INTO schema_migrations VALUES (?,?)",(VERSION,datetime.now(timezone.utc).isoformat())).rowcount
-    if first:db.execute("UPDATE brain_adapters SET state='evaluated',version=version+1 WHERE state='deployed'")
+    policy_first=db.execute("INSERT OR IGNORE INTO schema_migrations VALUES (?,?)",(POLICY_MIGRATION,datetime.now(timezone.utc).isoformat())).rowcount
+    if first or policy_first:
+        db.execute("UPDATE brain_adapter_quality SET passed=0")
+        db.execute("UPDATE brain_adapters SET state='evaluated',version=version+1 WHERE state='deployed'")
     return bool(first)
 
 def normalized(text):return " ".join(str(text).casefold().split())
@@ -104,6 +109,7 @@ def evaluate(identifier,model_id,role,cases,consent,*,public_fixture_diagnostics
         raise ValueError("Retained evaluation must remain independent of new training and evaluation")
     if len(cases)+len(retained)>96:raise ValueError("Retained evaluation exceeds the bounded 96-case budget")
     actual=inference.compare_brain_adapter_suite(model_id,record,[c["prompt"] for c in cases])
+    if actual.get("response_policy")!=response_policy.VERSION:raise ValueError("Evaluation response policy differs")
     metrics=measure(cases,actual["baseline"],actual["candidate"])
     if prior_id:
         reference=neural.load(prior_id,model_id,evaluation=True)
@@ -111,6 +117,7 @@ def evaluate(identifier,model_id,role,cases,consent,*,public_fixture_diagnostics
         for i in range(0,len(retained),24):
             batch=retained[i:i+24]
             evaluated=inference.compare_brain_adapter_suite(model_id,record,[c["prompt"] for c in batch],reference=reference)
+            if evaluated.get("response_policy")!=response_policy.VERSION:raise ValueError("Retention response policy differs")
             previous.extend(evaluated["reference"]);candidate.extend(evaluated["candidate"])
         retention=measure_retention(retained,previous,candidate)
         metrics["retention"]={**retention,"prior_adapter_id":prior_id}
@@ -120,7 +127,7 @@ def evaluate(identifier,model_id,role,cases,consent,*,public_fixture_diagnostics
     if public_fixture_diagnostics is not None:
         public_fixture_diagnostics.extend({"case":c,"baseline":b,"candidate":a} for c,b,a in zip(cases,actual["baseline"],actual["candidate"]))
     digest=hashlib.sha256(json.dumps(cases,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
-    metrics.update({"suite_hash":digest,"role":role,"method":"reviewed exact-answer test; narrow role validation, not universal competence",
+    metrics.update({"suite_hash":digest,"role":role,"response_policy":response_policy.VERSION,"method":"reviewed exact-answer test; narrow role validation, not universal competence",
                     "elapsed_ms":actual["elapsed_ms"],"base_sha256":record["base_sha256"],"adapter_sha256":record["adapter_sha256"]})
     with closing(connect()) as db,db:
         db.execute("BEGIN IMMEDIATE")
@@ -140,7 +147,7 @@ def evaluate(identifier,model_id,role,cases,consent,*,public_fixture_diagnostics
 def passed(db,identifier,role=None):
     return bool(db.execute("""SELECT 1 FROM brain_adapter_quality q JOIN brain_adapters a ON a.id=q.adapter_id
       WHERE q.adapter_id=? AND q.passed=1 AND q.base_sha256=a.base_sha256 AND q.adapter_sha256=a.adapter_sha256
-      AND (? IS NULL OR q.role=?)""",(identifier,role,role)).fetchone())
+      AND json_extract(q.metrics_json,'$.response_policy')=? AND (? IS NULL OR q.role=?)""",(identifier,response_policy.VERSION,role,role)).fetchone())
 
 def list_quality(db):
     from .graph import query_rows

@@ -223,9 +223,9 @@
           validate.onclick=async()=>{if(!await confirmDialog({title:'Evaluate local adapter?',body:'Confirm these independently reviewed cases were not used in training. Exact-answer scoring is local and no tools execute.',confirmLabel:'Evaluate'}))return;validate.disabled=true;try{const result=await api('/brain/neural/'+a.id+'/quality',{method:'POST',body:{model_id:a.model_id,role:role.value,cases:JSON.parse(suite.value),consent:true}});detail.replaceChildren(el('pre',{class:'json'},JSON.stringify(result,null,2)),el('button',{class:'btn',onclick:refresh},'Refresh state'));}catch(e){detail.replaceChildren(errorNode(e));validate.disabled=false;}};
           const passed=quality.evaluations.some(q=>q.adapter_id===a.id&&q.passed);
           const buttons=el('div',{class:'row'});
-          for(const state of a.state==='evaluated'&&passed?['deployed','retired']:a.state==='retired'?[]:['retired']){
-            const b=el('button',{class:'btn'},state==='deployed'?'Deploy after review':'Deactivate / retire');
-            b.onclick=async()=>{if(!(await confirmDialog({title:state==='deployed'?'Deploy actual LoRA?':'Retire adapter?',body:'This cannot grant any permissions. Model quality has not been automatically established.',confirmLabel:'Confirm'})))return;
+          for(const state of a.state==='evaluated'&&passed?['deployed','retired']:a.state==='deployed'?['evaluated','retired']:a.state==='retired'?[]:['retired']){
+            const b=el('button',{class:'btn'},state==='deployed'?'Deploy after review':state==='evaluated'?'Deactivate / rollback':'Retire permanently');
+            b.onclick=async()=>{if(!(await confirmDialog({title:state==='deployed'?'Deploy actual LoRA?':state==='evaluated'?'Roll back this deployment?':'Retire adapter?',body:state==='evaluated'?'New requests will use the base model or another separately approved adapter. The evaluated artifact is retained for explicit redeployment. In-flight replies can finish.':'This cannot grant permissions. Deployment requires reviewed current-model quality; retirement cannot be reversed.',confirmLabel:'Confirm'})))return;
               try{await api('/brain/neural/'+a.id+'/state',{method:'POST',body:{state,expected_version:a.version,reviewed:true}});await refresh();}catch(e){detail.replaceChildren(errorNode(e));}};
             buttons.append(b);
           }

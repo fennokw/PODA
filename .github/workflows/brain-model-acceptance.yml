@@ -11,6 +11,7 @@ on:
       - poda_app/brain/checkpoint_identity.py
       - poda_app/brain/adapter_quality.py
       - poda_app/runtime/inference.py
+      - poda_app/runtime/response_policy.py
       - .github/workflows/brain-model-acceptance.yml
 permissions:
   contents: read
