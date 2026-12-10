@@ -165,7 +165,7 @@ def test_github_publish_uses_atomic_tree_and_checks_readback(client, monkeypatch
                 assert payload["draft"] is True
                 return {"number": 42}
             case ("GET", "/pulls/42"):
-                return {"number":42,"state":"open","title":"Fix startup","head":{"sha":head,"ref":"poda/test","repo":{"full_name":repo}}, "base":{"ref":"main","repo":{"full_name":repo}}, "draft": True,
+                return {"number":42,"state":"open","title":"Fix startup","head":{"sha":head,"ref":"poda/test","repo":{"full_name":repo}}, "base":{"ref":"main","sha":commit,"repo":{"full_name":repo}}, "draft": True,
                         "html_url": "https://github.com/example/project/pull/42"}
         raise AssertionError(calls)
 

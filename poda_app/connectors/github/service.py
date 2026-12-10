@@ -115,7 +115,10 @@ def _publish_stage(args, stage, path, payload, verify):
             result = _request(repo, path, "POST", payload)
         if not verify(result):
             raise RuntimeError("GitHub " + stage + " readback did not match; inspect before retrying.")
-        receipts.close_receipt(rid, "succeeded", "Verified GitHub " + stage + " by independent readback.")
+        import json
+        identity=result.get("sha") if stage in {"tree","commit"} else payload.get("sha") if stage=="ref" else result.get("number")
+        receipts.close_receipt(rid, "succeeded", "Verified GitHub " + stage + " by independent readback.",detail=json.dumps({"stage":stage,"identity":identity}))
+        dispatch.HANDLER.get()["github_chain"][stage]=identity
         return result
 
 
@@ -156,6 +159,7 @@ def publish(repo, base, expected_base, branch, title, changes):
     if commit["sha"] != expected_base:
         raise RuntimeError("The GitHub base branch changed. Refresh the repo map and review a new patch.")
     base_tree = commit["commit"]["tree"]["sha"]
+    dispatch.HANDLER.get()["github_chain"]={"base_tree":base_tree}
     previous = _request(repo, "/git/trees/" + base_tree + "?recursive=1")
     if previous.get("truncated"):
         raise RuntimeError("GitHub truncated the base tree. Use a local checkout for this change.")
@@ -171,7 +175,11 @@ def publish(repo, base, expected_base, branch, title, changes):
         observed = _request(repo, "/git/trees/" + result["sha"] + "?recursive=1")
         if observed.get("truncated") or observed.get("sha") != result["sha"]:return False
         files = {e["path"]:e for e in observed["tree"]}
-        return all(files.get(e["path"],{}).get("sha")==_blob_sha(e["content"]) and files[e["path"]].get("mode")==e["mode"] for e in entries)
+        if not all(files.get(e["path"],{}).get("sha")==_blob_sha(e["content"]) and files[e["path"]].get("mode")==e["mode"] for e in entries):return False
+        # Tree directory identities legitimately change; every unrelated leaf must not.
+        old_leaves={k:(v.get("sha"),v.get("mode"),v.get("type")) for k,v in modes.items() if k not in seen and v.get("mode")!="040000"}
+        new_leaves={k:(v.get("sha"),v.get("mode"),v.get("type")) for k,v in files.items() if k not in seen and v.get("mode")!="040000"}
+        return old_leaves==new_leaves
     tree = _publish_stage(args, "tree", "/git/trees", {"base_tree": base_tree, "tree": entries}, verify_tree)
     if tree["sha"] == base_tree:
         raise ValueError("The proposed files match the GitHub base.")
@@ -184,6 +192,8 @@ def publish(repo, base, expected_base, branch, title, changes):
     def verify_ref(result):
         observed = _request(repo, "/git/ref/heads/" + quote(branch, safe="/"))
         return observed.get("ref")=="refs/heads/"+branch and observed["object"]["sha"]==head["sha"]
+    if _request(repo,"/commits/"+quote(base,safe=""))["sha"]!=expected_base:
+        raise RuntimeError("The reviewed base branch changed during publication.")
     # Never replay a ref creation after an uncertain provider response.
     _publish_stage(args, "ref", "/git/refs", {"ref": "refs/heads/" + branch, "sha": head["sha"]}, verify_ref)
     owner = repo.split("/")[0]
@@ -191,7 +201,7 @@ def publish(repo, base, expected_base, branch, title, changes):
     def matches_pr(verified):
         return (verified.get("draft") is True and verified.get("state")=="open" and verified.get("title")==title
                 and verified["head"]["sha"]==head["sha"] and verified["head"]["ref"]==branch
-                and verified["base"]["ref"]==base
+                and verified["base"]["ref"]==base and verified["base"]["sha"]==expected_base
                 and verified["head"]["repo"]["full_name"].casefold()==repo.casefold()
                 and verified["base"]["repo"]["full_name"].casefold()==repo.casefold())
     def verify_pull(result):

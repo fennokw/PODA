@@ -34,6 +34,10 @@ def audit(root=ROOT):
                 violations.append({"file":rel,"line":n.lineno,"reason":"Raw registered local mutation outside handler dispatch"})
             if name in {"software.install","software.uninstall"} and rel!="poda_app/agent/software_router.py":
                 violations.append({"file":rel,"line":n.lineno,"reason":"Unreviewed software installation entry"})
+            if name in {"sandbox_files.save","sandbox_files.save_content"} and rel!="poda_app/chat/router.py":
+                violations.append({"file":rel,"line":n.lineno,"reason":"Unreviewed workspace artifact entry"})
+            if name=="sandbox_files.upload" and rel!="poda_app/agent/sandbox_router.py":
+                violations.append({"file":rel,"line":n.lineno,"reason":"Unreviewed workspace upload"})
             if name=="virtualdj_local.play_selected" and rel!="poda_app/computer_use.py":
                 violations.append({"file":rel,"line":n.lineno,"reason":"Unreviewed adapter mutation"})
             if tail=="execute_direct" and rel not in DIRECT:

@@ -408,7 +408,10 @@ def _wire_target(entry,provider,method,path,payload):
             raise PermissionError("GitHub repository grant changed")
         paths={"tree":"/git/trees","commit":"/git/commits","ref":"/git/refs","pull":"/pulls"}
         if provider!="github" or method!="POST" or path!=args["repo"]+paths[stage] or effect!={"path":path,"payload":payload}:return False
+        parent=HANDLER.get()
+        chain=parent.get("github_chain",{}) if parent else {}
         if stage=="tree":
+            if payload.get("base_tree")!=chain.get("base_tree"):return False
             entries=payload.get("tree",[])
             return (set(payload)=={"base_tree","tree"} and service.SHA.fullmatch(payload["base_tree"]) is not None
                     and len(entries)==len(args["changes"])
@@ -416,10 +419,10 @@ def _wire_target(entry,provider,method,path,payload):
                     and [{"path":e["path"],"content":e["content"]} for e in entries]==args["changes"])
         if stage=="commit":
             return (set(payload)=={"message","tree","parents"} and payload["message"]==args["title"]
-                    and payload["parents"]==[args["expected_base"]] and service.SHA.fullmatch(payload["tree"]) is not None)
+                    and payload["parents"]==[args["expected_base"]] and service.SHA.fullmatch(payload["tree"]) is not None and payload["tree"]==chain.get("tree"))
         if stage=="ref":
-            return set(payload)=={"ref","sha"} and payload["ref"]=="refs/heads/"+args["branch"] and service.SHA.fullmatch(payload["sha"]) is not None
-        return payload=={"title":args["title"],"head":args["branch"],"base":args["base"],"draft":True,"body":service.DRAFT_BODY}
+            return set(payload)=={"ref","sha"} and payload["ref"]=="refs/heads/"+args["branch"] and service.SHA.fullmatch(payload["sha"]) is not None and payload["sha"]==chain.get("commit")
+        return bool(chain.get("commit") and chain.get("ref")==chain["commit"]) and payload=={"title":args["title"],"head":args["branch"],"base":args["base"],"draft":True,"body":service.DRAFT_BODY}
     if operation in {"mail.action","mail.draft","mail.send"}:
         from ..connectors.email import service
         acct=service.get_account(effect["account_id"])
@@ -521,6 +524,16 @@ def consume_wire(provider,method,path,payload):
     current=execution.ACTIVE.get()
     if not current or current.id!=value["contract"] or EFFECT.get()!=value["entry"] or not _wire_target(value["entry"],provider,method,path,payload):raise PermissionError("Provider authorization changed before send")
     value["used"]=True
+
+def consume_transport(provider,method,path,payload):
+    """The HTTP boundary must receive the already consumed exact wire claim once."""
+    value=WIRE.get()
+    key=(provider,method.upper(),execution.args_hash(path),execution.args_hash(payload))
+    current=execution.ACTIVE.get()
+    if not value or not value["used"] or value.get("transport_used") or value["key"]!=key or not current or current.id!=value["contract"] or EFFECT.get()!=value["entry"] or not _wire_target(value["entry"],provider,method,path,payload):
+        raise PermissionError("Unbound or repeated provider transport")
+    value["transport_used"]=True
+
 
 def notion_create(client,payload,rid=None):
     with wire_effect("notion","POST","/pages",payload,rid):

@@ -30,7 +30,7 @@ def fake_github(monkeypatch):
         calls.append((method, path))
         pr = {"number": 1, "state": "open", "draft": True, "title": ARGS["title"],
               "head": {"sha": HEAD, "ref": ARGS["branch"], "repo": {"full_name": REPO}},
-              "base": {"ref": "main", "repo": {"full_name": REPO}}, "html_url": "https://github.com/example/project/pull/1"}
+              "base": {"ref": "main", "sha": BASE, "repo": {"full_name": REPO}}, "html_url": "https://github.com/example/project/pull/1"}
         responses = {
             ("GET", "/commits/main"): {"sha": BASE, "commit": {"tree": {"sha": OLD_TREE}}},
             ("GET", "/git/trees/" + OLD_TREE + "?recursive=1"): {"tree": []},
@@ -76,3 +76,11 @@ def test_parent_cannot_change_reviewed_arguments():
     assert provider_dispatch._expected(None,parent,"github.publish",{"args":ARGS,"stage":"tree"})
     assert not provider_dispatch._expected(None,parent,"github.publish",{"args":{**ARGS,"repo":"other/project"},"stage":"tree"})
     assert not provider_dispatch._expected(None,parent,"github.publish",{"args":ARGS,"stage":"merge"})
+
+
+def test_unbound_github_http_transport_cannot_send(client,monkeypatch):
+    from poda_app.security import egress
+    monkeypatch.setattr(egress,"offline_mode",lambda:False)
+    monkeypatch.setattr(egress.requests,"Session",lambda:pytest.fail("Unbound request reached network"))
+    with pytest.raises(PermissionError):
+        egress.guarded_request("github","POST",service.BASE+REPO+"/git/refs",json_body={"ref":"refs/heads/poda/test","sha":HEAD})

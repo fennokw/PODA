@@ -59,6 +59,11 @@ def guarded_request(service: str, method: str, url: str, *, headers: dict[str, s
     if offline_mode():
         _log(service, method, host, parsed.path, None, 0, 0, purpose, 0, True)
         raise EgressBlocked("PODA is in offline mode; external connectors are disabled")
+    if service=="github" and method.upper()!="GET":
+        from ..brain.provider_dispatch import consume_transport
+        if form_body is not None or not parsed.path.startswith("/repos/") or parsed.query:
+            raise PermissionError("GitHub transport does not match reviewed publication")
+        consume_transport("github",method,parsed.path[len("/repos/"):],json_body)
     started = time.perf_counter()
     bytes_out = len(requests.models.complexjson.dumps(json_body)) if json_body is not None else 0
     try:

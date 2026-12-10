@@ -370,6 +370,7 @@ def test_mermaid_markdown_attachment_preserves_an_explicit_document_and_checks_s
 
 
 def test_chat_creates_one_verified_zip_instead_of_separate_files(client, monkeypatch):
+    from poda_app.agent import tools
     from io import BytesIO
     from zipfile import ZipFile
 
