@@ -122,6 +122,7 @@ def isolated_worktree(root: str, destination: str, base_sha: str) -> dict:
             "verification": "Read back the isolated worktree HEAD at the approved starting revision."}
 
 
+@local_handler("repository_git_state",mutating=False)
 def git_state(root: str) -> dict:
     """Return the staged and unstaged changes, plus untracked path names."""
     repo, grant = grants.resolve(root, "execute")

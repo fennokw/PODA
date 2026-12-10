@@ -231,3 +231,13 @@ def test_raw_mutations_refused_even_with_independent_grant(granted):
     with pytest.raises(PermissionError):
         exec_tools.run_python(str(folder), code="print(1)")
     assert not target.exists()
+
+
+def test_low_level_process_and_atomic_write_require_live_claim(granted):
+    folder,_=granted
+    target=folder/"raw.txt"
+    with pytest.raises(PermissionError):
+        fs_tools._atomic_write(target,b"unreviewed")
+    with pytest.raises(PermissionError):
+        exec_tools._run([sys.executable,"-c","print(1)"],folder,10)
+    assert not target.exists()

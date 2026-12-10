@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from . import grants, sandbox
+from ..brain import provider_dispatch
 from ..brain.provider_dispatch import local_handler
 
 MAX_TIMEOUT = 120
@@ -43,7 +44,46 @@ def _scrubbed_env(cwd: Path) -> dict[str, str]:
             "PYTHONIOENCODING": "utf-8", "PYTHONNOUSERSITE": "1", "TMPDIR": str(cwd / ".poda-exec-tmp")}
 
 
+def _process_matches(parent,cmd,cwd,timeout):
+    name,args=parent["tool"],parent["args"]
+    if name in {"repository_worktree","repository_git_state"}:
+        repo,g=grants.resolve(args["root"],"execute")
+        if cwd!=Path(g["root_path"]) or timeout!=35:return False
+        prefix=["git","--no-optional-locks","-c","core.fsmonitor=false","-c","core.hooksPath="+os.devnull,"-C"]
+        if cmd[:len(prefix)]!=prefix:return False
+        location=Path(cmd[len(prefix)])
+        tail=cmd[len(prefix)+1:]
+        if name=="repository_git_state":
+            return location==repo and tail in [["rev-parse","--show-toplevel"],["rev-parse","--verify","HEAD"],["status","--porcelain=v1","--untracked-files=normal"],["diff","--no-ext-diff","--no-textconv","HEAD","--"]]
+        dest,dg=grants.resolve(args["destination"],"execute")
+        if dg["id"]!=g["id"]:return False
+        reads=[["rev-parse","--show-toplevel"],["rev-parse","--path-format=absolute","--git-common-dir"],["rev-parse","--verify","HEAD"]]
+        if location in {repo,dest} and tail in reads:return True
+        return location==repo and tail in [["rev-parse","--verify",args["base_sha"]+"^{commit}"],["worktree","add","--detach","--",str(dest),args["base_sha"]]]
+    if name not in {"run_python","run_tests","run_npm_script"}:return False
+    root,_=grants.resolve(args["cwd"],"execute")
+    if root!=cwd or timeout!=max(1,min(int(args.get("timeout",60 if name=="run_python" else 120)),MAX_TIMEOUT)):return False
+    if name=="run_python":
+        if args.get("path"):
+            path=args["path"]
+            script,_=grants.resolve(path if os.path.isabs(os.path.expanduser(path)) else str(root/path),"read")
+            expected=[_python_for(root),str(script)]
+        else:
+            expected=[_python_for(root),"-c",args.get("code")]
+        expected.extend([str(a) for a in args.get("args",[])][:32])
+    elif name=="run_tests":
+        safe=[a for a in (args.get("args") or ["-q"]) if isinstance(a,str) and ".." not in a and not a.startswith("--rootdir") and not os.path.isabs(a)][:16]
+        expected=[_python_for(root),"-m","pytest",*safe]
+    else:expected=["npm","--offline","run",args["script"]]
+    return cmd==expected
+
+
 def _run(cmd: list[str], cwd: Path, timeout: int) -> dict[str, Any]:
+    payload={"command":cmd,"cwd":str(cwd),"timeout":timeout}
+    parent=provider_dispatch.HANDLER.get()
+    mutating=not parent or parent.get("tool")!="repository_git_state"
+    provider_dispatch.claim_local_effect("process:"+provider_dispatch.execution.args_hash(payload),payload,
+        lambda p:_process_matches(p,cmd,cwd,timeout),mutating=mutating)
     cleanup = None
     payload = None
     try:

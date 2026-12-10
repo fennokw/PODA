@@ -223,7 +223,9 @@ def test_git_worktree_isolated_and_read_back(client, tmp_folder, monkeypatch):
         assert tools.execute_direct("repository_worktree", args, approved=True)["result"] == result
         (target / "app.py").write_text("print(2)\n")
         assert (root / "app.py").read_text() == "print(1)\n"
-        assert "+print(2)" in repository.git_state(str(target))["result"]["diff"]
+        state=tools.execute_direct("repository_git_state",{"root":str(target)})["result"]
+        assert state["ok"],state
+        assert "+print(2)" in state["result"]["diff"]
     finally:
         grants.revoke_grant(grant["id"])
 

@@ -42,6 +42,11 @@ def install(db):
         source TEXT NOT NULL, occurrence_hash TEXT NOT NULL,
         receipt_id TEXT NOT NULL UNIQUE REFERENCES action_receipts(id) ON DELETE CASCADE,
         PRIMARY KEY(source,occurrence_hash))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS brain_local_effect_claims(
+        receipt_id TEXT NOT NULL REFERENCES action_receipts(id) ON DELETE CASCADE,
+        stage TEXT NOT NULL,payload_hash TEXT NOT NULL,
+        PRIMARY KEY(receipt_id,stage))""")
+    db.execute("INSERT OR IGNORE INTO schema_migrations VALUES('single-brain-local-effects-v1',?)",(execution.objectives.now(),))
     db.execute("INSERT OR IGNORE INTO schema_migrations VALUES('single-brain-provider-delivery-v1',?)",(execution.objectives.now(),))
     db.execute("INSERT OR IGNORE INTO schema_migrations VALUES('single-brain-provider-wire-v1',?)",(execution.objectives.now(),))
     db.execute("INSERT OR IGNORE INTO schema_migrations VALUES('single-brain-provider-dispatch-v1',?)",
@@ -178,6 +183,24 @@ def require_effect(operation,*,mutating=None):
         elif current.origin!="direct" or HANDLER.get() is not None:
             raise PermissionError("Local direct provider scope is not valid")
     return request,effect
+
+
+def claim_local_effect(stage,payload,validate,*,mutating=True):
+    """Fence an exact materialized local effect with the live registered parent.
+    
+    Validation is deterministic and independent of the model, and the claim
+    is committed before the operating-system call. Never reuse a claim.
+    """
+    from ..runtime.db import connect
+    with closing(connect()) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        parent=require_live_handler(db,mutating)
+        if not parent.get("local_used") or not validate(parent):
+            raise PermissionError("Materialized local effect differs from reviewed operation")
+        if db.execute("SELECT 1 FROM brain_local_effect_claims WHERE receipt_id=? AND stage=?",(parent["receipt_id"],stage)).fetchone():
+            raise PermissionError("Local effect was already claimed; inspect before retrying")
+        db.execute("INSERT INTO brain_local_effect_claims VALUES(?,?,?)",(parent["receipt_id"],stage,execution.args_hash(payload)))
+    return parent
 
 
 def local_handler(tool, *, mutating=True):

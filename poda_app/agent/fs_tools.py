@@ -14,6 +14,7 @@ from typing import Any
 
 from ..runtime import config
 from . import grants
+from ..brain import provider_dispatch
 from ..brain.provider_dispatch import local_handler
 
 MAX_WRITE_BYTES = 2 * 1024 * 1024
@@ -46,6 +47,15 @@ def _is_text(data: bytes) -> bool:
 
 
 def _atomic_write(target: Path, data: bytes) -> None:
+    def matches(parent):
+        if parent["tool"] not in {"fs_write","fs_edit"}:return False
+        resolved,_=grants.resolve(parent["args"]["path"],"write")
+        if resolved!=target:return False
+        if parent["tool"]=="fs_write":return data==parent["args"]["content"].encode("utf-8")
+        old=target.read_bytes()
+        args=parent["args"]
+        return _sha(old)==args["expected_sha256"].lower() and data==old.decode("utf-8").replace(args["old_text"],args["new_text"],-1 if args.get("replace_all") else 1).encode("utf-8")
+    provider_dispatch.claim_local_effect("file_replace",{"target":str(target),"sha256":_sha(data)},matches)
     fd, tmp = tempfile.mkstemp(prefix=".poda-tmp-", dir=str(target.parent))
     try:
         with os.fdopen(fd, "wb") as fh:
@@ -70,9 +80,9 @@ def _backup(target: Path, *, private: bool = False) -> str | None:
         with tempfile.NamedTemporaryFile(dir=folder, prefix=f"{target.name[:80]}.", suffix=".bak", delete=False) as backup:
             backup.write(target.read_bytes())
             return backup.name
-    bak = target.with_name(f"{target.name}.poda-bak-{time.strftime('%Y%m%d-%H%M%S')}")
-    bak.write_bytes(target.read_bytes())
-    return str(bak)
+    with tempfile.NamedTemporaryFile(dir=target.parent,prefix=f"{target.name[:80]}.poda-bak-",delete=False) as backup:
+        backup.write(target.read_bytes())
+        return backup.name
 
 
 def fs_list(path: str, depth: int = 1) -> dict[str, Any]:
@@ -189,10 +199,11 @@ def fs_write(path: str, content: str, overwrite: bool = False) -> dict[str, Any]
         return _fail(f"File already exists and overwrite=false: {target}")
     backup = None
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        # parent must still be inside the grant after mkdir
-        grants.resolve(str(target.parent), "write")
-        backup = _backup(target) if target.exists() else None
+        if grant.get("target_kind")!="file":
+            target.parent.mkdir(parents=True, exist_ok=True)
+            grants.resolve(str(target.parent), "write")
+        elif not target.is_file():return _fail("Exact file grant requires an existing regular file")
+        backup = _backup(target,private=grant.get("target_kind")=="file") if target.exists() else None
         _atomic_write(target, data)
         readback = target.read_bytes()
     except PermissionError as exc:
@@ -260,12 +271,14 @@ def fs_move(src: str, dst: str) -> dict[str, Any]:
     try:
         dest.parent.mkdir(parents=True, exist_ok=True)
         grants.resolve(str(dest.parent), "write")
+        before=source.stat()
+        provider_dispatch.claim_local_effect("file_move",{"source":str(source),"destination":str(dest)},lambda p:p["tool"]=="fs_move" and grants.resolve(p["args"]["src"],"write")[0]==source and grants.resolve(p["args"]["dst"],"write")[0]==dest)
         os.replace(source, dest)
     except PermissionError as exc:
         return _fail(str(exc))
     except OSError as exc:
         return _fail(f"Move failed: {exc}")
-    if source.exists() or not dest.exists():
+    if source.exists() or not dest.exists() or not os.path.samestat(before,dest.stat()):
         return _fail("Move readback did not match", "Move outcome uncertain; inspect before retrying")
     return _ok({"from": str(source), "to": str(dest)}, "Moved; destination exists and source is absent.")
 
@@ -286,8 +299,10 @@ def fs_trash(path: str) -> dict[str, Any]:
         if trash.is_symlink() or not trash.is_dir(): return _fail("The macOS Trash is unavailable.")
         if source.is_relative_to(trash): return _fail("File is already in Trash.")
         dest=trash/(uuid.uuid4().hex+"-"+source.name)
+        before=source.stat()
+        provider_dispatch.claim_local_effect("file_trash",{"source":str(source),"destination":str(dest)},lambda p:p["tool"]=="fs_trash" and grants.resolve(p["args"]["path"],"write")[0]==source)
         os.rename(source,dest)
-        if not dest.is_file() or source.exists(): return _fail("Trash move could not be verified.")
+        if not dest.is_file() or source.exists() or not os.path.samestat(before,dest.stat()): return _fail("Trash move could not be verified.")
         return _ok({"from":str(source),"to":str(dest)},"Moved one file to recoverable Trash; source absent and destination exists.")
     except (OSError,PermissionError) as exc:
         return _fail(str(exc))
