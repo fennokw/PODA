@@ -258,6 +258,7 @@ class Route:
     artifact_event:str|None=None
     artifact_name:str|None=None
     recovery_web:bool=False
+    plugin:str|None=None
 
 def decide(res,message,*,native=False,plugin=None,discussion_mode="",sandbox_target=False,
            uploaded=False,archive=False,exact_reexport=False,ephemeral=False,previous=False,
@@ -275,7 +276,7 @@ def decide(res,message,*,native=False,plugin=None,discussion_mode="",sandbox_tar
         mail=False
         compound=False
     recovery=bool(plan and not native and not plugin and not web and recovery_web_route(message))
-    res.route=Route(message,capability,actions,tool_task,mail,compound,bool(native),web,separate,direct,plan,(mail_history or {}).get("receipt_id"),res.artifact_event,res.artifact_name,recovery)
+    res.route=Route(message,capability,actions,tool_task,mail,compound,bool(native),web,separate,direct,plan,(mail_history or {}).get("receipt_id"),res.artifact_event,res.artifact_name,recovery,plugin)
     res.query=message
     return res.route
 

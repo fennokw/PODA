@@ -252,6 +252,7 @@ class ExecutionContract:
     unresolved: bool = False
     exact: tuple = ()
     objective_version: int | None = None
+    plugin: str | None = None
 
 MODES={"answer","read","mutate","unknown"}
 ORIGINS={"resolved","direct","approved","verification","artifact"}
@@ -279,9 +280,9 @@ def scope(resolution=None,goal=None,session=None):
         if not isinstance(resolution,Resolution) or resolution.operation_mode not in MODES or not resolution.method:
             raise ValueError("Invalid Brain resolution")
         value=ExecutionContract(uuid.uuid4().hex,session_key(resolution.session_id),resolution.objective_id,
-            resolution.operation_mode,"resolved",resolution.request_id,bool(resolution.unresolved_references))
+            resolution.operation_mode,"resolved",resolution.request_id,bool(resolution.unresolved_references),plugin=getattr(resolution.route,"plugin",None))
         existing=ACTIVE.get()
-        if existing and existing.origin=="resolved" and (existing.session,existing.objective,existing.mode,existing.request,existing.unresolved)==(value.session,value.objective,value.mode,value.request,value.unresolved):
+        if existing and existing.origin=="resolved" and (existing.session,existing.objective,existing.mode,existing.request,existing.unresolved,existing.plugin)==(value.session,value.objective,value.mode,value.request,value.unresolved,value.plugin):
             value=existing
     elif goal and session:
         value=ExecutionContract(uuid.uuid4().hex,session_key(session),goal,"read","verification")
@@ -442,6 +443,15 @@ def bind_proposal(db,pid):
     row=db.execute("SELECT session_id,plan_json FROM agent_proposals WHERE id=?",(pid,)).fetchone()
     if not row or session_key(row[0])!=current.session:raise ValueError("Proposal session mismatch")
     if current.unresolved:raise ValueError("Unresolved target cannot produce an actionable proposal")
+    if current.plugin:
+        from ..chat.plugins import authorize
+        plan=json.loads(row[1])
+        for step in plan.get("steps",[]):
+            if not authorize(current.plugin,step["tool"],step["args"])[0]:raise ValueError("Proposal exceeds selected plugin scope")
+        plan["brain_plugin"]=current.plugin
+        serialized=json.dumps(plan,default=str)
+        db.execute("UPDATE agent_proposals SET plan_json=? WHERE id=?",(serialized,pid))
+        row=(row[0],serialized)
     if current.origin=="direct":
         steps=json.loads(row[1]).get("steps",[])
         if len(steps)!=1 or tuple(call_key(step["tool"],step["args"]) for step in steps)!=current.exact:raise ValueError("Direct proposal does not match reviewed operation")
@@ -481,7 +491,7 @@ def approved_plan(fn):
             version=proposal_revision(db,proposal_id,row[2])
             plan=json.loads(proposal[1])
             exact=tuple(call_key(step["tool"],step["args"]) for step in plan["steps"])
-            value=ExecutionContract(row[0],row[1],row[2],row[4],"approved",row[3],False,exact,version)
+            value=ExecutionContract(row[0],row[1],row[2],row[4],"approved",row[3],False,exact,version,plan.get("brain_plugin"))
         with _activate(value):return fn(proposal_id,*args,**kwargs)
     return run
 
@@ -490,6 +500,10 @@ def validate_scope(db,tool,session,mutating,args=None):
     if not installed(db):return "Brain execution contract schema unavailable."
     if not isinstance(current,ExecutionContract) or current.origin not in ORIGINS or current.mode not in MODES:return "Missing validated cognitive execution contract."
     if current.session!=session_key(session):return "Cognitive contract belongs to a different session."
+    if current.plugin:
+        from ..chat.plugins import authorize
+        permitted,reason=authorize(current.plugin,tool,args or {})
+        if not permitted:return reason
     if tool=="project_checklist_confirm" and (args or {}).get("session_id")!=current.session:return "Checklist belongs to another session."
     if current.objective and not compatible(db,current.objective,session):return "Objective lineage is missing or incompatible."
     if current.objective and current.objective_version is not None:

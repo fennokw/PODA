@@ -30,6 +30,12 @@ def audit(root=ROOT):
                 violations.append({"file":rel,"line":n.lineno,"reason":"Raw message send outside provider boundary"})
             if name.split(".")[0] in {"gmail_imap","native_mail"} and tail in {"send","draft","move","archive","trash","set_flags"} and rel!="poda_app/connectors/email/service.py":
                 violations.append({"file":rel,"line":n.lineno,"reason":"Raw mail mutation outside provider boundary"})
+            if name in {"fs_tools.fs_write","fs_tools.fs_edit","fs_tools.fs_move","fs_tools.fs_trash","exec_tools.run_python","exec_tools.run_tests","exec_tools.run_npm_script","repository.isolated_worktree","github.publish"}:
+                violations.append({"file":rel,"line":n.lineno,"reason":"Raw registered local mutation outside handler dispatch"})
+            if name in {"software.install","software.uninstall"} and rel!="poda_app/agent/software_router.py":
+                violations.append({"file":rel,"line":n.lineno,"reason":"Unreviewed software installation entry"})
+            if name=="virtualdj_local.play_selected" and rel!="poda_app/computer_use.py":
+                violations.append({"file":rel,"line":n.lineno,"reason":"Unreviewed adapter mutation"})
             if tail=="execute_direct" and rel not in DIRECT:
                 violations.append({"file":rel,"line":n.lineno,"reason":"Unreviewed direct typed command entry"})
             if (tail=="_invoke_handler_impl" or name=="spec['handler']") and rel not in RAW:

@@ -39,6 +39,17 @@ def catalog() -> dict[str, Plugin]:
     return entries
 
 
+def selected(name: str) -> Plugin | None:
+    return next((p for p in catalog().values() if p.name==name),None)
+
+
+def authorize(plugin: str, tool: str, args: dict) -> tuple[bool,str]:
+    entry=selected(plugin)
+    if not entry or tool not in entry.tools:
+        return False,"Tool is outside the currently selected plugin scope."
+    return entry.guard(tool,args)
+
+
 def resolve(message: str) -> tuple[str, Plugin | None]:
     if "@" not in message:
         return message, None

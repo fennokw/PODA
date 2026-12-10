@@ -110,6 +110,12 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
     if brain_resolution.route is not None:
         if message!=brain_resolution.route.message:raise ValueError("Planner request differs from resolved route")
         native_requested=brain_resolution.route.native
+        if brain_resolution.route.plugin:
+            from ..chat import plugins
+            selected=plugins.selected(brain_resolution.route.plugin)
+            if selected is None:raise ValueError("Selected plugin is no longer available")
+            allowed_tools=set(selected.tools) if allowed_tools is None else set(allowed_tools)&set(selected.tools)
+            tool_guard=selected.guard
     if native_requested and not unattended:
         from . import native_workflow
         return native_workflow.plan(message,session_id,profile_model,emit,stop,continuation_of,previous_steps,brain_resolution=brain_resolution)

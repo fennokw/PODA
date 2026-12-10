@@ -237,6 +237,10 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
         resume_hint={"block":"I could not resolve the action target from the retained experience. Specify the exact target before I make changes."}
     if not ephemeral and not previous_proposal and not (resume_hint or {}).get("block"):
         task_message, selected_plugin = await asyncio.to_thread(plugins.resolve, task_message)
+    elif previous_proposal and previous_proposal["plan"].get("brain_plugin"):
+        selected_plugin=await asyncio.to_thread(plugins.selected,previous_proposal["plan"]["brain_plugin"])
+        if not selected_plugin:
+            resume_hint={"block":"The selected plugin is no longer available. Reconnect it and make a fresh request."}
     folder_reply = ""
     folder_context = None
     if not ephemeral and not (resume_hint or {}).get("block"):
