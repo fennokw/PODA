@@ -114,8 +114,12 @@ def test_desktop_grants_and_voice_are_fail_closed(client, monkeypatch):
     monkeypatch.setattr(desktop_access,"_script",lambda *a:pytest.fail("Out-of-scope app must not be inspected"))
     with pytest.raises(PermissionError):
         desktop_access.inspect("Mail")
-    with pytest.raises(ValueError):
+    with pytest.raises(PermissionError):
         desktop_access.act("Calendar","","click","OK")
+    from poda_app.agent import tools
+    result=tools.execute_direct("desktop_action",{"app":"Calendar","window":"","action":"click","element":"OK"},approved=True)
+    assert not result["result"]["ok"]
+    assert "window" in result["result"]["error"].lower()
     monkeypatch.setattr(voice,"whisper_binary",lambda:"")
     with pytest.raises(ValueError):
         voice.transcribe_wav(b"invalid")

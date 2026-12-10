@@ -138,10 +138,14 @@ def test_channel_registry_keeps_live_grants_and_distinguishes_submission(client,
     try:
         assert set(messaging.CHANNELS)=={"apple","groupme"}
         assert messaging.channel_for("apple").max_message==4000
-        result=messaging.send("apple","synthetic","test")
-        assert result["submitted"] and not result["verified"]
+        from poda_app.agent import tools
         with pytest.raises(PermissionError):
-            messaging.send("apple","not-granted","test")
-        assert calls==[("synthetic","test")]
+            messaging.send("apple","synthetic","test")
+        result=tools.execute_direct("messages_send",{"provider":"apple","conversation_id":"synthetic","text":"test"},approved=True)
+        assert result["result"]["result"]["submitted"] and not result["result"]["result"]["verified"]
+        assert result["receipt"]["outcome"]=="unverified"
+        denied=tools.execute_direct("messages_send",{"provider":"apple","conversation_id":"not-granted","text":"test"},approved=True)
+        assert not denied["result"]["ok"]
+        assert calls==[("synthetic","[PODA]: test")]
     finally:
         set_setting(messaging._KEY,json.dumps(original))

@@ -12,7 +12,7 @@ import sys
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from ..runtime.db import get_setting, set_setting
-from ..brain.provider_dispatch import local_handler
+from ..brain.provider_dispatch import local_handler,claim_local_effect
 
 router=APIRouter(prefix="/connections/desktop",tags=["desktop"])
 KEY="native_desktop_access"
@@ -145,6 +145,14 @@ end run
 '''
 
 def _script(source,*args):
+    def matches(parent):
+        p=parent["args"]
+        if source==_INSPECT:return parent["tool"]=="desktop_inspect" and not p.get("window") and args==(p["app"],)
+        if source==_ELEMENTS:return parent["tool"]=="desktop_inspect" and args==(p["app"],p.get("window",""))
+        if source==_ACTION:return parent["tool"]=="desktop_action" and args==(p["app"],p["window"],p.get("element",""),p["action"],p.get("text",""))
+        return False
+    claim_local_effect("desktop_script",{"script":source,"args":args},matches,mutating=source==_ACTION)
+    check(args[0],args[1] if len(args)>1 else None)
     try:
         result=subprocess.run(["/usr/bin/osascript","-e",source,"--",*args],
                               capture_output=True,text=True,timeout=20,check=False)
@@ -154,6 +162,7 @@ def _script(source,*args):
         raise RuntimeError("macOS Accessibility/Automation refused the operation or the target changed: "+result.stderr.strip()[:240])
     return result.stdout.strip()
 
+@local_handler("desktop_inspect",mutating=False)
 def inspect(app,window=""):
     check(app,window or None)
     data=_script(_ELEMENTS,app,window) if window else _script(_INSPECT,app)
