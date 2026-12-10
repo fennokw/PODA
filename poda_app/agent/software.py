@@ -31,7 +31,7 @@ SOFTWARE_VENV = config.DATA_DIR / "software-venv"
 OFFICIAL_CATALOG = config.DATA_DIR / "addons" / "catalog"
 _CATALOG_REVISION = "34f519533bc175d2fe287ab8316b0dd99bb9cc43"
 _CATALOG_RAW = f"https://raw.githubusercontent.com/HKUDS/CLI-Anything/{_CATALOG_REVISION}/"
-_CACHE: dict[str, Any] = {"at": 0.0, "catalog": None}
+_CACHE: dict[str, Any] = {"at": 0.0, "catalog": None, "hub": []}
 CACHE_TTL = 60.0
 MAX_OUTPUT = 64 * 1024
 INSTALL_TIMEOUT = 600
@@ -250,10 +250,13 @@ def _cli_hub_entries() -> list[dict[str, Any]]:
     if not hub:
         return []
     try:
-        r = subprocess.run([hub, "list", "--json"], capture_output=True, text=True, timeout=20)
+        request,effect=provider_dispatch.require_effect("software.discover",mutating=False)
+        if not external_execution_enabled() or effect.get("executable")!=str(Path(hub).resolve()):raise PermissionError("Catalog discovery grant changed")
+        r = subprocess.run([hub, "list", "--json"], capture_output=True, text=True, timeout=20,env=_scrubbed_env({}),stdin=subprocess.DEVNULL)
+        if r.returncode:raise RuntimeError("CLI-Hub discovery failed")
         data = json.loads(r.stdout or "[]")
     except Exception:
-        return []
+        raise
     out = []
     for e in data if isinstance(data, list) else data.get("clis", []):
         if isinstance(e, dict) and e.get("name"):
@@ -271,7 +274,7 @@ def catalog(force: bool = False) -> list[dict[str, Any]]:
             seen.setdefault(e["name"], e)
     for e in _parse_registry(OFFICIAL_CATALOG, "registry.json", "official"):
         seen.setdefault(e["name"], e)
-    for e in _cli_hub_entries():
+    for e in _CACHE.get("hub",[]) if external_execution_enabled() else []:
         seen.setdefault(e["name"], e)
     # Installed harnesses that no registry mentions (e.g. generated locally).
     if SOFTWARE_VENV.exists():
@@ -291,6 +294,21 @@ def catalog(force: bool = False) -> list[dict[str, Any]]:
     return items
 
 
+def refresh_catalog():
+    """Only an explicit user refresh may execute CLI-Hub discovery."""
+    hub=shutil.which("cli-hub") or (_venv_bin("cli-hub") and str(_venv_bin("cli-hub")))
+    if hub and external_execution_enabled():
+        request={"command":"list"}
+        effect={"executable":str(Path(hub).resolve())}
+        with provider_dispatch.dispatch("software.discover","cli-hub",request,effect,direct=True,mutating=False) as rid:
+            try:
+                _CACHE["hub"]=_cli_hub_entries()
+                receipts.close_receipt(rid,"succeeded","Read CLI-Hub catalog entries; no application mutation verified.")
+            except Exception as exc:
+                receipts.close_receipt(rid,"failed","Catalog discovery failed",error=str(exc))
+    return catalog(force=True)
+
+
 def get(name: str, force: bool = False) -> dict[str, Any] | None:
     return next((e for e in catalog(force) if e["name"] == name), None)
 
@@ -305,12 +323,8 @@ def skill_text(name: str, limit: int = 12 * 1024) -> str:
             text = Path(e["skill_path"]).read_text(encoding="utf-8", errors="replace")
         except Exception:
             text = ""
-    if not text and e.get("executable") and external_execution_enabled():
-        try:
-            r = subprocess.run([e["executable"], "--help"], capture_output=True, text=True, timeout=20, env=_scrubbed_env({}))
-            text = "# --help\n\n" + (r.stdout or r.stderr)
-        except Exception as exc:
-            text = f"(no SKILL.md and --help failed: {exc})"
+    # Passive catalog and prompt assembly must never execute an installed program.
+    # The explicit software_skill tool may request --help under a cognitive receipt.
     return text[:limit]
 
 
@@ -395,6 +409,8 @@ def _bounded(text: str) -> str:
 
 
 def ensure_venv() -> dict[str, Any]:
+    provider_dispatch.require_effect("software.install",mutating=True)
+    if not external_execution_enabled():raise PermissionError("Trusted add-ons are disabled")
     SOFTWARE_VENV.parent.mkdir(parents=True, exist_ok=True)
     if _venv_python().exists():
         return {"created": False, "python": str(_venv_python())}
@@ -414,7 +430,7 @@ def _log_egress(host: str, purpose: str, status: int | None) -> None:
         pass
 
 
-def install(name: str, confirm: bool = False, allow_network: bool = False, extras: str | None = None, session_id: str | None = None) -> dict[str, Any]:
+def install(name: str, confirm: bool = False, allow_network: bool = False, extras: str | None = None, session_id: str | None = None, *, direct: bool = False) -> dict[str, Any]:
     e = get(name, force=True)
     if not e:
         raise LookupError(f"Unknown harness '{name}'")
@@ -426,8 +442,12 @@ def install(name: str, confirm: bool = False, allow_network: bool = False, extra
         raise PermissionError("Turn off Offline Mode in Privacy to download a program add-on.")
     if e.get("package_manager") not in (None, "pip"):
         raise RuntimeError(f"'{name}' is a {e.get('package_manager')} package; PODA only installs pip harnesses. Install it yourself with: {e.get('install_cmd')}")
-    rid = receipts.open_receipt("software_install", name, {"allow_network": allow_network, "extras": extras}, approved=True, session_id=session_id)
-    try:
+    if not e.get("local_harness") and not allow_network:raise PermissionError("Remote add-on installation requires allow_network=true")
+    if extras and not re.fullmatch(r"[A-Za-z0-9_.-]+(?:,[A-Za-z0-9_.-]+)*",extras):raise ValueError("Choose valid package extras")
+    request={"name":name,"allow_network":bool(allow_network),"extras":extras}
+    effect={"local_harness":e.get("local_harness"),"install_cmd":e.get("install_cmd"),"venv":str(SOFTWARE_VENV)}
+    with provider_dispatch.dispatch("software.install",name,request,effect,session_id,direct=direct,approved=confirm) as rid:
+      try:
         venv_info = ensure_venv()
         pip = [str(_venv_python()), "-m", "pip", "install", "--disable-pip-version-check"]
         if not allow_network:
@@ -446,6 +466,8 @@ def install(name: str, confirm: bool = False, allow_network: bool = False, extra
             cmd = pip + parts
             network_note = "remote install (GitHub/PyPI)"
             _log_egress("github.com", f"install {name}", None)
+        provider_dispatch.require_effect("software.install",mutating=True)
+        if not external_execution_enabled() or (allow_network and egress.offline_mode()):raise PermissionError("Add-on installation grant changed")
         started = time.perf_counter()
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=INSTALL_TIMEOUT, env=_scrubbed_env({}))
         out = _bounded(r.stdout) + ("\n" + _bounded(r.stderr) if r.stderr else "")
@@ -460,25 +482,30 @@ def install(name: str, confirm: bool = False, allow_network: bool = False, extra
         receipt = receipts.close_receipt(rid, "succeeded" if ok else "failed", verification, detail=out[:3000], error=None if ok else f"pip exit {r.returncode}")
         refresh_tools()
         return {"ok": ok, "receipt": receipt, "output": out, "venv": venv_info, "executable": refreshed.get("executable"), "reached_network": reached_network}
-    except Exception as exc:
-        receipts.close_receipt(rid, "failed", "install aborted", error=str(exc))
+      except Exception as exc:
+        receipts.close_receipt(rid, "unverified", "Installation outcome uncertain; inspect the environment before retrying", error=str(exc))
         raise
 
 
-def uninstall(name: str, confirm: bool = False, session_id: str | None = None) -> dict[str, Any]:
+def uninstall(name: str, confirm: bool = False, session_id: str | None = None, *, direct: bool = False) -> dict[str, Any]:
     if not confirm:
         raise PermissionError("Uninstalling requires confirm=true")
     e = get(name, force=True)
     if not e or not _venv_python().exists():
         raise LookupError("Harness is not installed in PODA's software venv")
-    rid = receipts.open_receipt("software_uninstall", name, {}, approved=True, session_id=session_id)
     pkg = f"cli-anything-{name}" if not name.startswith("cli-anything-") else name
-    r = subprocess.run([str(_venv_python()), "-m", "pip", "uninstall", "-y", pkg], capture_output=True, text=True, timeout=180, env=_scrubbed_env({}))
-    _CACHE["catalog"] = None
-    still = bool((get(name, force=True) or {}).get("installed"))
-    receipt = receipts.close_receipt(rid, "succeeded" if not still else "failed", f"pip exit {r.returncode}; executable {'still present' if still else 'removed'}", detail=_bounded(r.stdout)[:3000])
-    refresh_tools()
-    return {"ok": not still, "receipt": receipt, "output": _bounded(r.stdout + r.stderr)}
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+",pkg):raise ValueError("Invalid add-on package name")
+    request={"name":name}
+    effect={"package":pkg,"venv":str(SOFTWARE_VENV)}
+    with provider_dispatch.dispatch("software.uninstall",name,request,effect,session_id,direct=direct,approved=confirm) as rid:
+        provider_dispatch.require_effect("software.uninstall",mutating=True)
+        r = subprocess.run([str(_venv_python()), "-m", "pip", "uninstall", "-y", pkg], capture_output=True, text=True, timeout=180, env=_scrubbed_env({}))
+        _CACHE["catalog"] = None
+        still = bool((get(name, force=True) or {}).get("installed"))
+        ok=r.returncode==0 and not still
+        receipt = receipts.close_receipt(rid, "succeeded" if ok else "failed", f"pip exit {r.returncode}; executable {'still present' if still else 'removed'}", detail=_bounded(r.stdout)[:3000])
+        refresh_tools()
+        return {"ok":ok, "receipt": receipt, "output": _bounded(r.stdout + r.stderr)}
 
 
 # ----------------------------------------------------------------------------------------
@@ -521,7 +548,23 @@ def _permission_error(text: str) -> tuple[str, str] | None:
     return None
 
 
+def _check_run_binding(executable,env):
+    import hashlib
+    request,effect=provider_dispatch.require_effect("software.run")
+    g=list_grants().get(request["name"])
+    if not external_execution_enabled() or not g or not g["enabled"] or g["updated_at"]!=effect["grant_version"] or g.get("cwd_grant_id")!=effect["cwd_grant"] or effect["executable"]!=executable or effect["env_hash"]!=provider_dispatch.execution.args_hash(env):
+        raise PermissionError("Software grant or executable changed")
+    if classify_args(request["args"])!="read" and not g["allow_mutating"]:raise PermissionError("Software write grant was revoked")
+    if g.get("cwd_grant_id"):
+        fg=next((x for x in grants.list_grants() if x["id"]==g["cwd_grant_id"]),None)
+        if not fg or not fg["allow_execute"] or fg.get("target_kind","directory")!="directory" or fg["root_path"]!=effect["cwd"] or (classify_args(request["args"])!="read" and fg["mode"]=="read"):
+            raise PermissionError("Software folder grant changed")
+    with open(executable,"rb") as handle:
+        if hashlib.file_digest(handle,"sha256").hexdigest()!=effect["sha256"]:raise PermissionError("Software executable changed after review")
+
+
 def _supports_json(executable: str, env: dict[str, str]) -> bool:
+    _check_run_binding(executable,env)
     try:
         r = subprocess.run([executable, "--help"], capture_output=True, text=True, timeout=20, env=env)
         return "--json" in (r.stdout + r.stderr)
@@ -588,6 +631,7 @@ def run(name: str, args: list[str], timeout_s: int = 60, want_json: bool = True,
                 cmd = [executable, *args]
                 if want_json and "--json" not in args and "--help" not in args and _supports_json(executable, env):
                     cmd = [executable, "--json", *args]  # Click root-group option: must precede the subcommand (e.g. `--json macro list`)
+                _check_run_binding(executable,env)
                 started = time.perf_counter()
                 try:
                     r = subprocess.run(cmd, capture_output=True, text=True, timeout=max(1, min(int(timeout_s), 120)), env=env, cwd=cwd, stdin=subprocess.DEVNULL)
@@ -609,7 +653,7 @@ def run(name: str, args: list[str], timeout_s: int = 60, want_json: bool = True,
                 if perm:
                     result["code"], result["remedy"] = perm
                 verification = f"real process exit code {code} in {wall}s; stdout {len(out)}B stderr {len(err)}B" + ("; timed out" if timed_out else "")
-                receipt = receipts.close_receipt(rid, "succeeded" if ok else "failed", verification,
+                receipt = receipts.close_receipt(rid, "succeeded" if ok else "unverified" if timed_out and effective_mutating else "failed", verification,
                                                  detail=json.dumps({k: v for k, v in result.items() if k not in {"stdout", "stderr", "json"}}, default=str)[:3000],
                                                  error=None if ok else (f"{perm[0]}: {perm[1]}" if perm else (err or f"exit {code}")[:500]))
                 return {"ok": ok, "result": result, "error": None if ok else (f"{perm[0]}: {perm[1]}" if perm else (err.strip() or f"exit code {code}")[:800]),

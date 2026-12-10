@@ -16,7 +16,7 @@ from . import execution
 HANDLER=ContextVar("brain_registered_handler",default=None)
 OPERATIONS={"mail.action","mail.draft","mail.send","software.run","notion.task_mirror",
             "calendar.create","calendar.update","calendar.archive","calendar.fill_missing",
-            "notion.probe_create","notion.probe_archive","messages.send","messages.delivery","github.publish","desktop.input","desktop.session","desktop.virtualdj","software.install","software.uninstall"}
+            "notion.probe_create","notion.probe_archive","messages.send","messages.delivery","github.publish","desktop.input","desktop.session","desktop.virtualdj","software.install","software.uninstall","software.discover"}
 EFFECT=ContextVar("brain_provider_effect",default=None)
 WIRE=ContextVar("brain_provider_wire",default=None)
 CALENDAR=ContextVar("brain_calendar_request",default=None)
@@ -89,6 +89,7 @@ def _expected(db,parent,operation,request):
         from ..connectors.calendar import service as calendar
         return name in {"project_task_update","project_checklist_confirm"} and request.get("task_id")==p.get("task_id") and request.get("source")==calendar.binding() and (calendar._expected.get() is None or request["source"]==calendar._expected.get())
     if operation=="software.run":
+        if name=="software_skill":return request==software_request(p["name"],["--help"],20,False,True)
         return name in {"software_query","software_cli"} and request==software_request(p["name"],p["args"],p.get("timeout_s",60),True,name=="software_query")
     if operation=="mail.bulk":
         return name=="mail_bulk_apply" and request=={"preview_id":p.get("preview_id")}
@@ -114,7 +115,7 @@ def _tool_for(operation,request):
     if operation in {"notion.probe_create","notion.probe_archive"}:return operation
     if operation=="notion.task_mirror":return "notion.task_mirror"
     if operation=="github.publish":return "github_publish_patch"
-    if operation in {"desktop.input","desktop.session","desktop.virtualdj","software.install","software.uninstall"}:return operation.replace(".","_")
+    if operation in {"desktop.input","desktop.session","desktop.virtualdj","software.install","software.uninstall","software.discover"}:return operation.replace(".","_")
     if operation=="software.run":return "software_cli"
     if operation=="mail.action":
         action=request.get("action")
@@ -143,6 +144,8 @@ def require_live_handler(db,mutating):
     scheduled=plan_jobs.ACTIVE_PLAN.get()
     if scheduled:plan_jobs.assert_lease(db,scheduled)
     if current.objective:
+        version=db.execute("SELECT objective_version FROM brain_dispatch_revisions WHERE receipt_id=?",(parent["receipt_id"],)).fetchone()
+        if not version or not db.execute("SELECT 1 FROM brain_objectives WHERE id=? AND version=?",(current.objective,version[0])).fetchone():raise PermissionError("Provider objective revision changed")
         goal=db.execute("SELECT state FROM brain_objectives WHERE id=?",(current.objective,)).fetchone()
         if not goal or goal[0] in progress.TERMINAL or (mutating and (goal[0]=="paused" or execution.blockers(db,current.objective))):
             raise PermissionError("Provider objective is no longer executable")
@@ -154,6 +157,28 @@ def require_parent(db,operation,request,mutating):
     if not _expected(db,parent,operation,request):
         raise PermissionError("Provider operation does not match the exact reviewed parent")
     return parent
+
+def require_effect(operation,*,mutating=None):
+    """Recheck the exact durable provider scope immediately before a local effect."""
+    from ..runtime.db import connect
+    entry=EFFECT.get()
+    current=execution.ACTIVE.get()
+    if not entry or entry[1]!=operation or not current:
+        raise PermissionError("Local effect has no matching cognitive provider receipt")
+    rid,_,request,effect=entry
+    with closing(connect()) as db:
+        row=db.execute("""SELECT c.contract_id,c.session_id,c.state,c.mutating,r.outcome,r.approved_by_user,p.request_hash,p.effect_hash,p.parent_receipt_id
+            FROM brain_dispatch_contracts c JOIN action_receipts r ON r.id=c.receipt_id
+            JOIN brain_provider_dispatches p ON p.receipt_id=c.receipt_id WHERE c.receipt_id=?""",(rid,)).fetchone()
+        if not row or tuple(row[:3])!=(current.id,current.session,"dispatched") or row[4]!="running" or (row[3] and not row[5]) or (mutating is not None and bool(row[3])!=mutating) or tuple(row[6:8])!=(execution.args_hash(request),execution.args_hash(effect)):
+            raise PermissionError("Local provider receipt changed before execution")
+        if row[8]:
+            parent=require_parent(db,operation,request,bool(row[3]))
+            if parent["receipt_id"]!=row[8]:raise PermissionError("Local provider parent changed")
+        elif current.origin!="direct" or HANDLER.get() is not None:
+            raise PermissionError("Local direct provider scope is not valid")
+    return request,effect
+
 
 def local_handler(tool, *, mutating=True):
     """One-use exact argument fence for registered local tool entry points.

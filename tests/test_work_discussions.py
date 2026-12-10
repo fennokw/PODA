@@ -246,6 +246,7 @@ def test_linked_canvas_sync_writes_completion_only(client, monkeypatch):
     monkeypatch.setattr(schedule, "_canvas_source", lambda **_: (Notion(), {"type": "Kind", "completed": "Done"}, "Assignment"))
     monkeypatch.setattr(service, "query_pages", lambda **kwargs: [page])
     monkeypatch.setattr(mapping, "page_in_source", lambda *a: page)
+    monkeypatch.setattr(mapping, "require_write", lambda *a: {"data_source_id":"owner"})
     monkeypatch.setattr(service, "normalize_page", lambda data: data)
     url = f"/project-manager/projects/{project['id']}/tasks/{task['id']}/canvas"
     assert client.put(url, json={"assignment_id": "91234"}).json()["page_id"] == page["id"]

@@ -726,7 +726,7 @@ def test_master_policy_does_not_approve_protected_operations():
         approval_policy.set_enabled(False)
 
 
-def test_virtualdj_adapter_validates_selected_track_and_real_progress(tmp_path,monkeypatch):
+def test_virtualdj_adapter_validates_selected_track_and_real_progress(client,driver,tmp_path,monkeypatch):
     from poda_app.agent import virtualdj_local as vdj
     song=tmp_path/"synthetic.wav"
     song.write_bytes(b"fixture")
@@ -735,6 +735,7 @@ def test_virtualdj_adapter_validates_selected_track_and_real_progress(tmp_path,m
     position=[0]
     executed=[]
     monkeypatch.setattr(vdj,"_session",lambda:(8765,None))
+    monkeypatch.setattr(vdj,"config",lambda:{"enabled":True,"port":8765})
     monkeypatch.setattr(vdj.time,"sleep",lambda _:None)
     def request(port,token,operation,script=None):
         assert port==8765 and token is None
@@ -750,6 +751,8 @@ def test_virtualdj_adapter_validates_selected_track_and_real_progress(tmp_path,m
                 position[0]+=1
                 return str(position[0])+"%"
         if operation=="execute":
+            from poda_app.brain.provider_dispatch import consume_wire
+            consume_wire("virtualdj","POST","/execute",{"port":port,"script":script})
             assert script in vdj.EXECUTES
             executed.append(script)
             _,d,verb=script.split(" ",2)
@@ -761,11 +764,20 @@ def test_virtualdj_adapter_validates_selected_track_and_real_progress(tmp_path,m
     monkeypatch.setattr(vdj,"_http",request)
     target=vdj.prepare()
     assert target["deck"]==1
-    with pytest.raises(RuntimeError,match="Selected track changed"):
+    with pytest.raises(PermissionError):
         vdj.play_selected(1,"wrong-hash",lambda:False)
+    sid=work(client)
+    session=native._start(native.SessionRequest(bundle=vdj.BUNDLE,pid=APP["pid"],window=WINDOW["id"],mode="graphical"),sid)["session"]["id"]
+    def play(track_hash):
+        args={"scope":session,"deck":1,"track_hash":track_hash}
+        args["ticket"]=native.issue_ticket(sid,"virtualdj_play",args)
+        return tools.execute_direct("desktop_native_virtualdj_play",args,approved=True,session_id=sid)
+    wrong=play("wrong-hash")
+    assert not wrong["result"]["ok"] and "Selected track changed" in wrong["result"]["error"]
     assert not executed
-    checked=vdj.play_selected(target["deck"],target["track_hash"],lambda:False)
-    assert checked["verified"]
+    checked=play(target["track_hash"])
+    assert checked["receipt"]["outcome"]=="succeeded", checked
+    assert checked["result"]["result"]["verified"]
     assert executed==["deck 1 load","deck 1 play"]
     assert vdj.prepare()["already_playing"]
 

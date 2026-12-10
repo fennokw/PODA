@@ -50,7 +50,7 @@ class SourcesRequest(BaseModel):
 
 @router.get("/software")
 def list_software(refresh: bool = False) -> dict[str, Any]:
-    items = software.catalog(force=refresh)
+    items = software.refresh_catalog() if refresh else software.catalog()
     groups: dict[str, list[dict[str, Any]]] = {}
     for e in items:
         groups.setdefault(e.get("category") or "other", []).append({k: v for k, v in e.items() if k != "skill_excerpt"})
@@ -124,7 +124,7 @@ def get_software(name: str) -> dict[str, Any]:
 @router.post("/software/{name}/install")
 def install_software(name: str, req: InstallRequest) -> dict[str, Any]:
     try:
-        return software.install(name, confirm=req.confirm, allow_network=req.allow_network, extras=req.extras)
+        return software.install(name, confirm=req.confirm, allow_network=req.allow_network, extras=req.extras,direct=True)
     except LookupError as exc:
         raise _err(404, "UNKNOWN_HARNESS", str(exc))
     except PermissionError as exc:
@@ -136,7 +136,7 @@ def install_software(name: str, req: InstallRequest) -> dict[str, Any]:
 @router.post("/software/{name}/uninstall")
 def uninstall_software(name: str, req: ConfirmRequest) -> dict[str, Any]:
     try:
-        return software.uninstall(name, confirm=req.confirm)
+        return software.uninstall(name, confirm=req.confirm,direct=True)
     except PermissionError as exc:
         raise _err(400, "CONFIRM_REQUIRED", str(exc))
     except LookupError as exc:
