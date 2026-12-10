@@ -618,7 +618,8 @@ def approve(proposal_id: str, *, auto_ok: bool = False, delegated: bool = False,
             results.append({"step": step, **run["result"]})
             receipt_ids.append(receipt["id"])
             _transition(proposal_id, "running", "running", receipt_ids)
-            if receipt["outcome"] != "succeeded":
+            native_submitted=receipt["outcome"]=="submitted" and prop["plan"].get("native") and len(native_steps)==1 and step["tool"] in {"desktop_native_action","desktop_native_point","desktop_native_launch_script","desktop_native_launch"}
+            if receipt["outcome"] != "succeeded" and not native_submitted:
                 status = "failed"
                 break
         else:

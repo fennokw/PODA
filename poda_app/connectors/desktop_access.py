@@ -12,6 +12,7 @@ import sys
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from ..runtime.db import get_setting, set_setting
+from ..brain.provider_dispatch import local_handler
 
 router=APIRouter(prefix="/connections/desktop",tags=["desktop"])
 KEY="native_desktop_access"
@@ -159,16 +160,18 @@ def inspect(app,window=""):
     return {"ok":True,"result":{"app":app,"window":window,"accessible_names":data[:6000]},
             "verification":"Read names from the selected app's accessibility hierarchy."}
 
+@local_handler("desktop_open")
 def open_app(app):
     check(app)
     result=subprocess.run(["/usr/bin/open","-a",app],capture_output=True,text=True,timeout=15)
     if result.returncode:
         raise RuntimeError("macOS could not open the selected application.")
-    return {"ok":True,"result":{"app":app,"submitted":True},"verification":"macOS accepted the open request; inspect the app to verify its window."}
+    return {"ok":True,"result":{"app":app,"submitted":True,"verified":False},"verification":"macOS accepted the open request; inspect the app to verify its window."}
 
+@local_handler("desktop_action")
 def act(app,window,action,element="",text=""):
     check(app,window)
     if action not in {"click","type","minimize"} or (action!="minimize" and not element.strip()) or len(element)>300 or len(text)>4000:
         raise ValueError("Use an exact named element, a supported action and at most 4000 text characters.")
     result=_script(_ACTION,app,window,element,action,text)
-    return {"ok":True,"result":{"app":app,"window":window,"action":action},"verification":result[:300]}
+    return {"ok":True,"result":{"app":app,"window":window,"action":action,"submitted":True,"verified":action in {"type","minimize"}},"verification":result[:300]}

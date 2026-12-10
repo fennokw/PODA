@@ -212,10 +212,13 @@ def test_git_worktree_isolated_and_read_back(client, tmp_folder, monkeypatch):
         return {"ok": proc.returncode == 0, "result": {"stdout": proc.stdout, "stderr": proc.stderr,
                 "stdout_truncated": False}, "error": None}
     monkeypatch.setattr(exec_tools, "_run", run)
+    # The test replaces the process boundary, not the independent filesystem grant.
+    monkeypatch.setenv("PODA_UNSAFE_EXECUTE", "I_UNDERSTAND_THIS_RUNS_AS_ME")
     try:
         target = tmp_folder / "chat-worktree"
         args = {"root":str(root),"destination":str(target),"base_sha":sha}
         result = tools.execute_direct("repository_worktree", args, approved=True)["result"]
+        assert result["ok"], result
         assert result["result"]["base_sha"] == sha
         assert tools.execute_direct("repository_worktree", args, approved=True)["result"] == result
         (target / "app.py").write_text("print(2)\n")

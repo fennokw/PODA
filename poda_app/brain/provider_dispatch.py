@@ -16,7 +16,7 @@ from . import execution
 HANDLER=ContextVar("brain_registered_handler",default=None)
 OPERATIONS={"mail.action","mail.draft","mail.send","software.run","notion.task_mirror",
             "calendar.create","calendar.update","calendar.archive","calendar.fill_missing",
-            "notion.probe_create","notion.probe_archive","messages.send","messages.delivery","github.publish"}
+            "notion.probe_create","notion.probe_archive","messages.send","messages.delivery","github.publish","desktop.input","desktop.session","desktop.virtualdj","software.install","software.uninstall"}
 EFFECT=ContextVar("brain_provider_effect",default=None)
 WIRE=ContextVar("brain_provider_wire",default=None)
 CALENDAR=ContextVar("brain_calendar_request",default=None)
@@ -71,6 +71,11 @@ def software_request(name,args,timeout_s=60,want_json=True,enforce_read_only=Fal
 
 def _expected(db,parent,operation,request):
     name=parent["tool"];p=parent["args"]
+    if operation=="desktop.input":
+        from .. import computer_use as native
+        return request.get("args")==p and native.matches_cognitive_input(name,p,request["payload"],request.get("scope"),parent["session"])
+    if operation=="desktop.virtualdj":
+        return name=="desktop_native_virtualdj_play" and request.get("args")==p and request.get("script") in {f"deck {p['deck']} load", f"deck {p['deck']} play"}
     if operation=="github.publish":
         return (name=="github_publish_patch" and request.get("args")==p
                 and request.get("stage") in {"tree","commit","ref","pull"})
@@ -109,6 +114,7 @@ def _tool_for(operation,request):
     if operation in {"notion.probe_create","notion.probe_archive"}:return operation
     if operation=="notion.task_mirror":return "notion.task_mirror"
     if operation=="github.publish":return "github_publish_patch"
+    if operation in {"desktop.input","desktop.session","desktop.virtualdj","software.install","software.uninstall"}:return operation.replace(".","_")
     if operation=="software.run":return "software_cli"
     if operation=="mail.action":
         action=request.get("action")
@@ -313,6 +319,17 @@ def _wire_target(entry,provider,method,path,payload):
     from ..connectors.notion import mapping,state
     _,operation,request,effect=entry
     method=method.upper()
+    if operation=="desktop.input":
+        from .. import computer_use as native
+        if provider!="desktop_native" or method!="CALL" or path!=payload.get("op") or effect!=payload or request.get("payload")!=payload:
+            return False
+        parent=HANDLER.get()
+        return (native.matches_cognitive_input(parent["tool"],parent["args"],payload,request.get("scope"),parent["session"]) if parent
+                else native.matches_ui_input(payload,request.get("scope")))
+    if operation=="desktop.virtualdj":
+        from ..agent import virtualdj_local
+        return (provider=="virtualdj" and method=="POST" and path=="/execute" and request.get("script")==payload.get("script")
+                and payload==effect and virtualdj_local.config()["enabled"] and virtualdj_local.config()["port"]==payload.get("port"))
     if operation=="github.publish":
         from ..connectors.github import service
         args=request["args"];stage=request["stage"]
@@ -415,6 +432,7 @@ def wire_effect(provider,method,path,payload,rid=None):
             raise PermissionError("Wire effect lacks a live approved receipt")
         permitted=(provider=="notion" and (row[6].startswith("notion.") or row[6].startswith("calendar."))) or (provider=="google_calendar" and row[6].startswith("calendar.")) or (provider in {"apple_messages","groupme"} and row[6] in {"messages.send","messages.delivery"}) or (provider in {"mail_native","mail_imap"} and entry[1] in {"mail.action","mail.draft","mail.send"})
         permitted=permitted or (provider=="github" and row[6]=="github_publish_patch" and entry[1]=="github.publish")
+        permitted=permitted or (provider=="desktop_native" and row[6]=="desktop_input" and entry[1]=="desktop.input") or (provider=="virtualdj" and row[6]=="desktop_virtualdj" and entry[1]=="desktop.virtualdj")
         if not permitted:raise PermissionError("Receipt does not authorize this provider")
         if HANDLER.get() is not None:require_parent(db,entry[1],entry[2],True)
         if db.execute("SELECT 1 FROM brain_provider_wire_claims WHERE receipt_id=?",(rid,)).fetchone():

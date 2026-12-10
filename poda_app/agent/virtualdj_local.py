@@ -12,6 +12,7 @@ from pathlib import Path
 from threading import RLock
 from ..runtime.db import get_setting,set_setting
 from ..security import keychain
+from ..brain import provider_dispatch
 
 BUNDLE="com.atomixproductions.virtualdj"
 SERVICE="PODA.VirtualDJ.Local"
@@ -40,6 +41,8 @@ def _http(port,token,operation,script=None):
         raise ValueError("Invalid VirtualDJ loopback configuration.")
     if operation=="query" and script not in QUERIES or operation=="execute" and script not in EXECUTES:
         raise ValueError("Unsupported VirtualDJ operation.")
+    if operation=="execute":
+        provider_dispatch.consume_wire("virtualdj","POST","/execute",{"port":port,"script":script})
     headers={"Accept":"text/plain, text/html","Connection":"close"}
     if token: headers["Authorization"]="Bearer "+token
     connection=http.client.HTTPConnection("127.0.0.1",port,timeout=3)
@@ -132,6 +135,13 @@ def prepare():
         return {"deck":deck,"track_hash":_track_hash(selected),"title":title,"already_playing":False}
 
 def play_selected(deck,track_hash,cancelled):
+    from contextlib import closing
+    from ..runtime.db import connect
+    from . import receipts
+    with closing(connect()) as db:
+        parent=provider_dispatch.require_live_handler(db,True)
+        if parent["tool"]!="desktop_native_virtualdj_play" or parent["args"].get("deck")!=deck or parent["args"].get("track_hash")!=track_hash:
+            raise PermissionError("VirtualDJ selection differs from the reviewed cognitive operation.")
     with _LOCK:
         port,token=_session()
         def query(script):
@@ -139,8 +149,14 @@ def play_selected(deck,track_hash,cancelled):
             return _http(port,token,"query",script)
         def execute(script):
             if cancelled():raise RuntimeError("Computer Use stopped; no further commands sent.")
-            if not _boolean(_http(port,token,"execute",script)):
-                raise RuntimeError("VirtualDJ rejected the operation; inspect state before retrying.")
+            request={"args":parent["args"],"script":script}
+            payload={"port":port,"script":script}
+            with provider_dispatch.dispatch("desktop.virtualdj",str(deck),request,payload) as rid:
+                with provider_dispatch.wire_effect("virtualdj","POST","/execute",payload,rid):
+                    accepted=_boolean(_http(port,token,"execute",script))
+                if not accepted:
+                    raise RuntimeError("VirtualDJ rejected the operation; inspect state before retrying.")
+                receipts.close_receipt(rid,"submitted","VirtualDJ accepted the exact command; separate state readback is required.")
         if deck not in (1,2):
             raise ValueError("Unsupported deck.")
         selected=_selected(query)

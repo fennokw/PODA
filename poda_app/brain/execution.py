@@ -584,7 +584,7 @@ def observe(db,rid,tool,args,result,mutating):
     goal=row[0]
     receipt=db.execute("SELECT outcome,verification FROM action_receipts WHERE id=?",(rid,)).fetchone()
     if not receipt or receipt[0]!="succeeded":
-        if mutating:progress.update_state(db,goal,"blocked")
+        if mutating and (not receipt or receipt[0]!="submitted"):progress.update_state(db,goal,"blocked")
         return
     if mutating or not result.get("ok") or not receipt[1] or not fresh_observation(db,goal,rid):return
     payload=result.get("result")

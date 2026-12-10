@@ -47,7 +47,7 @@ def reconcile(db,proposal):
             if outcome=="succeeded":
                 state="observed" # success is not a verified final effect
             elif outcome=="blocked":state="blocked"
-            elif outcome=="running":state="dispatched"
+            elif outcome in {"running","submitted"}:state="dispatched"
             else:state="uncertain"
         elif status in {"interrupted","failed"}:state="uncertain"
         elif status=="rejected":state="cancelled"

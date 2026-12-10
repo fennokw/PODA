@@ -21,6 +21,7 @@ import uuid
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from .runtime import config
+from .brain import provider_dispatch
 
 router = APIRouter(prefix="/computer-use", tags=["computer-use"])
 _LOCK = threading.RLock()
@@ -48,6 +49,8 @@ def binary():
     return path if sys.platform == "darwin" and path.is_file() and os.access(path, os.X_OK) and SANDBOX.is_file() else None
 
 def call(payload, *, epoch=None):
+    if payload.get("op") in {"launch","action","point"}:
+        provider_dispatch.consume_wire("desktop_native","CALL",payload["op"],payload)
     executable = binary()
     if not executable:
         raise RuntimeError("Native helper is unavailable. Install the packaged Apple Silicon build.")
@@ -195,11 +198,53 @@ def installed_catalog():
     except (OSError,subprocess.TimeoutExpired): pass
     return {"apps":found}
 
-def _launch_installed(bundle,*,epoch=None,path=None):
+def matches_ui_input(payload,scope):
+    if payload.get("op")=="launch":
+        return scope is None and payload.get("bundle") not in TCC_BUNDLES
+    s=_SESSIONS.get(scope)
+    return bool(s and s["owner"] is None and s["state"]=="active" and s["epoch"]==_STOP_EPOCH
+                and payload.get("op") in {"action","point"} and all(payload.get(k)==v for k,v in _target(s).items()))
+
+
+def matches_cognitive_input(tool,args,payload,scope,owner):
+    op=payload.get("op")
+    if tool=="desktop_native_launch":
+        return (op=="launch" and scope is None and payload.get("bundle")==args.get("bundle")
+                and payload.get("path")==args.get("path"))
+    if tool not in {"desktop_native_action","desktop_native_point"} or scope!=args.get("scope"):
+        return False
+    s=_SESSIONS.get(scope)
+    if not s or s["owner"]!=owner or s["state"]!="active" or s["epoch"]!=_STOP_EPOCH or not all(payload.get(k)==v for k,v in _target(s).items()):
+        return False
+    if tool=="desktop_native_action":
+        return op=="action" and all(payload.get(k)==v for k,v in {"snapshot":args["snapshot"],"element":args["element"],"action":args["action_name"],"text":args.get("text","")}.items())
+    if op!="point" or payload.get("action")!=args.get("gesture","click"):
+        return False
+    return all(payload.get(k)==args.get(k,0 if k=="delta" else None) for k in ("x","y","x2","y2","delta","key","text"))
+
+
+def _send_input(payload,*,epoch=None,scope=None,direct=False):
+    from .agent import receipts
+    parent=provider_dispatch.HANDLER.get()
+    if direct:
+        if parent or not matches_ui_input(payload,scope):
+            raise PermissionError("Native UI input cannot replace a chat authorization.")
+    elif not parent or not matches_cognitive_input(parent["tool"],parent["args"],payload,scope,parent["session"]):
+        raise PermissionError("Native input differs from the reviewed cognitive operation.")
+    request={"args":parent["args"] if parent else None,"payload":payload,"scope":scope}
+    with provider_dispatch.dispatch("desktop.input",payload.get("bundle"),request,payload,direct=direct) as rid:
+        with provider_dispatch.wire_effect("desktop_native","CALL",payload["op"],payload,rid):
+            result=guarded(payload,epoch=epoch)
+        outcome="succeeded" if result.get("verified") else "submitted" if result.get("submitted") else "unverified"
+        receipts.close_receipt(rid,outcome,str(result.get("detail",""))[:300])
+        return result
+
+
+def _launch_installed(bundle,*,epoch=None,path=None,direct=False):
     payload={"op":"launch","bundle":bundle}
     if path:
         payload["path"]=path
-    return guarded(payload,epoch=epoch)
+    return _send_input(payload,epoch=epoch,direct=direct)
 
 class LaunchRequest(BaseModel):
     bundle: str = Field(min_length=1,max_length=200)
@@ -210,7 +255,7 @@ def launch_application(req:LaunchRequest):
         raise HTTPException(403,"PODA cannot launch its own permission interface.")
     item=next((a for a in installed_catalog()["apps"] if a["bundle"]==req.bundle),None)
     if not item: raise HTTPException(404,"Installed application is no longer available.")
-    return _launch_installed(req.bundle,path=item.get("path"))
+    return _launch_installed(req.bundle,path=item.get("path"),direct=True)
 
 @router.get("/apps")
 def apps():
@@ -236,7 +281,12 @@ def start(req:SessionRequest):
         raise HTTPException(422,"Choose Observe or supervised Edit.")
     if req.mode == "edit" and req.bundle not in LOCAL_APPS:
         raise HTTPException(403,"This preview permits editing only Calculator and TextEdit. Other apps are observation-only.")
-    return _start(req,None)
+    from .agent import receipts
+    request=req.model_dump()
+    with provider_dispatch.dispatch("desktop.session",req.bundle,request,request,direct=True,mutating=req.mode!="observe") as rid:
+        result=_start(req,None)
+        receipts.close_receipt(rid,"succeeded","Authorized the exact supervised desktop window.")
+        return result
 
 
 def _start(req,owner,*,replace=False,expected_epoch=None):
@@ -435,7 +485,7 @@ def action(key:str, req:Action):
         expected=next(n for n in s["elements"] if n["id"]==req.element)
         s["actions"]+=1
         try:
-            result=guarded({"op":"action",**_target(s),**req.model_dump(),"expected_node":expected,"foreground":False},epoch=s["epoch"])
+            result=_send_input({"op":"action",**_target(s),**req.model_dump(),"expected_node":expected,"foreground":False},epoch=s["epoch"],scope=key,direct=s["owner"] is None)
         except HTTPException as exc:
             s["snapshot"]=""
             # The helper rejects these checks BEFORE performing AXPress/AXSet.
@@ -605,6 +655,7 @@ def launcher_metadata(path):
         raise PermissionError("Launcher exceeds the review size limit.")
     return {"path":str(target),"sha256":hashlib.sha256(target.read_bytes()).hexdigest()}
 
+@provider_dispatch.local_handler("desktop_native_launch_script")
 def chat_launch_script(path,sha256,ticket):
     # The approval is bound to the exact file and its content. Terminal opens
     # a user-approved launcher outside the code-testing sandbox, just as if
@@ -704,13 +755,15 @@ def chat_installed():
     _owner()
     return {"ok":True,"result":installed_catalog(),"verification":"Listed locally installed application identities only."}
 
+@provider_dispatch.local_handler("desktop_native_launch")
 def chat_launch(bundle,label,ticket,path=None):
     args={"bundle":bundle,"label":label}
     if path: args["path"]=path
     epoch=consume_ticket(ticket,"launch",args)
     result=_launch_installed(bundle,epoch=epoch,path=path)
-    return {"ok":bool(result.get("verified")),"result":result,"verification":result["detail"]}
+    return {"ok":bool(result.get("verified") or result.get("submitted")),"result":result,"verification":result["detail"]}
 
+@provider_dispatch.local_handler("desktop_native_connect")
 def chat_connect(bundle,pid,window,mode,objective,label,ticket):
     owner=_owner()
     epoch=consume_ticket(ticket,"connect",{"bundle":bundle,"pid":pid,"window":window,"mode":mode,"objective":objective,"label":label})
@@ -772,6 +825,7 @@ def chat_virtualdj_verify(scope,deck,track_hash):
     result=virtualdj_local.verify(deck,track_hash,lambda:current_epoch()!=s["epoch"])
     return {"ok":True,"result":result,"verification":result["detail"]}
 
+@provider_dispatch.local_handler("desktop_native_virtualdj_play")
 def chat_virtualdj_play(scope,deck,track_hash,ticket):
     from .agent import virtualdj_local
     epoch=consume_ticket(ticket,"virtualdj_play",{"scope":scope,"deck":deck,"track_hash":track_hash})
@@ -789,6 +843,7 @@ def chat_observe():
         "identity":{"bundle":view.get("bundle"),"window_title":view.get("title")}},
         "verification":"Read the currently authorized window locally."}
 
+@provider_dispatch.local_handler("desktop_native_action")
 def chat_action(scope, snapshot, element, action_name, text=""):
     s=_chat_session(scope)
     result=action(s["id"],Action(snapshot=snapshot,element=element,action=action_name,text=text))
@@ -866,7 +921,7 @@ def graphical_action(key:str,req:Point):
         s["snapshot"]=""
         s["actions"]+=1
         try:
-            result=guarded(payload,epoch=s["epoch"])
+            result=_send_input(payload,epoch=s["epoch"],scope=key,direct=s["owner"] is None)
         except HTTPException as exc:
             # Only the driver's explicit pre-dispatch errors are safe to replan.
             # An unknown error, interrupted drag or timeout may have sent input.
@@ -1027,6 +1082,7 @@ def visual_preview(key:str,visual_id:str):
             raise HTTPException(404,"Preview expired.")
         return {"image":v["image"]}
 
+@provider_dispatch.local_handler("desktop_native_point")
 def chat_point(scope,visual_id,x,y,reason="",gesture="click",x2=None,y2=None,delta=0,key=None,text=None):
     s=_chat_session(scope)
     req=Point(visual_id=visual_id,x=x,y=y,reason=reason,gesture=gesture,x2=x2,y2=y2,delta=delta,key=key,text=text)

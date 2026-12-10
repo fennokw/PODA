@@ -479,7 +479,9 @@ def _invoke_handler_impl(name, clean, spec, rid):
         result={**result,"ok":False,"error":result.get("error") or "Provider effect unverified; inspect before retrying.","verification":"Provider effect unverified"}
         outcome="unverified"
     elif result.get("ok"):
-        outcome = "succeeded"
+        observation=result.get("result") or {}
+        submitted=name in {"desktop_native_action","desktop_native_point","desktop_native_launch_script","desktop_native_launch","desktop_action","desktop_open"} and isinstance(observation,dict) and observation.get("submitted") and not observation.get("verified")
+        outcome = "submitted" if submitted else "succeeded"
     elif "No active grant" in str(result.get("error") or "") or "blocked by grant" in str(result.get("verification") or ""):
         outcome = "blocked"
     else:
