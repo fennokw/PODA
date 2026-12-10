@@ -144,3 +144,46 @@ def test_provider_requires_exact_dispatch_and_records_parent(fake_repo):
         child=conn.execute("SELECT p.operation,c.state,c.mutating FROM brain_provider_dispatches p JOIN brain_dispatch_contracts c ON c.receipt_id=p.receipt_id WHERE p.parent_receipt_id=?",(result["receipt"]["id"],)).fetchone()
         assert tuple(child)==("software.run","dispatched",0)
     finally:conn.close()
+
+
+def test_install_uninstall_exact_direct_receipts_and_venv_readback(client,fake_repo,monkeypatch):
+    from types import SimpleNamespace
+    from poda_app.runtime.db import connect
+    calls=[]
+    executable=software._venv_bin("cli-anything-demo")
+    def run(cmd,**kwargs):
+        conn=connect()
+        try:
+            operation=conn.execute("""SELECT p.operation FROM brain_provider_dispatches p
+                JOIN action_receipts r ON r.id=p.receipt_id WHERE r.outcome='running'
+                AND p.operation IN ('software.install','software.uninstall')""").fetchone()
+        finally:conn.close()
+        assert operation is not None
+        calls.append(operation[0])
+        if "uninstall" in cmd:executable.unlink()
+        return SimpleNamespace(returncode=0,stdout="",stderr="")
+    monkeypatch.setattr(software.subprocess,"run",run)
+    with pytest.raises(PermissionError):software.install("demo",confirm=True)
+    with pytest.raises(PermissionError):software.uninstall("demo",confirm=True)
+    assert not calls
+    installed=client.post("/software/demo/install",json={"confirm":True}).json()
+    assert installed["ok"] and installed["receipt"]["outcome"]=="succeeded",installed
+    removed=client.post("/software/demo/uninstall",json={"confirm":True}).json()
+    assert removed["ok"] and removed["receipt"]["outcome"]=="succeeded",removed
+    assert not executable.exists()
+    # A successful pip exit with no dedicated executable must not be claimed.
+    failed=client.post("/software/demo/install",json={"confirm":True}).json()
+    assert not failed["ok"] and failed["receipt"]["outcome"]=="failed",failed
+    assert calls==["software.install","software.uninstall","software.install"]
+
+
+def test_revoked_software_grant_stops_before_command(fake_repo,monkeypatch):
+    software.set_grant("demo",enabled=True,allow_mutating=True)
+    software._CACHE["catalog"]=None
+    def revoke(*args):
+        software.revoke_grant("demo")
+        return True
+    monkeypatch.setattr(software,"_supports_json",revoke)
+    monkeypatch.setattr(software.subprocess,"run",lambda *a,**k:pytest.fail("Revoked grant reached subprocess"))
+    result=software.run("demo",["export","x"],approved=True,direct=True)
+    assert not result["ok"] and result["code"]=="COGNITIVE_SCOPE_DENIED",result

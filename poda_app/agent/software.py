@@ -156,6 +156,15 @@ def _venv_bin(entry: str) -> Path | None:
     return p if p.exists() else None
 
 
+def _installed_here(entry: str) -> str | None:
+    """An unrelated PATH executable cannot verify a dedicated-venv install."""
+    if not entry or Path(entry).name!=entry:return None
+    path=_venv_bin(entry)
+    if not path or not path.is_file() or not os.access(path,os.X_OK):return None
+    if path.resolve().parent!=_venv_python().parent.resolve():return None
+    return str(path)
+
+
 def _which(entry: str) -> str | None:
     found = _venv_bin(entry)
     if found:
@@ -476,12 +485,13 @@ def install(name: str, confirm: bool = False, allow_network: bool = False, extra
             _log_egress("pypi.org", f"dependencies for {name}", 200 if r.returncode == 0 else None)
         _CACHE["catalog"] = None
         refreshed = get(name, force=True) or {}
-        ok = r.returncode == 0 and bool(refreshed.get("installed"))
-        verification = (f"pip exit {r.returncode}; executable {'present' if refreshed.get('installed') else 'missing'} at {refreshed.get('executable')}; "
+        installed=_installed_here(e.get("entry_point") or "")
+        ok = r.returncode == 0 and bool(installed)
+        verification = (f"pip exit {r.returncode}; dedicated venv executable {installed or 'missing'}; "
                         f"network {'used' if reached_network else 'not observed'} ({network_note}); {time.perf_counter() - started:.1f}s")
-        receipt = receipts.close_receipt(rid, "succeeded" if ok else "failed", verification, detail=out[:3000], error=None if ok else f"pip exit {r.returncode}")
+        receipt = receipts.close_receipt(rid, "succeeded" if ok else "failed", verification, detail=out[:3000], error=None if ok else f"pip exit {r.returncode}; dedicated executable not verified" if not installed else f"pip exit {r.returncode}")
         refresh_tools()
-        return {"ok": ok, "receipt": receipt, "output": out, "venv": venv_info, "executable": refreshed.get("executable"), "reached_network": reached_network}
+        return {"ok": ok, "receipt": receipt, "output": out, "venv": venv_info, "executable": installed, "reached_network": reached_network}
       except Exception as exc:
         receipts.close_receipt(rid, "unverified", "Installation outcome uncertain; inspect the environment before retrying", error=str(exc))
         raise
@@ -501,7 +511,7 @@ def uninstall(name: str, confirm: bool = False, session_id: str | None = None, *
         provider_dispatch.require_effect("software.uninstall",mutating=True)
         r = subprocess.run([str(_venv_python()), "-m", "pip", "uninstall", "-y", pkg], capture_output=True, text=True, timeout=180, env=_scrubbed_env({}))
         _CACHE["catalog"] = None
-        still = bool((get(name, force=True) or {}).get("installed"))
+        still = bool(_venv_bin(e.get("entry_point") or ""))
         ok=r.returncode==0 and not still
         receipt = receipts.close_receipt(rid, "succeeded" if ok else "failed", f"pip exit {r.returncode}; executable {'still present' if still else 'removed'}", detail=_bounded(r.stdout)[:3000])
         refresh_tools()

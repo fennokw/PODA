@@ -23,3 +23,20 @@ def test_unbound_native_window_transport_does_not_launch_helper(client,monkeypat
     for op in ("observe","capture"):
         with pytest.raises(PermissionError):
             native.call({"op":op,"bundle":"com.apple.TextEdit","pid":1,"window":"1"},epoch=native.current_epoch())
+
+
+def test_plugin_scope_rejects_other_tools_even_with_approval(client):
+    from poda_app.brain import context,execution
+    from types import SimpleNamespace
+    from poda_app.memory import store
+    session="github-plugin-scope"
+    message="Review a GitHub repository."
+    event=store.save_message("user",message,session_id=session,defer_memory=True)
+    res=context.resolve(message,message,session,request_id=event,classify=False)
+    res.route=SimpleNamespace(plugin="github")
+    res.operation_mode="mutate"
+    with execution.scope(res):
+        result=tools.execute("sandbox_write",{"path":"wrong-plugin.txt","content":"no"},approved=True,session_id=session)
+    assert result["receipt"]["outcome"]=="blocked",result
+    assert "plugin scope" in result["result"]["error"]
+    assert not (sandbox_files.root()/"wrong-plugin.txt").exists()
