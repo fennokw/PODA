@@ -389,12 +389,20 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
                 out["flagged"].append({"name":name,"reason":"identical tool call already attempted; avoided duplicate"})
                 tool_results_for_model.append({"role":"tool","content":json.dumps({"error":"identical action already attempted; use earlier receipt or change arguments"})})
                 continue
+            spec = tools.TOOLS[name]
+            binding=bindings.get(call_index)
+            if brain_resolution.objective_id and not unattended:
+                conn=connect()
+                try:reason=planning.materialization_reason(conn,brain_resolution.objective_id,name,args,spec["mutating"],binding,pending_mutations)
+                finally:conn.close()
+                if reason:
+                    out["flagged"].append({"name":name,"reason":reason})
+                    tool_results_for_model.append({"role":"tool","content":json.dumps({"error":reason})})
+                    continue
             seen_requests.add(fingerprint)
             if name.startswith("notion_calendar_"):
                 did_calendar_step = True
-            spec = tools.TOOLS[name]
             step = {"tool": name, "args": args, "summary": tools.summarize_args(name, args), "requires_confirmation": bool(spec["requires_confirmation"]), "mutating": bool(spec["mutating"])}
-            binding=bindings.get(call_index)
             if binding:step["brain_subgoal"]=list(binding)
             # A read after a queued mutation must not inspect pre-mutation state.
             if pending_mutations and not unattended:
@@ -459,14 +467,19 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
             saved = conn.execute("""INSERT INTO agent_proposals (id, session_id, created_at, status, plan_json, receipt_ids_json)
                                   VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING""",
                                  (pid, session_id, now_iso(), "pending", json.dumps({
-                                     "message": message[:30000], "steps": pending_mutations,
+                                     "message": message[:30000], "steps": pending_mutations,"brain_general_planner":True,
                                      "calendar_binding": calendar_service._expected.get() or calendar_service.binding(),
                                      "rationale": out["rationale"], "model": model,
                                      "continuation_of": continuation_of,
                                  }, default=str), "[]"))
             if saved.rowcount:
                 from ..brain.execution import bind_proposal
-                bind_proposal(conn,pid)
+                try:bind_proposal(conn,pid)
+                except ValueError as exc:
+                    conn.rollback()
+                    out["steps"]=[]
+                    out["flagged"].append({"name":"planning","reason":str(exc)})
+                    return out
             conn.commit()
         finally:
             conn.close()

@@ -198,6 +198,13 @@ def resume_candidate(db,session_id,query,clock=None,selected=None,*,resolved_onl
     if len(goals)!=1:
         return {"block":"Choose one unfinished objective in Brain before continuing; no action was repeated.","choices":[{"id":g["id"],"goal":g["goal"],"state":g["state"]} for g in goals[:12]]}
     goal=goals[0]
+    from . import planning
+    # Generalized plans may resume across chats using durable observations.
+    # Native windows and uncertain/legacy effects retain their refresh fence.
+    if goal["state"] in {"active","paused"} and (goal["session_id"]!=session_id or not goal["checkpoints"]) and not any(r["tool"].startswith("desktop_") for r in goal["receipts"]) and planning.resumable(db,goal["id"]):
+        if goal["state"]=="paused":transition(db,goal["id"],goal["version"],"active")
+        db.execute("INSERT OR IGNORE INTO brain_objective_streams VALUES (?,?)",(goal["id"],session_id))
+        return {"objective_id":goal["id"],"goal":goal["goal"],"resume_plan":True}
     if goal["state"]=="blocked" or (goal["checkpoints"] and goal["session_id"]!=session_id):
         return refresh_native(db,goal,session_id) or {"block":"This objective needs fresh state verification. Review its evidence in Brain before resuming."}
     if goal["checkpoints"]:

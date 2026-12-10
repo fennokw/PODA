@@ -215,7 +215,7 @@ class ExecutionTests(unittest.TestCase):
     def test_proposal_cannot_resume_paused_objective(self):
         import json
         from poda_app.brain.context import resolve_db
-        self.db.execute("INSERT INTO agent_proposals VALUES(?,?,?,?,?,?)",("p","s","pending","2026",json.dumps({"steps":[{"tool":"sandbox_write","args":{}}]}),"[]"))
+        self.db.execute("INSERT INTO agent_proposals VALUES(?,?,?,?,?,?)",("p","s","pending","2026",json.dumps({"steps":[{"tool":"sandbox_write","args":{"path":"paused.txt","content":"example"}}]}),"[]"))
         res=resolve_db(self.db,"Write file","Write file","s")
         res.objective_id="a";res.operation_mode="mutate";res.unresolved_references=[]
         with execution.scope(res):execution.bind_proposal(self.db,"p")

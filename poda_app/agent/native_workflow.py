@@ -84,7 +84,8 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
         # dynamic screens must not trigger the same point indefinitely.
         if len(previous_steps or [])>=40:
             return blocked("Warning: task completion is not verified. Reached the supervised workflow step budget; review the app before continuing.")
-        step={"tool":name,"args":args,"summary":summary,"requires_confirmation":True,"mutating":True}
+        args=tools.validate_args(name,args)
+        step={"tool":name,"args":args,"summary":summary,"requires_confirmation":True,"mutating":bool(tools.TOOLS[name]["mutating"])}
         if foreground_required: step["foreground_required"]=True
         out["steps"]=[step]
         out["rationale"]=summary

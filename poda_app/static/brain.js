@@ -113,8 +113,16 @@
           stopCheck.onclick=async()=>{try{await api(base+'/schedule-verification',{method:'DELETE'});await refresh();}catch(e){schedules.append(errorNode(e));}};
           schedules.append(el('p',{class:'small'},goal.schedule?goal.schedule.state+' · '+goal.schedule.due_at+' · '+(goal.schedule.last_result||''):'No scheduled readback'),el('label',{},'Verify after ',checkDue),el('label',{},'Optional deadline ',checkDeadline),el('label',{},'Retry seconds ',checkInterval),el('label',{},'Maximum attempts ',checkAttempts),scheduleCheck,stopCheck);
           policy.append(schedules);
+          const planGraph=el('details',{},el('summary',{},'Durable plan · '+(goal.subgoals||[]).length+' subgoals · '+(goal.planned_actions||[]).length+' actions'));
+          planGraph.append(el('p',{class:'muted small'},goal.planning_note||'No materialized plan yet.'));
+          for(const s of goal.subgoals||[]){
+            planGraph.append(el('div',{class:'notice'},el('strong',{},s.goal),el('p',{class:'small'},s.state+(s.ready?' · ready to plan':'')),el('p',{class:'small'},'Criterion: '+s.done_when),el('p',{class:'small'},'Requires: '+(s.depends_on||[]).join(', ')+' · Blocked by: '+(s.blocked_by||[]).join(', '))));
+          }
+          for(const a of goal.planned_actions||[]){
+            planGraph.append(el('p',{class:'small'},a.tool+' · '+a.state+(a.ready?' · eligible for review':'')+(a.blocker?' · '+a.blocker:'')+(a.receipt_id?' · receipt '+a.receipt_id.slice(0,8):'')));
+          }
           body.append(el('article',{class:'notice',style:{margin:'8px 0'}},
-              el('strong',{},goal.state+' · '+goal.goal),el('p',{class:'small'},goal.created_at+' · revision '+goal.version),
+              el('strong',{},goal.state+' · '+goal.goal),planGraph,el('p',{class:'small'},goal.created_at+' · revision '+goal.version),
               el('details',{},el('summary',{},goal.checkpoints.length+' checkpoints · '+goal.receipts.length+' receipts'),el('pre',{class:'json'},JSON.stringify({checkpoints:goal.checkpoints,receipts:goal.receipts,steps:goal.steps,verification:goal.verification},null,2))),policy,buttons));
         }
       }catch(err){body.replaceChildren(errorNode(err));}

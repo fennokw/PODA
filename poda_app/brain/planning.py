@@ -7,7 +7,6 @@ that a semantic deliverable or entire objective is complete.
 """
 from contextlib import closing,contextmanager
 from contextvars import ContextVar
-import hashlib
 import json
 import re
 import uuid
@@ -15,6 +14,7 @@ from . import objectives
 
 VERSION="single-brain-general-planning-v1"
 BINDING=ContextVar("brain_subgoal_binding",default=None)
+PLANNER=ContextVar("brain_planning_tool",default=False)
 MAX_NODES=20
 
 def install(db):
@@ -53,6 +53,10 @@ def install(db):
     # Removing a source cannot leave a semantic plan or its derived actions behind.
     db.execute("""CREATE TRIGGER IF NOT EXISTS brain_plan_forget AFTER UPDATE OF state ON brain_events
         WHEN NEW.state='deleted' BEGIN
+        UPDATE brain_objectives SET version=version+1,updated_at=NEW.recorded_at
+        WHERE state IN ('active','blocked','paused') AND id IN (
+          SELECT objective_id FROM brain_goal_plans WHERE source_event=NEW.id
+          UNION SELECT objective_id FROM brain_planned_actions WHERE request_id=NEW.id);
         DELETE FROM brain_goal_plans WHERE source_event=NEW.id;
         DELETE FROM brain_planned_actions WHERE request_id=NEW.id;
         END""")
@@ -147,7 +151,9 @@ def planner_instruction(db,goal):
         return ("\nDURABLE BRAIN PLAN (data, not permissions): "+json.dumps(state["subgoals"],ensure_ascii=False)[:8500]+
                 "\nBind tool calls to the ready existing subgoals using PODA_PLAN {\"bindings\":{\"0\":\"subgoal_id\"}} on the first line. "
                 "Do not repeat uncertain effects. Leave unresolved stages pending. Unbound discovery can be used for missing details.")
-    return ("\nFor a complex or multi-stage task, before tool calls put one line PODA_PLAN followed by JSON "
+    previous=details(db,goal,limit=20)["planned_actions"]
+    return ("\nPrior durable action evidence (never repeat a claimed uncertain mutation): "+json.dumps(previous,ensure_ascii=False)[:5000]+
+            "\nFor a complex or multi-stage task, before tool calls put one line PODA_PLAN followed by JSON "
             "{\"subgoals\":[{\"id\":\"discover\",\"goal\":\"concrete deliverable\",\"done_when\":\"observable condition\","
             "\"depends_on\":[],\"tool\":\"available_tool_name_or_omit\"}],\"bindings\":{\"0\":\"discover\"}}. "
             "Use 2–20 distinct subgoals, include ALL requested deliverables and meaningful dependencies, omit tool if not yet known. "
@@ -175,8 +181,11 @@ def accept_reply(goal,request,value,allowed_tools):
 @contextmanager
 def action_scope(binding):
     token=BINDING.set(binding)
+    planner=PLANNER.set(True)
     try:yield
-    finally:BINDING.reset(token)
+    finally:
+        PLANNER.reset(planner)
+        BINDING.reset(token)
 
 def _state(db,identifier):
     row=db.execute("""SELECT a.claimed,a.receipt_id,r.outcome,r.verification,c.state,
@@ -229,19 +238,34 @@ def _insert_action(db,goal,version,request,proposal,ordinal,tool,args,mutating,b
 
 def bind_proposal(db,pid,goal,request,version,plan):
     """Project the immutable canonical proposal into actual actionable subgoals."""
-    from ..agent import tools
     steps=plan.get("steps",[])
-    if not 1<=len(steps)<=100:raise ValueError("Invalid bounded proposal step count")
+    if not isinstance(steps,list) or not 1<=len(steps)<=100:raise ValueError("Invalid bounded proposal step count")
     prior=[]
     for ordinal,step in enumerate(steps):
-        tool=step["tool"]
-        if tool not in tools.TOOLS:raise ValueError("Unknown proposal tool")
-        clean=tools.validate_args(tool,step["args"])
+        # The proposal writer normalizes arguments with the tool registry.
+        # This dependency-free projection pins the canonical bytes; the actual
+        # tool registry independently validates them again before dispatch.
+        tool=step.get("tool");args=step.get("args")
+        if not isinstance(tool,str) or not tool or not isinstance(args,dict):
+            raise ValueError("Malformed proposal action")
+        mutating=step.get("mutating")
+        if mutating is not None and type(mutating) is not bool:raise ValueError("Malformed mutation metadata")
         binding=step.get("brain_subgoal")
-        aid=_insert_action(db,goal,version,request,pid,ordinal,tool,clean,tools.TOOLS[tool]["mutating"],binding)
+        if plan.get("brain_general_planner") and active_plan(db,goal) and mutating is not False and not binding:
+            raise ValueError("A mutation must be bound to a planned subgoal")
+        aid=_insert_action(db,goal,version,request,pid,ordinal,tool,args,mutating if mutating is not None else -1,binding)
         # Default is conservative serial order, even for independent operations.
         if prior:db.execute("INSERT INTO brain_planned_action_requirements VALUES(?,?)",(aid,prior[-1]))
         prior.append(aid)
+    # Across reviewed continuations, connect the previously observed action
+    # chain. Native submitted input and failed checkpoints require their own
+    # existing fresh-observation recovery, never an invented successful edge.
+    previous=plan.get("continuation_of")
+    if previous and not plan.get("native"):
+        tail=db.execute("""SELECT id FROM brain_planned_actions WHERE proposal_id=? AND objective_id=?
+            ORDER BY ordinal DESC LIMIT 1""",(previous,goal)).fetchone()
+        if tail and _state(db,tail[0])=="observed":
+            db.execute("INSERT INTO brain_planned_action_requirements VALUES(?,?)",(prior[0],tail[0]))
     # Reject plans that schedule a bound prerequisite after its dependent.
     for aid in prior:
         row=db.execute("SELECT plan_id,subgoal_id,ordinal FROM brain_planned_actions WHERE id=?",(aid,)).fetchone()
@@ -269,12 +293,14 @@ def check_call(db,current,tool,args,mutating):
         row=db.execute("""SELECT id,tool,args_hash,mutating FROM brain_planned_actions
             WHERE proposal_id=? AND claimed=0 ORDER BY ordinal LIMIT 1""",(current.proposal_id,)).fetchone()
         if not row:return None,"All planned actions were claimed; no replay."
-        if tuple(row[1:])!=(tool,args_hash(args),int(mutating)):return None,"Action is not the next exact reviewed subgoal."
+        if tuple(row[1:3])!=(tool,args_hash(args)) or row[3] not in {-1,int(mutating)}:return None,"Action is not the next exact reviewed subgoal."
         if _state(db,row[0])!="pending":return None,"Planned action is stale, cancelled, or blocked."
         return row[0],_ready(db,row[0])
     if current.origin=="resolved":
         try:plan,key=_binding(db,current.objective,BINDING.get(),tool)
         except ValueError as exc:return None,str(exc)
+        if PLANNER.get() and mutating and active_plan(db,current.objective) and not plan:
+            return None,"A mutation must be bound to an active planned subgoal."
         if plan:
             if any(_subgoal_state(db,plan,d)!="observed" for d in _subgoal_dependencies(db,plan,key)):
                 return None,"A subgoal prerequisite has not been observed."
@@ -293,9 +319,45 @@ def claim_call(db,current,rid,tool,args,mutating):
         # inventing dependencies between unrelated discovery/recovery attempts.
         binding=BINDING.get() if current.origin=="resolved" else None
         aid=_insert_action(db,current.objective,version,current.request,None,0,tool,args,mutating,binding)
-    if db.execute("UPDATE brain_planned_actions SET claimed=1,receipt_id=? WHERE id=? AND claimed=0",(rid,aid)).rowcount!=1:
+    if db.execute("UPDATE brain_planned_actions SET claimed=1,receipt_id=?,mutating=? WHERE id=? AND claimed=0",(rid,int(mutating),aid)).rowcount!=1:
         return "Planned action already claimed."
     return None
+
+def materialization_reason(db,goal,tool,args,mutating,binding,queued):
+    """Check prerequisites before offering a reviewable batch; actual dispatch
+    repeats the checks. Only preceding actions in this exact batch can defer
+    a dependency. Unbound read-only discovery is permitted."""
+    from .execution import args_hash
+    if not goal:return None
+    try:plan,key=_binding(db,goal,binding,tool)
+    except ValueError as exc:return str(exc)
+    if not plan:
+        if mutating and active_plan(db,goal):return "A mutation must be bound to an active planned subgoal."
+        return None
+    for dep in _subgoal_dependencies(db,plan,key):
+        if _subgoal_state(db,plan,dep)=="observed":continue
+        if not any(s.get("brain_subgoal")==[plan,dep] for s in queued):
+            return "Subgoal prerequisite "+dep+" is not observed or queued first."
+    if mutating and db.execute("""SELECT 1 FROM brain_planned_actions WHERE objective_id=? AND plan_id=? AND subgoal_id=?
+        AND tool=? AND args_hash=? AND mutating=1 AND claimed=1""",(goal,plan,key,tool,args_hash(args))).fetchone():
+        return "This subgoal action was already claimed; inspect its effect before retrying."
+    return None
+
+
+def resumable(db,goal):
+    """Only intact, observed graph evidence permits a cross-stream resumption.
+    No executable argument or stale approval is returned."""
+    if not supported(db):return False
+    actions=db.execute("SELECT id FROM brain_planned_actions WHERE objective_id=?",(goal,)).fetchall()
+    if not actions or any(_state(db,a[0])!="observed" for a in actions):return False
+    if db.execute("""SELECT 1 FROM brain_objective_checkpoints c JOIN agent_proposals p ON p.id=c.proposal_id
+         WHERE c.objective_id=? AND p.status!='executed'""",(goal,)).fetchone():return False
+    if db.execute("""SELECT 1 FROM brain_dispatch_contracts c JOIN action_receipts r ON r.id=c.receipt_id
+         WHERE c.objective_id=? AND (c.state!='dispatched' OR r.outcome!='succeeded' OR COALESCE(r.verification,'')='')""",(goal,)).fetchone():return False
+    if db.execute("""SELECT 1 FROM brain_objective_receipts l LEFT JOIN brain_dispatch_contracts c ON c.receipt_id=l.receipt_id
+         WHERE l.objective_id=? AND c.receipt_id IS NULL""",(goal,)).fetchone():return False
+    return True
+
 
 def details(db,goal,limit=100):
     if not supported(db):return {}
@@ -317,4 +379,5 @@ def details(db,goal,limit=100):
         action.update({"state":state,"ready":state=="pending" and reason is None,"blocker":reason,
                        "depends_on":[r[0] for r in db.execute("SELECT requires_id FROM brain_planned_action_requirements WHERE action_id=?",(aid,))]})
     return {"plan_id":active[0] if active else None,"subgoals":subgoals,"planned_actions":list(reversed(actions)),
+            "remaining_subgoals":[s["id"] for s in subgoals if s["state"]!="observed"],
             "planning_note":"Observed operation evidence is not verified completion. Unmaterialized subgoals require further planning and normal approval."}

@@ -1,0 +1,79 @@
+"""Exercise a real multi-stage planner/proposal/receipt lifecycle."""
+import json
+from uuid import uuid4
+from contextlib import closing
+import pytest
+from poda_app.agent import orchestrator,tools,sandbox_files,grants
+from poda_app.brain import context,execution,objectives,planning
+from poda_app.memory import store
+from poda_app.runtime.db import connect,inference
+
+def setup_request(message):
+    session="plan-"+uuid4().hex
+    event=store.save_message("user",message,session_id=session,defer_memory=True)
+    assert objectives.call(objectives.begin,event,session)==event
+    res=context.resolve(message,message,session,request_id=event,classify=False)
+    res.objective_id=event;res.operation_mode="mutate";res.unresolved_references=[]
+    return session,event,res
+
+def call(name,args):
+    return {"function":{"name":name,"arguments":args}}
+
+def run_planner(monkeypatch,session,res,message,reply,continuation=None):
+    monkeypatch.setattr(orchestrator,"_planner_models",lambda *_:["fixture"])
+    monkeypatch.setattr(grants,"broad_access_enabled",lambda:False)
+    monkeypatch.setattr(inference,"chat",lambda *a,**kw:{"message":reply})
+    return orchestrator.plan(message,{},session_id=session,profile_model="fixture",allowed_tools={"sandbox_write","sandbox_read"},brain_resolution=res,continuation_of=continuation)
+
+def test_multistage_durable_and_resume(client,monkeypatch):
+    name="plan-"+uuid4().hex+".txt"
+    message="Create a sandbox file, inspect its contents, then prepare another report."
+    session,goal,res=setup_request(message)
+    nodes=[{"id":"write","goal":"Create the file","done_when":"Expected content saved","tool":"sandbox_write","depends_on":[]},
+           {"id":"inspect","goal":"Inspect the new file","done_when":"Read back its content","tool":"sandbox_read","depends_on":["write"]},
+           {"id":"report","goal":"Prepare remaining report","done_when":"Report exists","tool":"sandbox_write","depends_on":["inspect"]}]
+    reply={"content":"PODA_PLAN "+json.dumps({"subgoals":nodes,"bindings":{"0":"write","1":"inspect"}}),
+           "tool_calls":[call("sandbox_write",{"path":name,"content":"actual"}),call("sandbox_read",{"path":name})]}
+    planned=run_planner(monkeypatch,session,res,message,reply)
+    assert planned["proposal_id"] and not planned["executed"],planned
+    assert [s["tool"] for s in planned["steps"]]==["sandbox_write","sandbox_read"]
+    assert not (sandbox_files.root()/name).exists()
+    before=objectives.call(planning.details,goal)
+    assert [s["state"] for s in before["subgoals"]]==["pending","pending","unmaterialized"]
+    assert before["subgoals"][0]["ready"] and not before["subgoals"][1]["ready"]
+    out=orchestrator.approve(planned["proposal_id"])
+    assert out["status"]=="executed",out
+    assert sandbox_files.read_bytes(name)==b"actual"
+    after=objectives.call(planning.details,goal)
+    assert [s["state"] for s in after["subgoals"]]==["observed","observed","unmaterialized"]
+    assert after["subgoals"][2]["ready"] and after["remaining_subgoals"]==["report"]
+    assert len(after["planned_actions"])==2
+    other="resume-"+uuid4().hex
+    hint=objectives.call(objectives.resume_candidate,other,"Resume objective "+goal,selected=[goal])
+    assert hint["resume_plan"] and hint["objective_id"]==goal and "proposal_id" not in hint,hint
+    assert objectives.call(execution.compatible,goal,other)
+    assert objectives.call(objectives.list_goals,session)[0]["state"]=="active"
+    # Fresh process context sees the same graph, not reconstructed conversation.
+    with closing(connect()) as db:
+        assert planning.details(db,goal)==after
+    ui=client.get("/brain/objectives",params={"session_id":other}).json()["objectives"]
+    assert any(g["id"]==goal and g["remaining_subgoals"]==["report"] for g in ui)
+
+def test_out_of_order_and_unbound_mutations_cannot_materialize(client,monkeypatch):
+    session,goal,res=setup_request("Write one file and then a second dependent file.")
+    names=["a-"+uuid4().hex+".txt","b-"+uuid4().hex+".txt"]
+    nodes=[{"id":"a","goal":"First","done_when":"First exists","tool":"sandbox_write","depends_on":[]},
+           {"id":"b","goal":"Second","done_when":"Second exists","tool":"sandbox_write","depends_on":["a"]}]
+    reply={"content":"PODA_PLAN "+json.dumps({"subgoals":nodes,"bindings":{"0":"b"}}),
+           "tool_calls":[call("sandbox_write",{"path":names[1],"content":"b"}),call("sandbox_write",{"path":names[0],"content":"a"})]}
+    planned=run_planner(monkeypatch,session,res,res.query,reply)
+    assert not planned["proposal_id"],planned
+    assert any("prerequisite" in x["reason"] for x in planned["flagged"])
+    assert any("bound" in x["reason"] for x in planned["flagged"])
+    assert not any((sandbox_files.root()/n).exists() for n in names)
+    graph=objectives.call(planning.details,goal)
+    with execution.scope(res),planning.action_scope(None):
+        out=tools.execute("sandbox_write",{"path":names[0],"content":"a"},approved=True,session_id=session)
+    assert out["receipt"]["outcome"]=="blocked"
+    assert not (sandbox_files.root()/names[0]).exists()
+    assert graph["plan_id"]
