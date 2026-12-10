@@ -15,3 +15,11 @@ def test_raw_workspace_writes_cannot_create_files(client):
     upload=client.post("/agent/sandbox/upload",files={"file":("uploaded.txt",b"uploaded")})
     assert upload.status_code==200,upload.text
     assert sandbox_files.read_bytes("uploaded.txt")==b"uploaded"
+
+
+def test_unbound_native_window_transport_does_not_launch_helper(client,monkeypatch):
+    from poda_app import computer_use as native
+    monkeypatch.setattr(native,"binary",lambda:pytest.fail("Unbound read reached native binary"))
+    for op in ("observe","capture"):
+        with pytest.raises(PermissionError):
+            native.call({"op":op,"bundle":"com.apple.TextEdit","pid":1,"window":"1"},epoch=native.current_epoch())

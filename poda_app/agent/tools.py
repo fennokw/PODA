@@ -478,6 +478,8 @@ def _invoke_handler_impl(name, clean, spec, rid):
     if uncertain:
         result={**result,"ok":False,"error":result.get("error") or "Provider effect unverified; inspect before retrying.","verification":"Provider effect unverified"}
         outcome="unverified"
+    elif spec["mutating"] and isinstance(result.get("result"),dict) and result["result"].get("timed_out"):
+        outcome="unverified"
     elif result.get("ok"):
         observation=result.get("result") or {}
         submitted=name in {"desktop_native_action","desktop_native_point","desktop_native_launch_script","desktop_native_launch","desktop_action","desktop_open"} and isinstance(observation,dict) and observation.get("submitted") and not observation.get("verified")

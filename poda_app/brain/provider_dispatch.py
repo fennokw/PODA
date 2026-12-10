@@ -16,7 +16,7 @@ from . import execution
 HANDLER=ContextVar("brain_registered_handler",default=None)
 OPERATIONS={"mail.action","mail.draft","mail.send","software.run","notion.task_mirror",
             "calendar.create","calendar.update","calendar.archive","calendar.fill_missing",
-            "notion.probe_create","notion.probe_archive","messages.send","messages.delivery","github.publish","desktop.input","desktop.session","desktop.virtualdj","software.install","software.uninstall","software.discover","sandbox.upload"}
+            "notion.probe_create","notion.probe_archive","messages.send","messages.delivery","github.publish","desktop.input","desktop.session","desktop.virtualdj","software.install","software.uninstall","software.discover","sandbox.upload","desktop.observe"}
 EFFECT=ContextVar("brain_provider_effect",default=None)
 WIRE=ContextVar("brain_provider_wire",default=None)
 CALENDAR=ContextVar("brain_calendar_request",default=None)
@@ -218,7 +218,7 @@ def claim_artifact(receipt_id,args):
         if not row or tuple(row)!=(current.id,current.session,"sandbox_write",execution.args_hash(args),"dispatched",1,"running",1):
             raise PermissionError("Artifact receipt does not authorize these bytes")
         if current.objective:
-            rev=db.execute("""SELECT v.version,o.version,o.state FROM brain_dispatch_revisions v
+            rev=db.execute("""SELECT v.objective_version,o.version,o.state FROM brain_dispatch_revisions v
                 JOIN brain_objectives o ON o.id=? WHERE v.receipt_id=?""",(current.objective,receipt_id)).fetchone()
             if not rev or rev[0]!=rev[1] or rev[2] not in {"active","blocked"}:raise PermissionError("Artifact objective changed")
         if db.execute("SELECT 1 FROM brain_local_effect_claims WHERE receipt_id=? AND stage='workspace_store'",(receipt_id,)).fetchone():

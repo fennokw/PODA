@@ -39,6 +39,7 @@ MAX_ACTIONS = 50
 CHAT_SCOPE = ContextVar("native_chat_scope",default=None)
 # An explicit approval is bound to a single reviewed input, not a persistent focus grant.
 FOREGROUND_SCOPE = ContextVar("native_foreground_scope",default=None)
+_OBSERVATION = ContextVar("native_observation",default=None)
 # Graphical editing is explicitly authorized, not silently enabled for a new app.
 GRAPHICAL_TTL = 180
 SANDBOX = Path("/usr/bin/sandbox-exec")
@@ -48,7 +49,57 @@ def binary():
     path = config.PACKAGE_DIR.parent / "PODA Native.app" / "Contents" / "MacOS" / "poda-native"
     return path if sys.platform == "darwin" and path.is_file() and os.access(path, os.X_OK) and SANDBOX.is_file() else None
 
+def _read_window(payload,*,epoch,owner,scope=None,initial=False):
+    """Observe only the reviewed window, never a raw arbitrary driver target."""
+    from .agent import receipts
+    parent=provider_dispatch.HANDLER.get()
+    def read():
+        token=_OBSERVATION.set({"payload":provider_dispatch.execution.args_hash(payload),"epoch":epoch,
+                                "owner":owner,"scope":scope,"initial":initial,"used":False})
+        try:return guarded(payload,epoch=epoch)
+        finally:_OBSERVATION.reset(token)
+    if parent or initial:
+        return read()
+    request={"scope":scope,"payload":payload}
+    with provider_dispatch.dispatch("desktop.observe",scope,request,request,direct=True,mutating=False) as rid:
+        result=read()
+        receipts.close_receipt(rid,"succeeded","Observed the exact authorized window locally.")
+        return result
+
+
+def _claim_observation(payload,epoch):
+    from contextlib import closing
+    from .runtime.db import connect
+    claim=_OBSERVATION.get()
+    if not claim or claim["used"] or claim["payload"]!=provider_dispatch.execution.args_hash(payload) or claim["epoch"]!=epoch or epoch!=_STOP_EPOCH:
+        raise PermissionError("Native observation lacks a matching window scope")
+    parent=provider_dispatch.HANDLER.get()
+    if parent:
+        with closing(connect()) as db:
+            parent=provider_dispatch.require_live_handler(db,False)
+        if parent["session"]!=claim["owner"]:raise PermissionError("Native observation belongs to another chat")
+        if claim["initial"]:
+            if parent["tool"]!="desktop_native_connect" or any(parent["args"].get(k)!=payload.get(k) for k in ("bundle","pid","window","mode")):
+                raise PermissionError("Native connection target changed")
+        elif parent["tool"] not in {"desktop_native_observe","desktop_native_visual","desktop_native_virtualdj_prepare","desktop_native_virtualdj_verify","desktop_native_virtualdj_play"} or (parent["args"].get("scope") and parent["args"]["scope"]!=claim["scope"]):
+            raise PermissionError("Handler does not authorize this observation")
+    else:
+        if claim["initial"]:
+            request,_=provider_dispatch.require_effect("desktop.session")
+            if any(request.get(k)!=payload.get(k) for k in ("bundle","pid","window","mode")):
+                raise PermissionError("Native connection target changed")
+        else:
+            request,_=provider_dispatch.require_effect("desktop.observe",mutating=False)
+            if request!={"scope":claim["scope"],"payload":payload}:raise PermissionError("Native read target changed")
+    if not claim["initial"]:
+        s=_get(claim["scope"])
+        if s["owner"]!=claim["owner"] or s["epoch"]!=epoch or any(payload.get(k)!=v for k,v in _target(s).items()):
+            raise PermissionError("Native window identity changed")
+    claim["used"]=True
+
+
 def call(payload, *, epoch=None):
+    if payload.get("op") in {"observe","capture"}:_claim_observation(payload,epoch)
     if payload.get("op") in {"launch","action","point"}:
         provider_dispatch.consume_wire("desktop_native","CALL",payload["op"],payload)
     executable = binary()
@@ -307,7 +358,7 @@ def _start(req,owner,*,replace=False,expected_epoch=None):
                for s in _SESSIONS.values()):
             raise HTTPException(409,"This application process is already authorized in another chat. Stop that grant before taking control.")
         data = req.model_dump()
-        view = guarded({"op":"observe",**{k:data[k] for k in ("bundle","pid","window")},"mode":req.mode,"request_permissions":True},epoch=epoch)
+        view = _read_window({"op":"observe",**{k:data[k] for k in ("bundle","pid","window")},"mode":req.mode,"request_permissions":True},epoch=epoch,owner=owner,initial=True)
         permissions = view.get("permissions", {})
         if req.mode == "graphical" and permissions.get("screen_recording") is False:
             raise HTTPException(409,"Native worker lacks Screen Recording. Allow the identity named by macOS in Privacy & Security > Screen & System Audio Recording, reopen PODA if required, then request fresh window access.")
@@ -338,7 +389,7 @@ def sessions():
 def observe(key:str):
     with _LOCK:
         s = _get(key)
-        view = guarded({"op":"observe",**_target(s)},epoch=s["epoch"])
+        view = _read_window({"op":"observe",**_target(s)},epoch=s["epoch"],owner=s["owner"],scope=key)
         s.update(snapshot=view["snapshot"],elements=view["elements"],pending=None,visual=None)
         return view
 
@@ -375,7 +426,7 @@ def capture(key:str):
             raise HTTPException(409,"Resume the authorized window first.")
         # Capturing an authorized window is always non-activating. Even an
         # approved foreground input must not turn later observations into raises.
-        shot=guarded({"op":"capture",**_target(s),"prepare_foreground":False},epoch=s["epoch"])
+        shot=_read_window({"op":"capture",**_target(s),"prepare_foreground":False},epoch=s["epoch"],owner=s["owner"],scope=key)
         frame={"geometry":shot["geometry"],"tiles":shot.get("tiles",[]),"ocr":shot.get("ocr","")}
         pending=s.pop("pending_observation",None)
         if pending:
@@ -809,9 +860,10 @@ def _virtualdj_scope(scope):
     s=_chat_session(scope)
     if s["bundle"]!=virtualdj_local.BUNDLE or s["mode"]!="graphical":
         raise PermissionError("Authorize the exact VirtualDJ graphical window first.")
-    guarded({"op":"observe",**_target(s)},epoch=s["epoch"])
+    _read_window({"op":"observe",**_target(s)},epoch=s["epoch"],owner=s["owner"],scope=s["id"])
     return s
 
+@provider_dispatch.local_handler("desktop_native_virtualdj_prepare",mutating=False)
 def chat_virtualdj_prepare(scope):
     from .agent import virtualdj_local
     s=_virtualdj_scope(scope)
@@ -819,6 +871,7 @@ def chat_virtualdj_prepare(scope):
     if current_epoch()!=s["epoch"]: raise PermissionError("Computer Use stopped.")
     return {"ok":True,"result":result,"verification":"Read selected local track and deck state through the configured loopback adapter."}
 
+@provider_dispatch.local_handler("desktop_native_virtualdj_verify",mutating=False)
 def chat_virtualdj_verify(scope,deck,track_hash):
     from .agent import virtualdj_local
     s=_virtualdj_scope(scope)
@@ -835,6 +888,7 @@ def chat_virtualdj_play(scope,deck,track_hash,ticket):
     return {"ok":bool(result.get("verified")),"result":result,"verification":result["detail"],
             "error":None if result.get("verified") else result["detail"]}
 
+@provider_dispatch.local_handler("desktop_native_observe",mutating=False)
 def chat_observe():
     s=_chat_session()
     view=observe(s["id"])
@@ -945,6 +999,7 @@ def graphical_action(key:str,req:Point):
         s["history"].append({"action":req.gesture,"submitted":bool(result.get("submitted")),"verified":False,"detail":result["detail"]})
         return result
 
+@provider_dispatch.local_handler("desktop_native_visual",mutating=False)
 def chat_visual(objective,read_only=False):
     s=_chat_session()
     return _visual(s["id"],objective,read_only=read_only)
