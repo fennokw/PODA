@@ -6,7 +6,8 @@ import pytest
 from poda_app.agent import orchestrator,tools,sandbox_files,grants
 from poda_app.brain import context,execution,objectives,planning
 from poda_app.memory import store
-from poda_app.runtime.db import connect,inference
+from poda_app.runtime.db import connect
+from poda_app.runtime import inference
 
 def setup_request(message):
     session="plan-"+uuid4().hex
@@ -77,3 +78,37 @@ def test_out_of_order_and_unbound_mutations_cannot_materialize(client,monkeypatc
     assert out["receipt"]["outcome"]=="blocked"
     assert not (sandbox_files.root()/names[0]).exists()
     assert graph["plan_id"]
+
+
+def test_concrete_fallback_and_sealed_completion_guard(client,monkeypatch):
+    session,goal,res=setup_request("Write two dependent files; inspect both before completing the task.")
+    names=["first-"+uuid4().hex+".txt","second-"+uuid4().hex+".txt"]
+    reply={"content":"I will create both files.","tool_calls":[call("sandbox_write",{"path":n,"content":"x"}) for n in names]}
+    plan=run_planner(monkeypatch,session,res,res.query,reply)
+    assert plan["proposal_id"],plan
+    before=objectives.call(planning.details,goal)
+    assert before["plan_source"]=="concrete"
+    assert len(before["subgoals"])==3
+    assert before["subgoals"][1]["depends_on"]==[before["subgoals"][0]["id"]]
+    assert not before["subgoals"][1]["ready"]
+    assert orchestrator.approve(plan["proposal_id"])["status"]=="executed"
+    after=objectives.call(planning.details,goal)
+    assert [s["state"] for s in after["subgoals"]]==["observed","observed","unmaterialized"]
+    assert after["remaining_subgoals"]==["review_remaining"]
+    assert objectives.call(planning.has_unfinished,goal)
+    assert all(sandbox_files.read_bytes(n)==b"x" for n in names)
+    # The projection can be upgraded only with a new attached user request;
+    # prior concrete actions and exact receipts remain historical evidence.
+    new_message="Continue the same objective and inspect the two files."
+    event=store.save_message("user",new_message,session_id=session,defer_memory=True)
+    objectives.call(objectives.attach,goal,event)
+    fresh=context.resolve(new_message,new_message,session,request_id=event,classify=False)
+    fresh.objective_id=goal;fresh.operation_mode="mutate";fresh.unresolved_references=[]
+    nodes=[{"id":"one","goal":"Read first","done_when":"Bytes read","tool":"sandbox_read","depends_on":[]},
+           {"id":"two","goal":"Read second","done_when":"Bytes read","tool":"sandbox_read","depends_on":["one"]}]
+    with execution.scope(fresh):
+        assert planning.accept_reply(goal,event,{"subgoals":nodes,"bindings":{"0":"one"}},{"sandbox_read"})
+    upgraded=objectives.call(planning.details,goal)
+    assert upgraded["plan_source"]=="model"
+    assert upgraded["plan_id"]!=after["plan_id"]
+    assert len(upgraded["planned_actions"])==2

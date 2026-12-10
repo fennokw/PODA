@@ -186,10 +186,6 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
     categories = workflow_categories(message)
     from ..brain import planning
     messages = [{"role": "system", "content": _system_for_planning(snapshot, recalled_context[:26_000], message, categories, session_id)}, {"role": "user", "content": message}]
-    if brain_resolution.objective_id and not unattended:
-        conn=connect()
-        try:messages[0]["content"]+=planning.planner_instruction(conn,brain_resolution.objective_id)
-        finally:conn.close()
     if verified_mail_flow:
         read_context = {item["step"]["tool"]: item["result"] for item in out["executed"] if not item["step"]["mutating"]}
         messages[0]["content"] += (
@@ -244,7 +240,13 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
     for _round in range(MAX_UNATTENDED_ROUNDS if unattended else MAX_PLAN_ROUNDS):
         if stop and stop.is_set():
             return out
+        # Refresh the same persisted plan each round, including newly observed
+        # prerequisites. A model may not rely on a stale initial outline.
         prompt = messages + [entry for group in history for entry in group]
+        if brain_resolution.objective_id and not unattended:
+            conn=connect()
+            try:prompt=[{**messages[0],"content":messages[0]["content"]+planning.planner_instruction(conn,brain_resolution.objective_id)}]+prompt[1:]
+            finally:conn.close()
         while True:
             try:
                 response = inference.chat(
@@ -457,6 +459,13 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
     if stop and stop.is_set():
         return out
     out["steps"] = pending_mutations
+    route=brain_resolution.route
+    compound=bool(route and (route.mail_compound or len(route.actions)>1)) or len(out["executed"])+len(pending_mutations)>1
+    if brain_resolution.objective_id and not unattended and not pending_mutations:
+        conn=connect()
+        try:
+            with conn:planning.materialize_concrete(conn,brain_resolution.objective_id,brain_resolution.request_id,compound=compound)
+        finally:conn.close()
     if completion_review and not pending_mutations and text:
         out["rationale"]=text[:1200]
     if pending_mutations:
@@ -467,7 +476,7 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
             saved = conn.execute("""INSERT INTO agent_proposals (id, session_id, created_at, status, plan_json, receipt_ids_json)
                                   VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING""",
                                  (pid, session_id, now_iso(), "pending", json.dumps({
-                                     "message": message[:30000], "steps": pending_mutations,"brain_general_planner":True,
+                                     "message": message[:30000], "steps": pending_mutations,"brain_general_planner":True,"brain_compound":compound,
                                      "calendar_binding": calendar_service._expected.get() or calendar_service.binding(),
                                      "rationale": out["rationale"], "model": model,
                                      "continuation_of": continuation_of,

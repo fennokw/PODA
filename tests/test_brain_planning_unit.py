@@ -68,3 +68,39 @@ class PersistentPlanTests(unittest.TestCase):
         self.assertIsNone(planning.active_plan(self.db,"root"))
         self.assertIsNone(self.db.execute("SELECT 1 FROM brain_goal_plans WHERE id=?",(second,)).fetchone())
         self.assertEqual(self.db.execute("SELECT version FROM brain_objectives WHERE id='root'").fetchone()[0],3)
+
+
+    def test_uncertain_effect_survives_new_outline_and_prevents_replay(self):
+        pid=self.outline()
+        args={"path":"source.txt","content":"data"}
+        with execution.scope(self.res),planning.action_scope(None):
+            # Bypass is denied with a live semantic outline, even after
+            # the planner changes its wording.
+            _,reason=planning.check_call(self.db,execution.ACTIVE.get(),"sandbox_write",args,True)
+            self.assertIn("bound",reason)
+        # A real claimed action from an earlier plan is not an approval.
+        self.db.execute("INSERT INTO action_receipts VALUES(?,?,?,?,?,?)",("lost","s","sandbox_write","running",None,"2026"))
+        with execution.scope(self.res):
+            self.assertIsNone(execution.open_dispatch(self.db,"lost","sandbox_write","s",True,args))
+            self.assertIsNone(execution.before_dispatch(self.db,"lost","sandbox_write",True,args))
+        self.db.execute("UPDATE action_receipts SET outcome='unverified' WHERE id='lost'")
+        self.f.msg("new","Correct the plan")
+        objectives.attach(self.db,"root","new")
+        planning.revise(self.db,"root","new","s")
+        self.res.request_id="new"
+        with execution.scope(self.res):
+            self.assertIn("uncertain",planning.check_call(self.db,execution.ACTIVE.get(),"sandbox_write",args,True)[1])
+
+    def test_outstanding_subgoal_prevents_automatic_completion(self):
+        self.outline()
+        self.db.execute("INSERT INTO brain_objective_criteria VALUES(?,?,?,?,?,?,NULL)",("k","root","fs_read",'{"path":"/test"}',"sha256",'"expected"'))
+        execution.seal(self.db,"root",1,True)
+        self.db.execute("INSERT INTO action_receipts VALUES(?,?,?,?,?,?)",("verification","s","fs_read","succeeded","observed","2026"))
+        with execution.scope(goal="root",session="s"):
+            args={"path":"/test"}
+            self.assertIsNone(execution.open_dispatch(self.db,"verification","fs_read","s",False,args))
+            self.assertIsNone(execution.before_dispatch(self.db,"verification","fs_read",False,args))
+            execution.observe(self.db,"verification","fs_read",args,{"ok":True,"result":{"path":"/test","sha256":"expected"}},False)
+        self.assertTrue(planning.has_unfinished(self.db,"root"))
+        self.assertEqual(self.db.execute("SELECT state FROM brain_objectives WHERE id='root'").fetchone()[0],"active")
+        self.assertFalse(execution.finish_verified(self.db,"root"))

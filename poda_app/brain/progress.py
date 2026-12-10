@@ -67,6 +67,8 @@ def verified_goal(db,goal,criterion,receipt_id):
     if not supported(db) or not expected:return False
     from .execution import blockers,installed,fresh_observation
     if not installed(db) or blockers(db,goal) or not fresh_observation(db,goal,receipt_id):return False
+    from .planning import has_unfinished
+    if has_unfinished(db,goal):return False
     if db.execute("SELECT 1 FROM brain_objective_criteria WHERE objective_id=?",(goal,)).fetchone():return False
     if db.execute("""SELECT 1 FROM brain_objective_checkpoints c JOIN agent_proposals p ON p.id=c.proposal_id
         WHERE c.objective_id=? AND p.status IN ('pending','running')""",(goal,)).fetchone():return False

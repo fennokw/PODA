@@ -671,6 +671,8 @@ def finish_verified(db,goal):
          WHERE c.objective_id=? AND p.status IN ('pending','running') LIMIT 1""",(goal,)).fetchone()
     current=db.execute("SELECT state FROM brain_objectives WHERE id=?",(goal,)).fetchone()
     if not current or current[0] not in {"active","blocked"}:return False
+    from .planning import has_unfinished
+    if has_unfinished(db,goal):return False
     if n and n==verified and reviewed and reviewed[0] and not blockers(db,goal) and not pending:
         if not all(fresh_observation(db,goal,r[0]) for r in db.execute("SELECT receipt_id FROM brain_objective_criteria WHERE objective_id=?",(goal,))):return False
         db.execute("""INSERT OR IGNORE INTO brain_goal_verifications
