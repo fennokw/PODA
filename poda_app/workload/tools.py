@@ -88,6 +88,7 @@ def workload_details(item_id: str) -> dict[str, Any]:
                "read complete local task instructions; no changes")
 
 
+@local_handler("workload_analyze",mutating=False)
 def workload_analyze(item_id: str) -> dict[str, Any]:
     from .analyzer import analyze
     try:

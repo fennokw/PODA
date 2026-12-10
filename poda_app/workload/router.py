@@ -101,7 +101,7 @@ def task_breakdown(item_id: str) -> dict[str, Any]:
 def analyze_workload(item_id: str) -> dict[str, Any]:
     from .analyzer import analyze
     try:
-        return analyze(item_id)
+        return analyze(item_id,direct=True)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

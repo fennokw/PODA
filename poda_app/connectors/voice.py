@@ -1,5 +1,6 @@
 """Local-only voice utilities. No remote speech API or passive microphone capture."""
 from __future__ import annotations
+import hashlib
 import os
 import shutil
 import subprocess
@@ -10,6 +11,8 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, File, UploadFile
 from pydantic import BaseModel, Field
 from ..runtime.db import get_setting, set_setting
+from ..brain import provider_dispatch
+from ..agent import receipts
 
 router=APIRouter(prefix="/connections/voice",tags=["voice"])
 MODEL_KEY="local_whisper_model"
@@ -56,22 +59,46 @@ class Speech(BaseModel):
 def speak(req:Speech):
     if not status()["speak"]:
         raise HTTPException(409,"Native macOS speech is not available on this platform.")
-    # Text is stdin rather than command-line flags. No user-controlled executable.
     try:
-        result=subprocess.run(["/usr/bin/say"],input=req.text,text=True,capture_output=True,timeout=180)
-        if result.returncode:
-            raise RuntimeError("The installed macOS voice could not speak this response.")
+        return speak_text(req.text,direct=True)
     except (OSError,RuntimeError,subprocess.TimeoutExpired) as exc:
         raise HTTPException(409,str(exc)) from exc
-    return {"completed":True}
 
-def transcribe_wav(data:bytes):
+
+def speak_text(text,*,direct=False):
+    if not direct:raise PermissionError("Speech requires explicit local UI input")
+    if not status()["speak"]:raise RuntimeError("Native macOS speech is unavailable")
+    request={"sha256":hashlib.sha256(text.encode()).hexdigest()}
+    effect={"binary":"/usr/bin/say","text":request["sha256"]}
+    with provider_dispatch.dispatch("voice.speak","local speech",request,effect,direct=True) as rid:
+        bound,actual=provider_dispatch.require_effect("voice.speak",mutating=True)
+        if bound!=request or actual!=effect or not status()["speak"]:raise PermissionError("Speech input or local capability changed")
+        result=subprocess.run(["/usr/bin/say"],input=text,text=True,capture_output=True,timeout=180)
+        if result.returncode:raise RuntimeError("The installed macOS voice could not speak this response.")
+        receipts.close_receipt(rid,"succeeded","Local speech process exited successfully; audible playback is not independently verified")
+        return {"completed":True}
+
+def transcribe_wav(data:bytes,*,direct=False):
     binary=whisper_binary()
     model=get_setting(MODEL_KEY,"")
     if not binary or not model or not Path(model).is_file():
         raise ValueError("Install whisper.cpp locally and select its model in Files & access → Voice.")
     if not data or len(data)>MAX_AUDIO:
         raise ValueError("Choose a WAV file up to 12 MiB.")
+    if not direct:raise PermissionError("Transcription requires explicit local UI input")
+    request={"sha256":hashlib.sha256(data).hexdigest()}
+    effect={"binary":binary,"model":model,"audio":request["sha256"]}
+    with provider_dispatch.dispatch("voice.transcribe","local recording",request,effect,direct=True,mutating=False) as rid:
+        bound,actual=provider_dispatch.require_effect("voice.transcribe",mutating=False)
+        if bound!=request or actual!=effect or whisper_binary()!=binary or get_setting(MODEL_KEY,"")!=model:
+            raise PermissionError("Local voice model or recording changed")
+        text=_transcribe(data,binary,model)
+        receipts.close_receipt(rid,"succeeded","Read back local transcription; transcript not executed or retained in Brain history")
+        return text
+
+
+def _transcribe(data,binary,model):
+    provider_dispatch.require_effect("voice.transcribe",mutating=False)
     with tempfile.TemporaryDirectory(prefix="poda-voice-") as directory:
         root=Path(directory)
         audio=root/"recording.wav"
@@ -93,7 +120,7 @@ def transcribe_wav(data:bytes):
 def transcribe(file:UploadFile=File(...)):
     try:
         data=file.file.read(MAX_AUDIO+1)
-        text=transcribe_wav(data)
+        text=transcribe_wav(data,direct=True)
     except (ValueError,OSError,RuntimeError,subprocess.TimeoutExpired) as exc:
         raise HTTPException(422,str(exc)) from exc
     finally:

@@ -31,7 +31,7 @@ def test_saved_message_destinations_do_not_trigger_full_messages_scan(client, mo
 
 def test_latest_missed_schedule_is_recovered_once_on_wake(client):
     item = daily.save('Wake recovery regression', 'Summarize today',
-                      ['08:00', '16:00'], 'UTC')
+                      ['08:00', '16:00'], 'UTC',direct=True)
     try:
         now = datetime(2026, 11, 29, 17, tzinfo=timezone.utc)
         matches = [x for x in daily.claim_due(now) if x['task']['id'] == item['id']]
@@ -39,7 +39,7 @@ def test_latest_missed_schedule_is_recovered_once_on_wake(client):
         assert matches[0]['slot'] == '2026-11-29@16:00'
         assert not any(x['task']['id'] == item['id'] for x in daily.claim_due(now))
     finally:
-        daily.remove(item['id'])
+        daily.remove(item['id'],direct=True)
 
 
 def test_buckling_activity_and_quiz_hints_validate():

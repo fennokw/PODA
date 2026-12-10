@@ -27,41 +27,52 @@ def scope(db, session_id: str):
 def update(session_id: str, revision: int, labels: list[str] | None,
            item_id: str | None, completed: bool | None, *, direct=False):
     with folders.LOCK, closing(connect()) as db:
-        db.execute("BEGIN IMMEDIATE")
         current = scope(db, session_id)
         task_id = current["task_id"]
-        previous = read(db, task_id)
-        if revision != previous["revision"]:
-            raise RuntimeError("Progress changed in another view. Refresh the checklist and try again.")
-        items = previous["items"]
-        if labels is not None:
-            cleaned = [label.strip() for label in labels]
-            if (not 1 <= len(cleaned) <= 50 or any(not 1 <= len(label) <= 240 for label in cleaned)
-                    or len({label.casefold() for label in cleaned}) != len(cleaned)):
-                raise ValueError("Use 1–50 distinct requirements, up to 240 characters each.")
-            by_label = {item["label"].casefold(): item for item in items}
-            items = [by_label.get(label.casefold()) or {"id": str(uuid4()), "label": label, "done": False}
-                     for label in cleaned]
-        else:
-            item = next((entry for entry in items if entry["id"] == item_id), None)
-            if item is None or completed is None:
-                raise ValueError("Choose an existing requirement and specify its completion state.")
-            item["done"] = completed
-        done = sum(item["done"] for item in items)
-        progress = 100 * done // len(items)
-        status = "done" if progress == 100 else "active" if progress else "todo"
-        db.execute("""INSERT INTO pm_homework_checklists(task_id,items_json,revision) VALUES (?,?,?)
-            ON CONFLICT(task_id) DO UPDATE SET items_json=excluded.items_json,revision=excluded.revision""",
-            (task_id, json.dumps(items, ensure_ascii=False), revision + 1))
-        task = folders.get_task(db, current["project_id"], task_id)
-        tracking = folders.details(db, task_id)
-        db.execute("UPDATE workload_items SET progress=?,status=?,updated_at=? WHERE id=?",
-                   (progress, status, now_iso(), task_id))
-        if tracking.get("goal_target"):
-            target = tracking["goal_target"]
-            db.execute("UPDATE pm_task_details SET goal_current=? WHERE task_id=?",
-                       (target if status == "done" else min(target - 1, target * progress // 100), task_id))
-        db.commit()
+        from ..brain.records import operation
+        request={"session_id":session_id,"task_id":task_id,"revision":revision,"labels":labels,"item_id":item_id,"completed":completed}
+        def matches(parent):
+            return parent["tool"]=="project_checklist_confirm" and parent["args"]=={
+                "session_id":session_id,"task_id":task_id,"revision":revision,"item_id":item_id} and labels is None and completed is True
+        with operation("records.checklist",request,direct=direct,validate=matches):
+            db.execute("BEGIN IMMEDIATE")
+            if scope(db,session_id)["task_id"]!=task_id:raise RuntimeError("Selected task changed")
+            previous = read(db, task_id)
+            if revision != previous["revision"]:
+                raise RuntimeError("Progress changed in another view. Refresh the checklist and try again.")
+            items = previous["items"]
+            if labels is not None:
+                cleaned = [label.strip() for label in labels]
+                if (not 1 <= len(cleaned) <= 50 or any(not 1 <= len(label) <= 240 for label in cleaned)
+                        or len({label.casefold() for label in cleaned}) != len(cleaned)):
+                    raise ValueError("Use 1–50 distinct requirements, up to 240 characters each.")
+                by_label = {item["label"].casefold(): item for item in items}
+                items = [by_label.get(label.casefold()) or {"id": str(uuid4()), "label": label, "done": False}
+                         for label in cleaned]
+            else:
+                item = next((entry for entry in items if entry["id"] == item_id), None)
+                if item is None or completed is None:
+                    raise ValueError("Choose an existing requirement and specify its completion state.")
+                item["done"] = completed
+            done = sum(item["done"] for item in items)
+            progress = 100 * done // len(items)
+            status = "done" if progress == 100 else "active" if progress else "todo"
+            db.execute("""INSERT INTO pm_homework_checklists(task_id,items_json,revision) VALUES (?,?,?)
+                ON CONFLICT(task_id) DO UPDATE SET items_json=excluded.items_json,revision=excluded.revision""",
+                (task_id, json.dumps(items, ensure_ascii=False), revision + 1))
+            task = folders.get_task(db, current["project_id"], task_id)
+            tracking = folders.details(db, task_id)
+            db.execute("UPDATE workload_items SET progress=?,status=?,updated_at=? WHERE id=?",
+                       (progress, status, now_iso(), task_id))
+            if tracking.get("goal_target"):
+                target = tracking["goal_target"]
+                db.execute("UPDATE pm_task_details SET goal_current=? WHERE task_id=?",
+                           (target if status == "done" else min(target - 1, target * progress // 100), task_id))
+            db.commit()
+            stored=read(db,task_id)
+            task_now=folders.get_task(db,current["project_id"],task_id)
+            if stored!={"items":items,"revision":revision+1} or task_now["progress"]!=progress or task_now["status"]!=status:
+                raise RuntimeError("Checklist readback differs from reviewed update")
         if tracking.get("scheduled") and (task["status"] != status or tracking.get("calendar_error")):
             schedule.sync(db, task_id, direct=direct)
         return {**read(db, task_id), "progress": progress, "status": status,

@@ -23,13 +23,33 @@ def _fallback(item: dict[str, Any], reason: str) -> dict[str, Any]:
             "note": "Suggested approach only; no file, work item or calendar entry was modified."}
 
 
-def analyze(item_id: str) -> dict[str, Any]:
+def analyze(item_id: str,*,direct=False) -> dict[str, Any]:
+    from ..brain import provider_dispatch
+    from ..agent import receipts
+    if direct:
+        request={"item_id":item_id}
+        with provider_dispatch.dispatch("records.workload_analyze",item_id,request,request,direct=True,mutating=False) as rid:
+            provider_dispatch.require_effect("records.workload_analyze",mutating=False)
+            result=_analyze(item_id)
+            receipts.close_receipt(rid,"succeeded","Generated read-only task analysis")
+            return result
+    provider_dispatch.claim_local_effect("workload_analyze",{"item_id":item_id},
+        lambda p:p["tool"]=="workload_analyze" and p["args"]=={"item_id":item_id},mutating=False)
+    return _analyze(item_id)
+
+
+def _analyze(item_id):
     item = service.get_item(item_id)
     if not item:
         raise KeyError("work item not found")
     status = inference.status()
     available = status.get("models") or []
-    model = models.registry(available)["profiles"]["balanced"]["model"]
+    from ..brain import context, routing
+    request="Analyze tracked work item "+item_id+" and propose task phases without making changes."
+    resolved=context.resolve(request,request,"",use_memory=False,ephemeral=True,classify=False)
+    routing.decide(resolved,request)
+    profile=routing.select_model(resolved,"auto","balanced")
+    model=profile.get("model")
     if not status.get("reachable") or not model:
         return _fallback(item, "Local llama.cpp chat model is not reachable; using a transparent fallback.")
     total = item["estimate"]["remaining_minutes"]

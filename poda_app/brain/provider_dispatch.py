@@ -16,7 +16,7 @@ from . import execution
 HANDLER=ContextVar("brain_registered_handler",default=None)
 OPERATIONS={"mail.action","mail.draft","mail.send","software.run","notion.task_mirror",
             "calendar.create","calendar.update","calendar.archive","calendar.fill_missing",
-            "notion.probe_create","notion.probe_archive","messages.send","messages.delivery","github.publish","desktop.input","desktop.session","desktop.virtualdj","software.install","software.uninstall","software.discover","sandbox.upload","desktop.observe","records.daily_save","records.daily_remove","records.workload_save","records.workload_delete","records.project_task","records.project_refresh","records.checklist","voice.speak","voice.transcribe"}
+            "notion.probe_create","notion.probe_archive","messages.send","messages.delivery","github.publish","desktop.input","desktop.session","desktop.virtualdj","software.install","software.uninstall","software.discover","sandbox.upload","desktop.observe","records.daily_save","records.daily_remove","records.workload_save","records.workload_delete","records.project_task","records.project_refresh","records.checklist","records.workload_analyze","voice.speak","voice.transcribe"}
 EFFECT=ContextVar("brain_provider_effect",default=None)
 WIRE=ContextVar("brain_provider_wire",default=None)
 CALENDAR=ContextVar("brain_calendar_request",default=None)
