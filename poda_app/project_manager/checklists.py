@@ -84,7 +84,7 @@ def update(session_id: str, revision: int, labels: list[str] | None,
 _CONFIRM = re.compile(r"^(?:please\s+)?(?:mark\s+(.+?)\s+(?:as\s+)?(?:done|complete)|i\s+(?:finished|completed)\s+(.+?))[.!]?$", re.I)
 
 
-def confirm_from_chat(session_id: str, message: str) -> str:
+def confirm_from_chat(session_id: str, message: str, resolution=None) -> str:
     match = _CONFIRM.fullmatch(message.strip())
     if not match:
         return ""
@@ -102,11 +102,11 @@ def confirm_from_chat(session_id: str, message: str) -> str:
     if item["done"]:
         return f'{item["label"]} is already marked complete.'
     try:
-        from ..agent.tools import execute_direct
-        run=execute_direct("project_checklist_confirm",{"session_id":session_id,"task_id":current["task_id"],"revision":state["revision"],"item_id":item["id"]},approved=True,session_id=session_id)["result"]
+        from ..brain.execution import execute_project_confirmation
+        run=execute_project_confirmation(resolution,message,"project_checklist_confirm",{"session_id":session_id,"task_id":current["task_id"],"revision":state["revision"],"item_id":item["id"]},session_id)["result"]
         if not run.get("ok"):return run.get("error") or "Checklist update blocked"
         result=run["result"]
-    except RuntimeError as exc:
+    except (RuntimeError,ValueError) as exc:
         return str(exc)
     text = f'Marked {item["label"]} complete. The task is {result["progress"]}% complete.'
     if result["calendar_error"]:

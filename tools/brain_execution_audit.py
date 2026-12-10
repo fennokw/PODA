@@ -10,7 +10,7 @@ import json
 import sys
 
 ROOT=Path(__file__).resolve().parents[1]
-DIRECT={"poda_app/agent/router.py","poda_app/project_manager/folders.py","poda_app/project_manager/checklists.py","poda_app/agent/tools.py"}
+DIRECT={"poda_app/agent/router.py","poda_app/agent/tools.py"}
 RAW={"poda_app/agent/tools.py"}
 
 def audit(root=ROOT):
@@ -40,6 +40,12 @@ def audit(root=ROOT):
                 violations.append({"file":rel,"line":n.lineno,"reason":"Unreviewed workspace upload"})
             if name=="virtualdj_local.play_selected" and rel!="poda_app/computer_use.py":
                 violations.append({"file":rel,"line":n.lineno,"reason":"Unreviewed adapter mutation"})
+            if tail=="execute_project_confirmation" and rel not in {"poda_app/project_manager/folders.py","poda_app/project_manager/checklists.py"}:
+                violations.append({"file":rel,"line":n.lineno,"reason":"Unreviewed project confirmation entry"})
+            if name=="unattended.daily" and rel!="poda_app/daily_updates/service.py":
+                violations.append({"file":rel,"line":n.lineno,"reason":"Unreviewed unattended schedule entry"})
+            if name=="unattended.message" and rel not in {"poda_app/connectors/messaging/remote.py","poda_app/connectors/messaging/chat_commands.py"}:
+                violations.append({"file":rel,"line":n.lineno,"reason":"Unreviewed unattended message entry"})
             if tail=="execute_direct" and rel not in DIRECT:
                 violations.append({"file":rel,"line":n.lineno,"reason":"Unreviewed direct typed command entry"})
             if (tail=="_invoke_handler_impl" or name=="spec['handler']") and rel not in RAW:

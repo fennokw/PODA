@@ -76,11 +76,12 @@ def command_options(db, session_id):
             "goal_target": current["goal_target"] if current else None}
 
 
-def command(session_id, message):
+def command(session_id, message, resolution=None):
     """Consume only explicit user commands. Return remaining prompt, reply, and current context."""
     from .router import ensure_tables as ensure_projects
 
     message = message.strip()
+    LOCK.acquire()
     db = connect()
     try:
         ensure_projects(db)
@@ -90,8 +91,8 @@ def command(session_id, message):
                 message, re.I)):
             if not current or not current["task_id"]:
                 return "", "Choose a task in the chat header first.", current
-            from ..agent.tools import execute_direct
-            run=execute_direct("project_task_update",{"project_id":current["project_id"],"task_id":current["task_id"],"progress":100},approved=True,session_id=session_id)["result"]
+            from ..brain.execution import execute_project_confirmation
+            run=execute_project_confirmation(resolution,message,"project_task_update",{"project_id":current["project_id"],"task_id":current["task_id"],"progress":100},session_id)["result"]
             if not run.get("ok"):raise ValueError(run.get("error") or "Task update blocked")
             task=run["result"]
             return "", completion_reply(task), context(db, session_id)
@@ -99,8 +100,8 @@ def command(session_id, message):
         if count := re.fullmatch(r"/taskprogress\s+(\d{1,7})", message, re.I):
             if not current or not current["task_id"]:
                 return "", "Open a task chat before reporting a goal count.", current
-            from ..agent.tools import execute_direct
-            run=execute_direct("project_task_update",{"project_id":current["project_id"],"task_id":current["task_id"],"goal_current":int(count[1])},approved=True,session_id=session_id)["result"]
+            from ..brain.execution import execute_project_confirmation
+            run=execute_project_confirmation(resolution,message,"project_task_update",{"project_id":current["project_id"],"task_id":current["task_id"],"goal_current":int(count[1])},session_id)["result"]
             if not run.get("ok"):raise ValueError(run.get("error") or "Task update blocked")
             task=run["result"]
             reply = completion_reply(task) if task["progress"] == 100 else f'Updated {task["title"]} to {task["progress"]}%.'
@@ -112,6 +113,7 @@ def command(session_id, message):
         return "", str(exc), context(db, session_id)
     finally:
         db.close()
+        LOCK.release()
 
 
 def details(db, task_id):
@@ -194,6 +196,9 @@ def update_task(project_id, task_id, changes, *, direct=False):
             with operation("records.project_task",{"project_id":project_id,"task_id":task_id,"changes":changes},direct=direct,validate=matches,materialized={"id":task_id,"data":dirty}):
                 if dirty:
                     workload._save_item(dirty,task_id)
+                else:
+                    from ..brain.records import consume
+                    consume({"records.project_task"},{"id":task_id,"data":dirty})
                 save_details(db,task_id,tracked)
                 stored=get_task(db,project_id,task_id)
                 if any(stored.get(k)!=v for k,v in dirty.items()) or any(details(db,task_id).get(k)!=v for k,v in tracked.items()):

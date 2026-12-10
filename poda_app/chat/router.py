@@ -246,11 +246,11 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
     folder_context = None
     if not ephemeral and not (resume_hint or {}).get("block"):
         from ..project_manager import folders
-        if previous_proposal:
+        if previous_proposal or selected_plugin or req.practice or resume_hint:
             _, _, folder_context = await asyncio.to_thread(folders.command, session_id, "")
         else:
             task_message, folder_reply, folder_context = await asyncio.to_thread(
-                folders.command, session_id, task_message)
+                folders.command, session_id, task_message, cognition)
     if not ephemeral and not folder_reply and (retired := commands.RETIRED.match(task_message.lstrip())):
         folder_reply = {"work": "Use Work mode at the top of Chat.",
                         "learn": "Use /teach for guided practice and explanations.",
@@ -276,8 +276,8 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
         elif selected_plugin:
             folder_reply = f"What would you like to do with {selected_plugin.label}?"
     checklist_changed = False
-    if study_mode and not cognition.unresolved_references and not req.practice and is_work and folder_context and folder_context.get("task_id") and task_message and not input_files:
-        progress_reply = await asyncio.to_thread(checklists.confirm_from_chat, session_id, task_message)
+    if study_mode and not previous_proposal and not selected_plugin and not resume_hint and not cognition.unresolved_references and not req.practice and is_work and folder_context and folder_context.get("task_id") and task_message and not input_files:
+        progress_reply = await asyncio.to_thread(checklists.confirm_from_chat, session_id, task_message, cognition)
         if progress_reply:
             folder_reply, task_message = progress_reply, ""
             checklist_changed = True

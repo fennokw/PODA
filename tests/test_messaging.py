@@ -391,11 +391,13 @@ def test_remote_calendar_receipts_not_model_denials(monkeypatch):
     from poda_app.connectors.messaging import chat_commands as commands
     from poda_app.runtime import models, capability, inference
     from poda_app.agent import orchestrator, tools
-    monkeypatch.setattr(models,'registry',lambda:{'profiles':{'balanced':{'model':'mock'}}})
+    monkeypatch.setattr(models,'resolve',lambda *a,**kw:{'profile':'balanced','model':'mock','num_ctx':8192})
     monkeypatch.setattr(capability,'sync_ledger',lambda:{})
     monkeypatch.setattr(tools,'availability',lambda snapshot:{'notion_calendar_create':{'available':True}})
     def plan(*a,**kw):
         assert kw['require_tool_attempt']
+        assert kw['brain_resolution'].route.message==a[0]
+        assert kw['brain_resolution'].model_profile['model']=='mock'
         assert 'notion_calendar_create' in kw['execution_context']
         return {'executed':[{'step':{'tool':'notion_calendar_create','args':{}},'result':{'ok':True,'result':{'created':True,'verified':True,'title':'Vocal lessons','start':'2026-11-20T14:00:00-05:00'}}}], 'flagged':[]}
     monkeypatch.setattr(orchestrator,'plan',plan)

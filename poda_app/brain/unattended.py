@@ -161,3 +161,15 @@ def claim(db,rid,contract,tool,args,mutating):
         return "Unattended mutation already claimed; inspect before retrying."
     db.execute("INSERT INTO brain_unattended_claims VALUES(?,?,?,?,?)",(rid,occ.identity,tool,args_hash(args),int(mutating)))
     return None
+
+
+def resolve_request(command):
+    """Resolve and select the model once, before an unattended planner runs."""
+    from . import context,routing
+    occurrence=ACTIVE.get()
+    session=occurrence.session if occurrence else ""
+    res=context.resolve(command,command,session,use_memory=False,ephemeral=True,classify=False)
+    res.unattended=True
+    routing.decide(res,command,ephemeral=True)
+    profile=routing.select_model(res,"auto","balanced")
+    return res,profile["model"]

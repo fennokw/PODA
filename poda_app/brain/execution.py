@@ -6,7 +6,7 @@ force. Receipt IDs are linked before external dispatch, including across a crash
 """
 from contextlib import contextmanager,closing
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass,replace
 import uuid
 from functools import wraps
 from inspect import signature
@@ -297,6 +297,20 @@ def scope(resolution=None,goal=None,session=None):
     else:
         raise ValueError("No cognitive resolution or verified objective supplied")
     with _activate(value):yield value
+
+def execute_project_confirmation(res,message,tool,args,session):
+    """An exact current-user project confirmation under resolved authority."""
+    from .context import Resolution
+    from ..agent import tools
+    if (not isinstance(res,Resolution) or res.unattended or res.unresolved_references or
+            res.session_id!=session or res.original.strip()!=message.strip() or
+            tool not in {"project_task_update","project_checklist_confirm"}):
+        raise ValueError("Project confirmation is not bound to the current resolved request.")
+    clean=tools.validate_args(tool,args)
+    with scope(res) as parent:
+        with _activate(replace(parent,mode="mutate",exact=(call_key(tool,clean),))):
+            return tools.execute(tool,args,approved=True,session_id=session)
+
 
 @contextmanager
 def direct_scope(tool,args,session=None,goal=None,*,artifact=False):

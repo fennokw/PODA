@@ -140,12 +140,11 @@ def allowed_tools(cfg):
 def answer(command, cfg):
     from ...runtime import capability, inference, models
     from ...agent import orchestrator, tools
-    from ...brain.unattended import ACTIVE
-    occurrence=ACTIVE.get()
-    session=occurrence.session if occurrence else ""
-    model = models.registry()['profiles']['balanced']['model']
+    from ...brain.unattended import resolve_request
     available=allowed_tools(cfg)
     try:
+        cognition,model=resolve_request(command)
+        session=cognition.session_id
         snapshot = capability.sync_ledger()
         context = f"Local time: {datetime.now().astimezone().isoformat()}. Authorized coding folder: {cfg.get('coding_root') or 'none'}. Never claim a tool action succeeded without evidence."
         live_tools = tools.availability(snapshot)
@@ -158,7 +157,7 @@ def answer(command, cfg):
                               "If the series cannot be finished, report the actual completed subset. Do not stop after one occurrence. " + context)
         plan = orchestrator.plan(command, snapshot, recalled_context=context, profile_model=model, session_id=session, unattended=True,
                                  allowed_tools=available, unattended_authorizer=lambda n,a: _guard(cfg,n,a),
-                                 tool_guard=lambda n,a: _guard(cfg,n,a), execution_context=permission_context, require_tool_attempt=action)
+                                 tool_guard=lambda n,a: _guard(cfg,n,a), execution_context=permission_context, require_tool_attempt=action,brain_resolution=cognition)
         results = plan.get('executed') or []
         failures = plan.get('flagged') or []
         evidence = [{'tool': x['step']['tool'], 'result': x['result'].get('result'), 'ok': x['result'].get('ok'), 'error': x['result'].get('error')} for x in results]
