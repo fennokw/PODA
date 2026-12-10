@@ -77,6 +77,8 @@ def install(db):
     install_provider_dispatch(db)
     from .unattended import install as install_unattended
     install_unattended(db)
+    from .planning import install as install_planning
+    install_planning(db)
     db.execute("INSERT OR IGNORE INTO schema_migrations VALUES('single-brain-contract-enforcement-v1',?)",(objectives.now(),))
     # A deleted verifier invalidates completion, not just its display.
     db.execute("""CREATE TRIGGER IF NOT EXISTS brain_verify_receipt_removed BEFORE DELETE ON action_receipts BEGIN
@@ -257,6 +259,7 @@ class ExecutionContract:
     objective_version: int | None = None
     plugin: str | None = None
     unattended: str | None = None
+    proposal_id: str | None = None
 
 MODES={"answer","read","mutate","unknown"}
 ORIGINS={"resolved","direct","approved","verification","artifact"}
@@ -491,6 +494,8 @@ def bind_proposal(db,pid):
         version,state=db.execute("SELECT version,state FROM brain_objectives WHERE id=?",(current.objective,)).fetchone()
         if state not in {"active","blocked"}:raise ValueError("Resume the objective before reviewing a new plan")
         db.execute("INSERT INTO brain_proposal_revisions VALUES(?,?)",(pid,version))
+        from .planning import bind_proposal as bind_actions
+        bind_actions(db,pid,current.objective,current.request,version,json.loads(row[1]))
 
 def proposal_revision(db,pid,goal):
     if not goal:return None
@@ -517,7 +522,13 @@ def approved_plan(fn):
             version=proposal_revision(db,proposal_id,row[2])
             plan=json.loads(proposal[1])
             exact=tuple(call_key(step["tool"],step["args"]) for step in plan["steps"])
-            value=ExecutionContract(row[0],row[1],row[2],row[4],"approved",row[3],False,exact,version,plan.get("brain_plugin"))
+            # Existing pre-migration proposals retain their original reviewed hash;
+            # materialize the exact graph only for a pending, untouched proposal.
+            if row[2] and proposal[2]=="pending" and not db.execute("SELECT 1 FROM brain_planned_actions WHERE proposal_id=?",(proposal_id,)).fetchone():
+                from .planning import bind_proposal as bind_actions
+                bind_actions(db,proposal_id,row[2],row[3],version,plan)
+                db.commit()
+            value=ExecutionContract(row[0],row[1],row[2],row[4],"approved",row[3],False,exact,version,plan.get("brain_plugin"),proposal_id=proposal_id if row[2] else None)
         with _activate(value):return fn(proposal_id,*args,**kwargs)
     return run
 
@@ -604,6 +615,9 @@ def check_dispatch(db,rid,tool,mutating,args=None):
         if not version or not db.execute("SELECT 1 FROM brain_objectives WHERE id=? AND version=?",(goal,version[0])).fetchone():return "Objective revision changed before dispatch."
         if mutating and state[0]=="paused":return "Objective is paused. Resume it explicitly before making changes."
         if mutating and blockers(db,goal):return "Objective has unfinished dependencies."
+        from .planning import check_call
+        _,reason=check_call(db,current,tool,args,mutating)
+        if reason:return reason
     return None
 
 def before_dispatch(db,rid,tool,mutating,args=None):
@@ -612,6 +626,9 @@ def before_dispatch(db,rid,tool,mutating,args=None):
     if reason:return reason
     from . import unattended
     reason=unattended.claim(db,rid,ACTIVE.get(),tool,args or {},mutating)
+    if reason:return reason
+    from .planning import claim_call
+    reason=claim_call(db,ACTIVE.get(),rid,tool,args,mutating)
     if reason:return reason
     if db.execute("UPDATE brain_dispatch_contracts SET state='dispatched' WHERE receipt_id=? AND state='prepared'",(rid,)).rowcount!=1:
         return "Dispatch already claimed."

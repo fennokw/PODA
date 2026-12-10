@@ -1,0 +1,320 @@
+"""Persistent decomposition of canonical Brain objectives.
+
+Planning is not authorization. Intent nodes describe deliverables; concrete
+action nodes reference the existing immutable proposal or dispatch, without
+copying executable arguments. A successful operation is observed, not proof
+that a semantic deliverable or entire objective is complete.
+"""
+from contextlib import closing,contextmanager
+from contextvars import ContextVar
+import hashlib
+import json
+import re
+import uuid
+from . import objectives
+
+VERSION="single-brain-general-planning-v1"
+BINDING=ContextVar("brain_subgoal_binding",default=None)
+MAX_NODES=20
+
+def install(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS brain_goal_plans(
+        id TEXT PRIMARY KEY,objective_id TEXT NOT NULL REFERENCES brain_objectives(id) ON DELETE CASCADE,
+        source_event TEXT NOT NULL REFERENCES brain_events(id),objective_version INTEGER NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('active','superseded')),created_at TEXT NOT NULL,
+        UNIQUE(objective_id,source_event))""")
+    db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS brain_goal_plan_current
+        ON brain_goal_plans(objective_id) WHERE state='active'""")
+    db.execute("""CREATE TABLE IF NOT EXISTS brain_subgoals(
+        plan_id TEXT NOT NULL REFERENCES brain_goal_plans(id) ON DELETE CASCADE,
+        id TEXT NOT NULL,label TEXT NOT NULL,criterion TEXT NOT NULL,tool TEXT,
+        ordinal INTEGER NOT NULL,PRIMARY KEY(plan_id,id))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS brain_subgoal_requirements(
+        plan_id TEXT NOT NULL,subgoal_id TEXT NOT NULL,requires_id TEXT NOT NULL,
+        PRIMARY KEY(plan_id,subgoal_id,requires_id),
+        FOREIGN KEY(plan_id,subgoal_id) REFERENCES brain_subgoals(plan_id,id) ON DELETE CASCADE,
+        FOREIGN KEY(plan_id,requires_id) REFERENCES brain_subgoals(plan_id,id) ON DELETE CASCADE,
+        CHECK(subgoal_id!=requires_id))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS brain_planned_actions(
+        id TEXT PRIMARY KEY,objective_id TEXT NOT NULL REFERENCES brain_objectives(id) ON DELETE CASCADE,
+        objective_version INTEGER NOT NULL,request_id TEXT,
+        proposal_id TEXT REFERENCES agent_proposals(id) ON DELETE CASCADE,ordinal INTEGER NOT NULL,
+        tool TEXT NOT NULL,args_hash TEXT NOT NULL,mutating INTEGER NOT NULL,
+        plan_id TEXT,subgoal_id TEXT,receipt_id TEXT REFERENCES action_receipts(id) ON DELETE SET NULL,
+        claimed INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL,
+        UNIQUE(proposal_id,ordinal),UNIQUE(receipt_id),
+        FOREIGN KEY(plan_id,subgoal_id) REFERENCES brain_subgoals(plan_id,id) ON DELETE CASCADE)""")
+    db.execute("""CREATE INDEX IF NOT EXISTS brain_planned_action_goal
+        ON brain_planned_actions(objective_id,created_at)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS brain_planned_action_requirements(
+        action_id TEXT NOT NULL REFERENCES brain_planned_actions(id) ON DELETE CASCADE,
+        requires_id TEXT NOT NULL REFERENCES brain_planned_actions(id) ON DELETE CASCADE,
+        PRIMARY KEY(action_id,requires_id),CHECK(action_id!=requires_id))""")
+    # Removing a source cannot leave a semantic plan or its derived actions behind.
+    db.execute("""CREATE TRIGGER IF NOT EXISTS brain_plan_forget AFTER UPDATE OF state ON brain_events
+        WHEN NEW.state='deleted' BEGIN
+        DELETE FROM brain_goal_plans WHERE source_event=NEW.id;
+        DELETE FROM brain_planned_actions WHERE request_id=NEW.id;
+        END""")
+    db.execute("INSERT OR IGNORE INTO schema_migrations VALUES(?,?)",(VERSION,objectives.now()))
+
+def supported(db):
+    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='brain_goal_plans'").fetchone())
+
+def active_plan(db,goal):
+    if not supported(db) or not goal:return None
+    row=db.execute("SELECT id,source_event,objective_version FROM brain_goal_plans WHERE objective_id=? AND state='active'",(goal,)).fetchone()
+    return tuple(row) if row else None
+
+def normalize(nodes,allowed_tools):
+    """Bounded, acyclic, typed model proposals; reject unknown keys and tools."""
+    from ..security.redact import redact_text
+    if not isinstance(nodes,list) or not 2<=len(nodes)<=MAX_NODES:raise ValueError("Plan requires 2–20 subgoals")
+    result={}
+    for node in nodes:
+        if not isinstance(node,dict) or set(node)-{"id","goal","done_when","depends_on","tool"}:
+            raise ValueError("Malformed subgoal")
+        key=node.get("id")
+        if not isinstance(key,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,40}",key) or key in result:raise ValueError("Invalid or duplicate subgoal ID")
+        label=node.get("goal");criterion=node.get("done_when");deps=node.get("depends_on",[]);tool=node.get("tool")
+        if not isinstance(label,str) or not label.strip() or len(label)>400 or not isinstance(criterion,str) or not criterion.strip() or len(criterion)>500:
+            raise ValueError("Subgoal needs a bounded outcome and criterion")
+        if not isinstance(deps,list) or len(deps)>MAX_NODES or any(not isinstance(x,str) for x in deps) or len(set(deps))!=len(deps):
+            raise ValueError("Invalid subgoal dependencies")
+        if tool is not None and (not isinstance(tool,str) or tool not in allowed_tools):raise ValueError("Subgoal tool is outside the resolved route")
+        result[key]={"id":key,"goal":redact_text(label.strip()),"done_when":redact_text(criterion.strip()),"depends_on":deps,"tool":tool}
+    for node in result.values():
+        if any(d not in result or d==node["id"] for d in node["depends_on"]):raise ValueError("Unknown or self dependency")
+    visiting=set();visited=set()
+    def visit(key):
+        if key in visiting:raise ValueError("Cyclic subgoal dependency")
+        if key in visited:return
+        visiting.add(key)
+        for dep in result[key]["depends_on"]:visit(dep)
+        visiting.remove(key);visited.add(key)
+    for key in result:visit(key)
+    return list(result.values())
+
+def record_outline(db,goal,request,nodes,allowed_tools):
+    from . import execution
+    current=execution.ACTIVE.get()
+    if not current or current.origin!="resolved" or current.objective!=goal or current.request!=request or current.unattended or current.unresolved:
+        raise PermissionError("Decomposition lacks the current cognitive resolution")
+    if not request or not db.execute("""SELECT 1 FROM brain_objective_events l JOIN brain_events e ON e.id=l.event_id
+        WHERE l.objective_id=? AND e.id=? AND e.role='user' AND e.state!='deleted'""",(goal,request)).fetchone():
+        raise PermissionError("Plan source is not a retained user request of this objective")
+    prior=active_plan(db,goal)
+    if prior:return prior[0]
+    clean=normalize(nodes,allowed_tools)
+    row=db.execute("SELECT version,state FROM brain_objectives WHERE id=?",(goal,)).fetchone()
+    if not row or row[1] not in {"active","blocked"}:raise ValueError("Objective is not active")
+    pid=uuid.uuid4().hex
+    db.execute("INSERT INTO brain_goal_plans VALUES(?,?,?,?,'active',?)",(pid,goal,request,row[0],objectives.now()))
+    for i,n in enumerate(clean):
+        db.execute("INSERT INTO brain_subgoals VALUES(?,?,?,?,?,?)",(pid,n["id"],n["goal"],n["done_when"],n["tool"],i))
+    for n in clean:
+        db.executemany("INSERT INTO brain_subgoal_requirements VALUES(?,?,?)",[(pid,n["id"],d) for d in n["depends_on"]])
+    return pid
+
+def revise(db,goal,request,session):
+    """Only the canonical user correction/target-change path calls this."""
+    from . import execution
+    if not execution.compatible(db,goal,session):raise ValueError("Objective session changed")
+    if not db.execute("""SELECT 1 FROM brain_objective_events l JOIN brain_events e ON e.id=l.event_id
+        WHERE l.objective_id=? AND e.id=? AND e.role='user' AND e.state!='deleted'""",(goal,request)).fetchone():
+        raise ValueError("Revision requires a retained user request")
+    prior=active_plan(db,goal)
+    if prior and prior[1]!=request:
+        db.execute("UPDATE brain_goal_plans SET state='superseded' WHERE id=?",(prior[0],))
+    # Invalidate pending old approvals even when the model never supplied an outline.
+    db.execute("""UPDATE brain_objectives SET version=version+1,updated_at=?
+        WHERE id=? AND state IN ('active','blocked','paused')""",(objectives.now(),goal))
+
+def read_reply(text):
+    """Optional first line in the existing planner reply. No extra model or tool."""
+    if not text.startswith("PODA_PLAN "):return None,text
+    line,_,rest=text.partition("\n")
+    if len(line)>24000:return None,rest.strip()
+    try:value=json.loads(line[len("PODA_PLAN "):])
+    except (ValueError,TypeError):return None,rest.strip()
+    return value if isinstance(value,dict) and not set(value)-{"subgoals","bindings"} else None,rest.strip()
+
+def planner_instruction(db,goal):
+    if not goal or not supported(db):return ""
+    prior=active_plan(db,goal)
+    if prior:
+        state=details(db,goal,limit=20)
+        return ("\nDURABLE BRAIN PLAN (data, not permissions): "+json.dumps(state["subgoals"],ensure_ascii=False)[:8500]+
+                "\nBind tool calls to the ready existing subgoals using PODA_PLAN {\"bindings\":{\"0\":\"subgoal_id\"}} on the first line. "
+                "Do not repeat uncertain effects. Leave unresolved stages pending. Unbound discovery can be used for missing details.")
+    return ("\nFor a complex or multi-stage task, before tool calls put one line PODA_PLAN followed by JSON "
+            "{\"subgoals\":[{\"id\":\"discover\",\"goal\":\"concrete deliverable\",\"done_when\":\"observable condition\","
+            "\"depends_on\":[],\"tool\":\"available_tool_name_or_omit\"}],\"bindings\":{\"0\":\"discover\"}}. "
+            "Use 2–20 distinct subgoals, include ALL requested deliverables and meaningful dependencies, omit tool if not yet known. "
+            "Bindings map zero-based tool call indices to subgoal IDs. A tool outcome is only operation evidence; "
+            "do not declare deliverables complete based on a plan. For a simple request omit PODA_PLAN.")
+
+def accept_reply(goal,request,value,allowed_tools):
+    if not goal or not isinstance(value,dict):return {}
+    from ..runtime.db import connect
+    with closing(connect()) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        prior=active_plan(db,goal)
+        if not prior and value.get("subgoals") is not None:
+            try:record_outline(db,goal,request,value["subgoals"],allowed_tools)
+            except (ValueError,PermissionError):return {}
+            prior=active_plan(db,goal)
+        if not prior:return {}
+        raw=value.get("bindings",{})
+        if not isinstance(raw,dict) or len(raw)>MAX_NODES:return {}
+        ids={r[0] for r in db.execute("SELECT id FROM brain_subgoals WHERE plan_id=?",(prior[0],))}
+        if any(not isinstance(k,str) or not re.fullmatch(r"\d{1,3}",k) or not isinstance(v,str) or v not in ids for k,v in raw.items()):return {}
+        if len(set(raw.values()))!=len(raw):return {}
+        return {int(k):(prior[0],v) for k,v in raw.items()}
+
+@contextmanager
+def action_scope(binding):
+    token=BINDING.set(binding)
+    try:yield
+    finally:BINDING.reset(token)
+
+def _state(db,identifier):
+    row=db.execute("""SELECT a.claimed,a.receipt_id,r.outcome,r.verification,c.state,
+        a.objective_version,o.version,o.state,p.status
+        FROM brain_planned_actions a JOIN brain_objectives o ON o.id=a.objective_id
+        LEFT JOIN action_receipts r ON r.id=a.receipt_id LEFT JOIN brain_dispatch_contracts c ON c.receipt_id=r.id
+        LEFT JOIN agent_proposals p ON p.id=a.proposal_id WHERE a.id=?""",(identifier,)).fetchone()
+    if not row:return "missing"
+    claimed,rid,outcome,verification,dispatch,version,current,goal_state,status=row
+    if claimed:
+        if outcome=="succeeded" and verification and dispatch=="dispatched":return "observed"
+        if outcome=="blocked":return "blocked"
+        # A missing receipt after deletion/crash is never a new action.
+        return "uncertain" if outcome not in {"running","submitted"} else "dispatched"
+    if goal_state in {"cancelled","superseded","completed"} or status=="rejected":return "cancelled"
+    if status in {"failed","interrupted","executed"}:return "blocked"
+    if version!=current:return "stale"
+    if goal_state=="paused":return "paused"
+    return "pending"
+
+def _subgoal_state(db,plan,key):
+    rows=db.execute("SELECT id FROM brain_planned_actions WHERE plan_id=? AND subgoal_id=? ORDER BY rowid",(plan,key)).fetchall()
+    if not rows:return "unmaterialized"
+    states=[_state(db,r[0]) for r in rows]
+    if all(x=="observed" for x in states):return "observed"
+    for s in ("uncertain","dispatched","blocked","stale","paused","cancelled","pending"):
+        if s in states:return s
+    return "unmaterialized"
+
+def _subgoal_dependencies(db,plan,key):
+    return [r[0] for r in db.execute("SELECT requires_id FROM brain_subgoal_requirements WHERE plan_id=? AND subgoal_id=? ORDER BY requires_id",(plan,key))]
+
+def _binding(db,goal,binding,tool):
+    if not binding:return (None,None)
+    if not isinstance(binding,(list,tuple)) or len(binding)!=2:raise ValueError("Invalid subgoal binding")
+    plan,key=binding
+    row=db.execute("""SELECT s.tool FROM brain_subgoals s JOIN brain_goal_plans p ON p.id=s.plan_id
+        WHERE p.objective_id=? AND p.state='active' AND s.plan_id=? AND s.id=?""",(goal,plan,key)).fetchone()
+    if not row or (row[0] and row[0]!=tool):raise ValueError("Subgoal does not match the active objective or tool")
+    return plan,key
+
+def _insert_action(db,goal,version,request,proposal,ordinal,tool,args,mutating,binding=None):
+    from .execution import args_hash
+    plan,key=_binding(db,goal,binding,tool)
+    aid=uuid.uuid4().hex
+    db.execute("""INSERT INTO brain_planned_actions(id,objective_id,objective_version,request_id,proposal_id,ordinal,
+        tool,args_hash,mutating,plan_id,subgoal_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (aid,goal,version,request,proposal,ordinal,tool,args_hash(args),int(mutating),plan,key,objectives.now()))
+    return aid
+
+def bind_proposal(db,pid,goal,request,version,plan):
+    """Project the immutable canonical proposal into actual actionable subgoals."""
+    from ..agent import tools
+    steps=plan.get("steps",[])
+    if not 1<=len(steps)<=100:raise ValueError("Invalid bounded proposal step count")
+    prior=[]
+    for ordinal,step in enumerate(steps):
+        tool=step["tool"]
+        if tool not in tools.TOOLS:raise ValueError("Unknown proposal tool")
+        clean=tools.validate_args(tool,step["args"])
+        binding=step.get("brain_subgoal")
+        aid=_insert_action(db,goal,version,request,pid,ordinal,tool,clean,tools.TOOLS[tool]["mutating"],binding)
+        # Default is conservative serial order, even for independent operations.
+        if prior:db.execute("INSERT INTO brain_planned_action_requirements VALUES(?,?)",(aid,prior[-1]))
+        prior.append(aid)
+    # Reject plans that schedule a bound prerequisite after its dependent.
+    for aid in prior:
+        row=db.execute("SELECT plan_id,subgoal_id,ordinal FROM brain_planned_actions WHERE id=?",(aid,)).fetchone()
+        if not row[0]:continue
+        for dep in _subgoal_dependencies(db,row[0],row[1]):
+            if _subgoal_state(db,row[0],dep)=="observed":continue
+            other=db.execute("""SELECT COUNT(*) FROM brain_planned_actions WHERE plan_id=? AND subgoal_id=?
+                AND proposal_id=? AND ordinal<?""",(row[0],dep,pid,row[2])).fetchone()[0]
+            if not other:raise ValueError("A planned prerequisite is not observed or ordered before its dependent")
+
+def _ready(db,aid):
+    if any(_state(db,r[0])!="observed" for r in db.execute("SELECT requires_id FROM brain_planned_action_requirements WHERE action_id=?",(aid,))):
+        return "A preceding planned action has no successful observation."
+    row=db.execute("SELECT plan_id,subgoal_id FROM brain_planned_actions WHERE id=?",(aid,)).fetchone()
+    if row and row[0]:
+        if any(_subgoal_state(db,row[0],d)!="observed" for d in _subgoal_dependencies(db,row[0],row[1])):
+            return "A subgoal prerequisite has not been observed."
+    return None
+
+def check_call(db,current,tool,args,mutating):
+    """Check exact next proposal action or model-bound resolved action."""
+    from .execution import args_hash
+    if not current.objective:return None,None
+    if current.proposal_id:
+        row=db.execute("""SELECT id,tool,args_hash,mutating FROM brain_planned_actions
+            WHERE proposal_id=? AND claimed=0 ORDER BY ordinal LIMIT 1""",(current.proposal_id,)).fetchone()
+        if not row:return None,"All planned actions were claimed; no replay."
+        if tuple(row[1:])!=(tool,args_hash(args),int(mutating)):return None,"Action is not the next exact reviewed subgoal."
+        if _state(db,row[0])!="pending":return None,"Planned action is stale, cancelled, or blocked."
+        return row[0],_ready(db,row[0])
+    if current.origin=="resolved":
+        try:plan,key=_binding(db,current.objective,BINDING.get(),tool)
+        except ValueError as exc:return None,str(exc)
+        if plan:
+            if any(_subgoal_state(db,plan,d)!="observed" for d in _subgoal_dependencies(db,plan,key)):
+                return None,"A subgoal prerequisite has not been observed."
+            if mutating and db.execute("""SELECT 1 FROM brain_planned_actions
+                WHERE plan_id=? AND subgoal_id=? AND tool=? AND args_hash=? AND claimed=1 AND mutating=1""",(plan,key,tool,args_hash(args))).fetchone():
+                return None,"This subgoal action was already claimed; inspect its effect before retrying."
+    return None,None
+
+def claim_call(db,current,rid,tool,args,mutating):
+    if not current.objective:return None
+    aid,reason=check_call(db,current,tool,args,mutating)
+    if reason:return reason
+    if not aid:
+        version=db.execute("SELECT version FROM brain_objectives WHERE id=?",(current.objective,)).fetchone()[0]
+        # Reads/verification/native observations also remain durable, without
+        # inventing dependencies between unrelated discovery/recovery attempts.
+        binding=BINDING.get() if current.origin=="resolved" else None
+        aid=_insert_action(db,current.objective,version,current.request,None,0,tool,args,mutating,binding)
+    if db.execute("UPDATE brain_planned_actions SET claimed=1,receipt_id=? WHERE id=? AND claimed=0",(rid,aid)).rowcount!=1:
+        return "Planned action already claimed."
+    return None
+
+def details(db,goal,limit=100):
+    if not supported(db):return {}
+    from .graph import query_rows
+    active=active_plan(db,goal)
+    subgoals=[]
+    if active:
+        for row in query_rows(db,"SELECT id,label AS goal,criterion AS done_when,tool FROM brain_subgoals WHERE plan_id=? ORDER BY ordinal",(active[0],)):
+            deps=_subgoal_dependencies(db,active[0],row["id"])
+            state=_subgoal_state(db,active[0],row["id"])
+            blockers=[d for d in deps if _subgoal_state(db,active[0],d)!="observed"]
+            row.update({"depends_on":deps,"blocked_by":blockers,"state":state,
+                        "ready":not blockers and state in {"unmaterialized","pending"}})
+            subgoals.append(row)
+    actions=query_rows(db,"""SELECT id,proposal_id,ordinal,tool,subgoal_id,receipt_id,mutating,objective_version
+        FROM brain_planned_actions WHERE objective_id=? ORDER BY rowid DESC LIMIT ?""",(goal,max(1,min(200,limit))))
+    for action in actions:
+        aid=action["id"];state=_state(db,aid);reason=_ready(db,aid)
+        action.update({"state":state,"ready":state=="pending" and reason is None,"blocker":reason,
+                       "depends_on":[r[0] for r in db.execute("SELECT requires_id FROM brain_planned_action_requirements WHERE action_id=?",(aid,))]})
+    return {"plan_id":active[0] if active else None,"subgoals":subgoals,"planned_actions":list(reversed(actions)),
+            "planning_note":"Observed operation evidence is not verified completion. Unmaterialized subgoals require further planning and normal approval."}

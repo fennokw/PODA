@@ -184,7 +184,12 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
     tried_fallback = False
     out["model"] = model
     categories = workflow_categories(message)
+    from ..brain import planning
     messages = [{"role": "system", "content": _system_for_planning(snapshot, recalled_context[:26_000], message, categories, session_id)}, {"role": "user", "content": message}]
+    if brain_resolution.objective_id and not unattended:
+        conn=connect()
+        try:messages[0]["content"]+=planning.planner_instruction(conn,brain_resolution.objective_id)
+        finally:conn.close()
     if verified_mail_flow:
         read_context = {item["step"]["tool"]: item["result"] for item in out["executed"] if not item["step"]["mutating"]}
         messages[0]["content"] += (
@@ -265,6 +270,9 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
         reply = response.get("message") or {}
         text = (reply.get("content") or "").strip()
         calls = _parse_calls(reply)
+        outline,text=planning.read_reply(text)
+        bindings=planning.accept_reply(brain_resolution.objective_id,brain_resolution.request_id,outline,
+            {s["function"]["name"] for s in specs}) if not unattended else {}
         if emit:
             from ..chat.diagnostics import clean
             emit("planner_decision",clean({"round":_round,"model":model,"rationale":text[:4000],"proposed_calls":calls}))
@@ -314,7 +322,7 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
             break
         out["needs_tools"] = True
         tool_results_for_model = []
-        for call in calls:
+        for call_index,call in enumerate(calls):
             if stop and stop.is_set():
                 return out
             tool_count += 1
@@ -386,10 +394,18 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
                 did_calendar_step = True
             spec = tools.TOOLS[name]
             step = {"tool": name, "args": args, "summary": tools.summarize_args(name, args), "requires_confirmation": bool(spec["requires_confirmation"]), "mutating": bool(spec["mutating"])}
+            binding=bindings.get(call_index)
+            if binding:step["brain_subgoal"]=list(binding)
+            # A read after a queued mutation must not inspect pre-mutation state.
+            if pending_mutations and not unattended:
+                pending_mutations.append(step)
+                tool_results_for_model.append({"role":"tool","content":"Queued after the preceding reviewed action."})
+                continue
             if spec["mutating"] or spec["requires_confirmation"]:
                 from . import grants
                 if not unattended and grants.broad_access_enabled() and (grants.routine_local_action(name,args) or (re.search(r"\b(?:move|rename|trash|delete|remove)\b",message,re.I) and grants.remembered_approval(session_id,name,args))):
-                    run = tools.execute(name, args, approved=True, session_id=session_id)
+                    with planning.action_scope(binding):
+                        run = tools.execute(name, args, approved=True, session_id=session_id)
                     _record_execution(out, step, run, emit)
                     payload = run["result"].get("result") if run["result"].get("ok") else {"error": run["result"].get("error")}
                     tool_results_for_model.append({"role": "tool", "content": json.dumps(payload, default=str)[:6000]})
@@ -410,7 +426,8 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
                 pending_mutations.append(step)
                 tool_results_for_model.append({"role": "tool", "content": json.dumps({"status": "queued for user approval", "tool": name})})
                 continue
-            run = tools.execute(name, args, approved=False, session_id=session_id)
+            with planning.action_scope(binding):
+                run = tools.execute(name, args, approved=False, session_id=session_id)
             _record_execution(out, step, run, emit)
             payload = run["result"].get("result") if run["result"].get("ok") else {"error": run["result"].get("error")}
             if run["result"].get("ok"):

@@ -356,6 +356,10 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
             diagram=None
             sandbox_target,recent_file=False,None
         await asyncio.to_thread(brain_objectives.call, brain_objectives.attach, objective_id, user_message_id)
+        from ..brain import planning
+        if user_message_id and cognition.resolved_intent in {"correction","change_target"} and not previous_proposal:
+            await asyncio.to_thread(brain_objectives.call,planning.revise,objective_id,user_message_id,session_id)
+        cognition.goal_policy.update(await asyncio.to_thread(brain_objectives.call,planning.details,objective_id,20))
     # A handled command has already obtained its exact tool receipt (or a
     # deterministic reply). Unrelated connector/model probes must not delay it.
     handled_reply = bool(folder_reply and not task_message)
