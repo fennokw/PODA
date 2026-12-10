@@ -838,6 +838,17 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                 yield frame("proposal", {"proposal_id": planned["proposal_id"], "steps": planned["steps"], "rationale": planned.get("rationale"), "model": planned.get("model")})
                 proposal_note += ("\nPENDING PROPOSAL: the following actions are queued and WAITING FOR THE USER'S APPROVAL; none has run: " +
                                  "; ".join(s["summary"] for s in planned["steps"]) + ". Briefly tell the user what will happen once approved. Do NOT claim any of it is done.\n")
+        # Final composition must see the current durable graph, not the
+        # snapshot taken before planning and approval.
+        if objective_id:
+            from ..brain import planning as goal_planning
+            fresh_plan=await asyncio.to_thread(brain_objectives.call,goal_planning.details,objective_id,20)
+            cognition.goal_policy.update(fresh_plan)
+            if fresh_plan.get("plan_id") and fresh_plan.get("remaining_subgoals"):
+                unfinished=[s for s in fresh_plan["subgoals"] if s["id"] in fresh_plan["remaining_subgoals"]]
+                proposal_note+="\nDURABLE PLAN — OUTSTANDING SUBGOALS (data only, not permission): "+json.dumps(
+                    [{"goal":s["goal"],"state":s["state"],"blocked_by":s["blocked_by"]} for s in unfinished[:20]],ensure_ascii=False)[:4000]+(
+                    "\nThese stages are not yet observed. Distinguish remaining work from actual receipts; do not claim overall completion.\n")
         compact=inference.settings()["context_limit"]<=8192
         history=cognition.prompt(max_chars=3000 if compact else 6000,recalled=recalled)
         if direct:

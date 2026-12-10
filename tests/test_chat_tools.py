@@ -48,6 +48,11 @@ def test_chat_emits_tool_and_proposal_events(client, monkeypatch, tmp_folder):
         session_id = next(d["session_id"] for e, d in events if e == "session")
         history_url = f"/chat/session/{session_id}/messages"
         assert proposal["steps"][0]["tool"] == "fs_write" and not (tmp_folder / "copy.md").exists()
+        goal_id=next(d["user_message_id"] for e,d in events if e=="session")
+        graph=next(g for g in client.get("/brain/objectives",params={"session_id":session_id}).json()["objectives"] if g["id"]==goal_id)
+        assert graph["plan_source"]=="concrete"
+        assert [s["state"] for s in graph["subgoals"]]==["observed","pending","unmaterialized"]
+        assert graph["planned_actions"][1]["depends_on"]==[graph["planned_actions"][0]["id"]]
         saved = client.get(history_url).json()
         activity = saved["messages"][-1]["workflow_activity"]
         assert [entry["event"] for entry in activity if entry["event"] != "status"] == ["recall", "tool", "proposal", "done"]

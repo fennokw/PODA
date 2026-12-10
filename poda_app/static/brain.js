@@ -114,7 +114,9 @@
           schedules.append(el('p',{class:'small'},goal.schedule?goal.schedule.state+' · '+goal.schedule.due_at+' · '+(goal.schedule.last_result||''):'No scheduled readback'),el('label',{},'Verify after ',checkDue),el('label',{},'Optional deadline ',checkDeadline),el('label',{},'Retry seconds ',checkInterval),el('label',{},'Maximum attempts ',checkAttempts),scheduleCheck,stopCheck);
           policy.append(schedules);
           const planGraph=el('details',{},el('summary',{},'Durable plan · '+(goal.subgoals||[]).length+' subgoals · '+(goal.planned_actions||[]).length+' actions'));
-          planGraph.append(el('p',{class:'muted small'},goal.planning_note||'No materialized plan yet.'));
+          const sourceLabel={model:'Semantic decomposition',concrete:'Concrete action fallback — remaining requirements need review',action_graph:'Canonical action checkpoints'}[goal.plan_source]||'No materialized plan yet';
+          planGraph.append(el('p',{class:'small'},sourceLabel),el('p',{class:'muted small'},goal.planning_note||'No materialized plan yet.'));
+          if((goal.objective_blocked_by||[]).length)planGraph.append(el('p',{class:'small'},'Required objectives unfinished: '+goal.objective_blocked_by.join(', ')));
           for(const s of goal.subgoals||[]){
             planGraph.append(el('div',{class:'notice'},el('strong',{},s.goal),el('p',{class:'small'},s.state+(s.ready?' · ready to plan':'')),el('p',{class:'small'},'Criterion: '+s.done_when),el('p',{class:'small'},'Requires: '+(s.depends_on||[]).join(', ')+' · Blocked by: '+(s.blocked_by||[]).join(', '))));
           }

@@ -104,3 +104,31 @@ class PersistentPlanTests(unittest.TestCase):
         self.assertTrue(planning.has_unfinished(self.db,"root"))
         self.assertEqual(self.db.execute("SELECT state FROM brain_objectives WHERE id='root'").fetchone()[0],"active")
         self.assertFalse(execution.finish_verified(self.db,"root"))
+
+
+    def test_durable_reopen_and_objective_dependencies(self):
+        import sqlite3
+        import tempfile
+        from pathlib import Path
+        pid=self.outline()
+        self.f.msg("dependency","Other required objective")
+        objectives.begin(self.db,"dependency","s")
+        execution.configure(self.db,"root",1,0,["dependency"])
+        before=planning.details(self.db,"root")
+        self.assertEqual(before["objective_blocked_by"],["dependency"])
+        self.assertFalse(any(n["ready"] for n in before["subgoals"]))
+        self.db.commit()
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/"restart.sqlite"
+            disk=sqlite3.connect(path)
+            self.db.backup(disk);disk.close()
+            reopened=sqlite3.connect(path)
+            reopened.row_factory=sqlite3.Row
+            try:
+                reopened.execute("PRAGMA foreign_keys=ON")
+                planning.install(reopened)
+                self.assertEqual(planning.details(reopened,"root"),before)
+                objectives.transition(reopened,"dependency",1,"completed")
+                self.assertTrue(planning.details(reopened,"root")["subgoals"][0]["ready"])
+                self.assertEqual(planning.active_plan(reopened,"root")[0],pid)
+            finally:reopened.close()

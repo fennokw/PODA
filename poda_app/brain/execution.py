@@ -89,7 +89,8 @@ def install(db):
     return bool(db.execute("INSERT OR IGNORE INTO schema_migrations VALUES(?,?)",(VERSION,objectives.now())).rowcount)
 
 def installed(db):
-    return db.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('brain_dispatch','brain_dispatch_contracts','brain_proposal_contracts')").fetchone()[0]==3
+    from .planning import supported
+    return db.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('brain_dispatch','brain_dispatch_contracts','brain_proposal_contracts')").fetchone()[0]==3 and supported(db)
 
 def domain(tool):
     if tool.startswith("desktop"):return "desktop"

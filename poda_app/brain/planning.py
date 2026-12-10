@@ -65,7 +65,9 @@ def install(db):
     db.execute("INSERT OR IGNORE INTO schema_migrations VALUES(?,?)",(VERSION,objectives.now()))
 
 def supported(db):
-    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='brain_goal_plans'").fetchone())
+    return db.execute("""SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN (
+        'brain_goal_plans','brain_subgoals','brain_subgoal_requirements',
+        'brain_planned_actions','brain_planned_action_requirements')""").fetchone()[0]==5
 
 def active_plan(db,goal):
     if not supported(db) or not goal:return None
@@ -277,6 +279,8 @@ def _state(db,identifier):
     if claimed:
         if outcome=="succeeded" and verification and dispatch=="dispatched" and exact:return "observed"
         if outcome=="blocked":return "blocked"
+        if outcome in {"running","submitted"} and (status in {"failed","interrupted"} or goal_state=="blocked"):
+            return "uncertain"
         # A missing receipt after deletion/crash is never a new action.
         return "uncertain" if outcome not in {"running","submitted"} else "dispatched"
     if goal_state in {"cancelled","superseded","completed"} or status=="rejected":return "cancelled"
@@ -367,7 +371,7 @@ def bind_proposal(db,pid,goal,request,version,plan):
     # chain. Native submitted input and failed checkpoints require their own
     # existing fresh-observation recovery, never an invented successful edge.
     previous=plan.get("continuation_of")
-    if previous and not plan.get("native"):
+    if previous:
         tail=db.execute("""SELECT id FROM brain_planned_actions WHERE proposal_id=? AND objective_id=?
             ORDER BY ordinal DESC LIMIT 1""",(previous,goal)).fetchone()
         if tail and _state(db,tail[0])=="observed":
@@ -462,6 +466,9 @@ def resumable(db,goal):
     """Only intact, observed graph evidence permits a cross-stream resumption.
     No executable argument or stale approval is returned."""
     if not supported(db):return False
+    # Native identity/tickets cannot be restored by generic planning, even
+    # when the native receipts fall outside the UI's bounded receipt list.
+    if db.execute("SELECT 1 FROM brain_dispatch_contracts WHERE objective_id=? AND substr(tool,1,8)='desktop_'",(goal,)).fetchone():return False
     actions=db.execute("SELECT id FROM brain_planned_actions WHERE objective_id=?",(goal,)).fetchall()
     if not actions or any(_state(db,a[0])!="observed" for a in actions):return False
     if db.execute("""SELECT 1 FROM brain_objective_checkpoints c JOIN agent_proposals p ON p.id=c.proposal_id
@@ -485,7 +492,9 @@ def details(db,goal,limit=100):
     active=active_plan(db,goal)
     subgoals=[]
     goal_state=db.execute("SELECT state FROM brain_objectives WHERE id=?",(goal,)).fetchone()
-    eligible=bool(goal_state and goal_state[0]=="active")
+    from .execution import blockers as objective_blockers
+    upstream=objective_blockers(db,goal)
+    eligible=bool(goal_state and goal_state[0]=="active" and not upstream)
     if active:
         for row in query_rows(db,"SELECT id,label AS goal,criterion AS done_when,tool FROM brain_subgoals WHERE plan_id=? ORDER BY ordinal",(active[0],)):
             deps=_subgoal_dependencies(db,active[0],row["id"])
@@ -498,8 +507,22 @@ def details(db,goal,limit=100):
         FROM brain_planned_actions WHERE objective_id=? ORDER BY rowid DESC LIMIT ?""",(goal,max(1,min(200,limit))))
     for action in actions:
         aid=action["id"];state=_state(db,aid);reason=_ready(db,aid)
-        action.update({"state":state,"ready":eligible and state=="pending" and reason is None,"blocker":reason,
+        action.update({"state":state,"ready":eligible and state=="pending" and reason is None,
+                       "blocker":reason or ("Required objectives are unfinished." if upstream else None),
                        "depends_on":[r[0] for r in db.execute("SELECT requires_id FROM brain_planned_action_requirements WHERE action_id=?",(aid,))]})
-    return {"plan_id":active[0] if active else None,"plan_source":plan_kind(db,active[0]) if active else None,"subgoals":subgoals,"planned_actions":list(reversed(actions)),
+    ordered=list(reversed(actions))
+    source=plan_kind(db,active[0]) if active else None
+    if not active and ordered:
+        # Native checkpoints and typed UI actions already have an exact durable
+        # graph. Expose its concrete subgoals without manufacturing a model
+        # outline or changing their independent terminal-verification rules.
+        source="action_graph"
+        subgoals=[{"id":a["id"],"goal":"Carry out and observe "+a["tool"],
+                   "done_when":"A successful receipt for this exact action; not final goal verification.",
+                   "tool":a["tool"],"depends_on":a["depends_on"],
+                   "blocked_by":[d for d in a["depends_on"] if _state(db,d)!="observed"],
+                   "state":a["state"],"ready":a["ready"]} for a in ordered]
+    return {"plan_id":active[0] if active else None,"plan_source":source,"subgoals":subgoals,"planned_actions":ordered,
             "remaining_subgoals":[s["id"] for s in subgoals if s["state"]!="observed"],
+            "objective_blocked_by":upstream,
             "planning_note":"Observed operation evidence is not verified completion. Unmaterialized subgoals require further planning and normal approval."}

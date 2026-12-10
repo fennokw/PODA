@@ -112,3 +112,63 @@ def test_concrete_fallback_and_sealed_completion_guard(client,monkeypatch):
     assert upgraded["plan_source"]=="model"
     assert upgraded["plan_id"]!=after["plan_id"]
     assert len(upgraded["planned_actions"])==2
+
+
+def test_cross_domain_calendar_then_workload_dependencies(client,monkeypatch):
+    from poda_app.connectors.calendar import service as calendar
+    from poda_app.workload import service as workload
+    from poda_app.runtime.db import get_setting,set_setting
+    old=get_setting("calendar_provider_v1","")
+    calendar.activate("local")
+    label="Planning fixture "+uuid4().hex
+    message="Schedule a local calendar event, then record the related workload item."
+    session,goal,res=setup_request(message)
+    nodes=[{"id":"calendar","goal":"Schedule the event","done_when":"Event is stored","tool":"notion_calendar_create","depends_on":[]},
+           {"id":"work","goal":"Track workload","done_when":"Item is stored","tool":"workload_add","depends_on":["calendar"]}]
+    reply={"content":"PODA_PLAN "+json.dumps({"subgoals":nodes,"bindings":{"0":"calendar","1":"work"}}),
+           "tool_calls":[call("notion_calendar_create",{"title":label,"start":"2027-02-09T10:00:00Z"}),
+                         call("workload_add",{"title":label,"project":label})]}
+    try:
+        monkeypatch.setattr(orchestrator,"_planner_models",lambda *_:["fixture"])
+        monkeypatch.setattr(grants,"broad_access_enabled",lambda:False)
+        monkeypatch.setattr(inference,"chat",lambda *a,**kw:{"message":reply})
+        planned=orchestrator.plan(message,{"calendar":{"tool_access":calendar.capability()}},
+            session_id=session,profile_model="fixture",allowed_tools={"notion_calendar_create","workload_add"},brain_resolution=res)
+        assert planned["proposal_id"],planned
+        before=objectives.call(planning.details,goal)
+        assert before["plan_source"]=="model"
+        assert [s["state"] for s in before["subgoals"]]==["pending","pending"]
+        assert not any(i["title"]==label for i in workload.all_items(True))
+        out=orchestrator.approve(planned["proposal_id"])
+        assert out["status"]=="executed",out
+        assert [r["outcome"] for r in out["receipts"]]==["succeeded","succeeded"]
+        after=objectives.call(planning.details,goal)
+        assert [s["state"] for s in after["subgoals"]]==["observed","observed"]
+        assert after["planned_actions"][1]["depends_on"]==[after["planned_actions"][0]["id"]]
+        assert any(e["title"]==label for e in calendar.events_between("2027-02-09","2027-02-09")["events"])
+        assert any(i["title"]==label for i in workload.all_items(True))
+        assert objectives.call(objectives.list_goals,session)[0]["state"]=="active"
+    finally:
+        for i in workload.all_items(True):
+            if i["title"]==label:workload.delete_item(i["id"],direct=True)
+        for e in calendar.events_between("2027-02-09","2027-02-09")["events"]:
+            if e["title"]==label:calendar.archive_calendar_event(e["page_id"],direct=True)
+        set_setting("calendar_provider_v1",old)
+
+
+def test_correction_invalidates_unexecuted_exact_plan(client,monkeypatch):
+    session,goal,res=setup_request("Write a file and inspect it afterwards.")
+    name="stale-"+uuid4().hex+".txt"
+    nodes=[{"id":"write","goal":"Write file","done_when":"Written","tool":"sandbox_write","depends_on":[]},
+           {"id":"check","goal":"Check file","done_when":"Read","tool":"sandbox_read","depends_on":["write"]}]
+    reply={"content":"PODA_PLAN "+json.dumps({"subgoals":nodes,"bindings":{"0":"write"}}),
+           "tool_calls":[call("sandbox_write",{"path":name,"content":"old"})]}
+    planned=run_planner(monkeypatch,session,res,res.query,reply)
+    assert planned["proposal_id"],planned
+    event=store.save_message("user","Correction: write a different file",session_id=session,defer_memory=True)
+    objectives.call(objectives.attach,goal,event)
+    objectives.call(planning.revise,goal,event,session)
+    with pytest.raises(ValueError,match="Objective changed"):
+        orchestrator.approve(planned["proposal_id"])
+    assert not (sandbox_files.root()/name).exists()
+    assert objectives.call(planning.details,goal)["planned_actions"][0]["state"]=="stale"
