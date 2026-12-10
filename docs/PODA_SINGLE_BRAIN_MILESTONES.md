@@ -1,6 +1,6 @@
 # PODA Single Brain — implementation milestone tracker
 
-**Progress: 6 of 20 certified. Next: 7. Overall release: HOLD.**
+**Progress: 7 of 20 certified. Next: 8. Overall release: HOLD.**
 
 This tracker operationalizes the original Single Brain implementation specification and handoff; it does not supersede or narrow them. Keep existing implementation and independent security controls. Work on `feat/single-brain-core`; do not merge into main or deploy adapters without authorization.
 
@@ -18,8 +18,8 @@ On each continuation, complete the earliest unfinished milestone. Implement, int
 | 4 | Unified chat/context/routing | Remove competing legacy cognitive policies; ambiguity and target selection tests pass | PASS — canonical chat routing and expanded regressions |
 | 5 | Connector execution | Email, calendar, Notion, messaging and other external integration operations inherit validated cognitive contracts and independent authorization | PASS — exact provider claims, independent grants and connector regressions |
 | 6 | Native/local execution | Computer use, filesystem, software, GitHub, plugins and code execution have no known unbound execution, bypass or false success paths | PASS — exact local/provider claims, verified readbacks and regression gates |
-| 7 | Other cognitive entry points | Daily automations, projects, voice and remaining entry points consume unified brain; unattended permissions remain independent | Next |
-| 8 | Persistent generalized planning | Complex requests become durable objectives, subgoals and actionable dependencies | Pending |
+| 7 | Other cognitive entry points | Daily automations, projects, voice and remaining entry points consume unified brain; unattended permissions remain independent | PASS — occurrence-bound unattended authority, exact project/voice/record effects, Linux and macOS gates |
+| 8 | Persistent generalized planning | Complex requests become durable objectives, subgoals and actionable dependencies | Next |
 | 9 | Autonomous progression | Multiple objectives progress with prioritization, resource arbitration and bounded replanning across failures and interruptions | Pending |
 | 10 | Outcome verification and recovery | Valid end-state evidence required; no replay of uncertain mutations or stale approvals | Pending |
 | 11 | Context and generic computer use | Actual-model reference resolution and unfamiliar application fixtures pass without app-name hardcoding | Pending |
@@ -267,3 +267,34 @@ Certified **code baseline**: `b6760a45efe7b8512c5713ffb6dfdb527e5e970a`. Certifi
 Milestone 6 acceptance is met for the audited application execution boundaries and automated regression gates; no known remaining bypass in the reviewed paths. This is not a proof of every possible in-process malicious Python call, third-party executable safety, physical device interaction, unfamiliar-app generalization, or arbitrary objective outcome verification. Actual-model generic computer use remains Milestone 11, generalized outcome/recovery remains Milestone 10, and full final-revision macOS packaging and release acceptance remain Milestone 20. Earlier F16/Mac release conditions remain applicable. Overall release remains HOLD.
 
 Proceed with Milestone 7: audit and unify daily automations, projects, voice and other remaining cognitive entry points while preserving separate unattended permissions. Implement/test/fix/push/audit in one continuation until its acceptance criteria are satisfied; do not mark that milestone complete on this certification alone.
+
+
+## Milestone 7 — PASS (2026-12-09/10 UTC)
+
+Starting revision: `e73104a0255ba85c205ee04c5dbae4bfc086dbfa` (Milestone 6 certification).
+
+Certified **code baseline**: `589d35bdd74c11e0deaa2b6a662c08149d360e58`. Seven implementation/fix commits and 27 changed files relative to the starting revision. This certification changes only the tracker. No merge or deployment.
+
+### Implementation and completion audit
+
+| Boundary | Delivered and tested |
+|---|---|
+| Daily automation | Running slot, exact schedule revision, prompt, session and selected account set bind the unattended occurrence. Separate live schedule grants remain required; recheck them at dispatch and materialized handler/wire effect. No direct UI authority or interactive proposal may be created by an unattended planner. A claimed mutation cannot execute twice. |
+| Remote/monitored messaging | Original sender authentication and independent conversation read/write grants retained. Exact persisted configuration, revision, provider, conversation and claimed cursor bind each message occurrence. Remote and monitor planners consume one Brain resolution, route and model selection. Remote single-write limit and monitor scoped multi-event behavior are enforced at dispatch. |
+| Recovery and delivery | Exact completed mutation checkpoint must refer to its original durable occurrence claim; no new/repeated uncertain writes on recovery. Generation completion, exact persisted response, active schedule revision and one-use completion reservation precede outbound delivery and local notifications. Live grants are rechecked per message chunk. Submitted but unverified notification/delivery is not represented as verified end-state completion. |
+| Projects and workload | Exact schedule/workload/task/checklist records use typed provider or live reviewed parent claims; raw record mutation helpers reject missing claims; normalized committed record readback. Explicit project task/checklist chat commands consume the current resolved request, exact target and revision, not a separate direct execution fallback; no command dispatch from plugin/continuation/practice contexts. Stale checklist rejection rolls back before receipt closure. Workload analysis uses the shared resolver and model selector and remains read-only. Explicit typed administrative UI editing remains separate from model inference; connector schedule mirrors retain their provider authorization. |
+| Voice | Explicit local speech/transcription receipt; exact input hash, installed binary/model binding and transcript output readback. No transcript auto-execution or unsolicited Brain history retention. Speech process exit is not evidence that a user heard it. |
+| Audit | Expanded static guard for trusted unattended entry points and project confirmations. Six new integration tests exercise actual dispatcher claims with synthetic local records/calendar and controlled provider/voice fixtures: missing/forged authority, scoped writes, live revocation, replay, one-shot notification, exact checkpoint recovery, raw-helper denial and transcript readback. Existing automation, project, work-discussion, connector, learning and voice tests remain enabled. |
+
+### Exact-revision verification
+
+- [Linux architecture/integration 48467918132](https://github.com/fennokw/PODA/actions/runs/48467918132) completed **success** in both jobs: **486 passed, 2 skipped, 0 failed** in the main integration invocation and **8 passed** in the independent memory-pairing invocation. SQLCipher and static inventory passed; 47 reviewed candidate entries, zero reported violations. Architecture: 355 vetted source files, 125 Brain unit test executions (2 skipped), 10 native-routing, 3 semantic-selection and 5 verification-provider tests; compilation, JavaScript syntax and 100k-node synthetic retrieval benchmark passed.
+- [macOS desktop 48467918140](https://github.com/fennokw/PODA/actions/runs/48467918140) completed **success**: source preflight, native Swift compile/smoke, signed app packaging/launch, **5 packaged-backend smoke tests passed**, **598 Python tests passed, 19 skipped, 0 failed, 8 subtests passed**, separate **8 memory-pairing tests passed**, JavaScript regression stage passed, and **1 managed native Hindsight test passed (6 deselected)**. Uploaded the Apple Silicon build artifact. The previous Milestone 6 exact-revision macOS workflow [48443619206](https://github.com/fennokw/PODA/actions/runs/48443619206) also completed successfully.
+- Independent local reproduction directly from the final CI source archive: **93 focused tests passed**; 8 memory-pairing and 1 static-inventory test passed separately. A full local invocation returned **596 passed, 20 skipped, 1 failed, 8 subtests passed**: scanned-PDF OCR could not recognize text because this container lacks required RapidOCR/ONNX Runtime packages; installation was unavailable from its package index. No test was removed or waived. The provisioned macOS full suite passed that OCR regression and all other non-skipped tests. Counts overlap; do not sum them as unique tests.
+- Earlier stale-checklist transaction failure was diagnosed and fixed before final verification; two initial adversarial fixture failures were corrected to use an independent UI thread and the actual pinned calendar binding. No permission requirement was relaxed to pass tests.
+
+### Scope and next step
+
+Milestone 7 acceptance is met for the reviewed application entry points, independent unattended permissions and automated regressions. Tests use isolated synthetic data and provider/process fixtures where appropriate; no personal account, real message delivery, audible output or physical-user Mac validation is claimed. The static inventory is not a proof against arbitrary dynamic Python execution. No changes to `main`; overall release remains HOLD. Live F16/Mac adapter qualification, actual-model generalization, generalized planning/outcome verification, full release acceptance and other later milestones remain independently required.
+
+Proceed with **Milestone 8: Persistent generalized planning**. Complex requests must produce durable objectives, subgoals and actionable dependencies through the unified Brain. Continue implementation, testing, fixes, push and audit through the complete milestone, not a partial push.
