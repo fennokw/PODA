@@ -19,7 +19,7 @@ def upload_file(file: UploadFile):
         data = file.file.read(sandbox_files.MAX_BYTES + 1)
         if len(data) > sandbox_files.MAX_BYTES:
             raise HTTPException(413, "A PODA Sandbox file may be up to 16 MiB.")
-        return sandbox_files.save(file.filename or "upload.bin", data, unique=True)
+        return sandbox_files.upload(file.filename or "upload.bin", data, direct=True)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 

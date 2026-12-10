@@ -267,26 +267,26 @@ def test_sandbox_raw_upload_and_edit_stay_inside_workspace(client, tmp_path):
 
 def test_sandbox_exports_native_word_and_excel(client):
     import io
-    from poda_app.agent import sandbox_files
+    from poda_app.agent import sandbox_files, tools
 
     docx = pytest.importorskip("docx")
     openpyxl = pytest.importorskip("openpyxl")
-    sandbox_files.save_content("poda-regression.docx", "# Notes\nRésumé")
+    assert tools.execute_direct("sandbox_write",{"path":"poda-regression.docx","content":"# Notes\nRésumé"},approved=True)["result"]["ok"]
     saved = client.get("/agent/sandbox/download/poda-regression.docx")
     assert [paragraph.text for paragraph in docx.Document(io.BytesIO(saved.content)).paragraphs] == ["Notes", "Résumé"]
-    sandbox_files.save_content("poda-regression.xlsx", "name,value\nalpha,=1+1\n")
+    assert tools.execute_direct("sandbox_write",{"path":"poda-regression.xlsx","content":"name,value\nalpha,=1+1\n"},approved=True)["result"]["ok"]
     saved = client.get("/agent/sandbox/download/poda-regression.xlsx")
     book = openpyxl.load_workbook(io.BytesIO(saved.content))
     assert book.active["B2"].data_type == "s" and book.active["B2"].value == "=1+1"
 
 
 def test_chat_routes_revision_of_last_workspace_file_without_folder_grant(client, monkeypatch):
-    from poda_app.agent import sandbox_files
+    from poda_app.agent import sandbox_files, tools
     from poda_app.chat import router as chat_router
     from poda_app.memory import store
 
     filename = "workspace-edit-regression.txt"
-    saved = sandbox_files.save_content(filename, "old text")
+    saved = tools.execute_direct("sandbox_write",{"path":filename,"content":"old text"},approved=True)["result"]["result"]
     session_id = "sandbox-edit-regression"
     store.save_message("assistant", "Here is the file.", session_id=session_id, metadata={"sandbox_file": filename})
     calls = []
@@ -404,7 +404,7 @@ def test_chat_creates_one_verified_zip_instead_of_separate_files(client, monkeyp
     with ZipFile(BytesIO(client.get(f"/agent/sandbox/download/{name}").content)) as zipped:
         assert zipped.testzip() is None
         assert {name: zipped.read(name).decode() for name in zipped.namelist()} == members
-    assert sandbox_files.sandbox_write("bad.zip", '[{"filename":"../escape","content":"x"}]')["ok"] is False
+    assert tools.execute_direct("sandbox_write",{"path":"bad.zip","content":'[{"filename":"../escape","content":"x"}]'},approved=True)["result"]["ok"] is False
 
 
 def test_previous_zip_checkpoint_reports_receipts_and_packs_saved_bytes(client, monkeypatch):

@@ -13,6 +13,9 @@ import tempfile
 import zipfile
 from pathlib import Path
 from threading import RLock
+from contextvars import ContextVar
+from ..brain import provider_dispatch
+from . import receipts
 
 from ..chat.artifact_formats import DOCUMENT_INPUT, render_document
 from ..runtime import config
@@ -21,6 +24,7 @@ from .fs_tools import _fail, _ok
 MAX_BYTES = 16 * 1024 * 1024
 MAX_SOURCE_BYTES = 512 * 1024
 _LOCK = RLock()
+_STORE = ContextVar("sandbox_store",default=None)
 _RESERVED = re.compile(r"^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)", re.I)
 
 
@@ -149,8 +153,19 @@ def _source_path(name: str, digest: str) -> Path:
     return _directory(root(), ".poda-sources") / key
 
 
-def save(name: str, data: bytes, *, expected_sha256: str | None = None, unique: bool = False,
+def _store_bound(name,data,*,expected_sha256=None,unique=False,source=None):
+    key=(name,hashlib.sha256(data).hexdigest(),expected_sha256,unique,source)
+    token=_STORE.set({"key":key,"used":False})
+    try:return _save(name,data,expected_sha256=expected_sha256,unique=unique,source=source)
+    finally:_STORE.reset(token)
+
+
+def _save(name: str, data: bytes, *, expected_sha256: str | None = None, unique: bool = False,
          source: str | None = None) -> dict:
+    claim=_STORE.get()
+    if not claim or claim["used"] or claim["key"]!=(name,hashlib.sha256(data).hexdigest(),expected_sha256,unique,source):
+        raise PermissionError("Workspace write is not bound to an authorized operation")
+    claim["used"]=True
     name = filename(name)
     if len(data) > MAX_BYTES:
         raise ValueError("A PODA Sandbox file may be up to 16 MiB.")
@@ -186,25 +201,52 @@ def save(name: str, data: bytes, *, expected_sha256: str | None = None, unique: 
         return {"filename": path.name, "bytes": len(data), "sha256": digest}
 
 
+def upload(name,data,*,direct=False):
+    request={"path":name,"sha256":hashlib.sha256(data).hexdigest(),"unique":True}
+    if not direct:raise PermissionError("Workspace upload requires an explicit UI operation")
+    with provider_dispatch.dispatch("sandbox.upload",name,request,request,direct=True) as rid:
+        provider_dispatch.require_effect("sandbox.upload",mutating=True)
+        try:result=_store_bound(name,data,unique=True)
+        except (OSError,ValueError) as exc:
+            receipts.close_receipt(rid,"failed",error=str(exc))
+            raise
+        receipts.close_receipt(rid,"succeeded","Read back the uploaded bytes.",detail=json.dumps(result))
+        return result
+
+
+def save(name,data,*,receipt_id=None,message_id=None):
+    provider_dispatch.claim_artifact(receipt_id,{"path":name,"message_id":message_id,"sha256":hashlib.sha256(data).hexdigest()})
+    return _store_bound(name,data,unique=True)
+
+
 def save_content(name: str, content: str, *, encoding: str = "auto",
-                 expected_sha256: str | None = None, unique: bool = False) -> dict:
+                 expected_sha256: str | None = None, unique: bool = False, receipt_id=None) -> dict:
+    source_hash=hashlib.sha256(content.encode()).hexdigest()
+    if receipt_id is not None:
+        if not unique or expected_sha256:raise PermissionError("Rendered response must create a new file")
+        provider_dispatch.claim_artifact(receipt_id,{"path":name,"source_sha256":source_hash,"encoding":encoding})
+    else:
+        def matches(parent):
+            args=parent["args"]
+            return parent["tool"]=="sandbox_write" and not unique and args.get("path")==name and args.get("content")==content and args.get("encoding","auto")==encoding and args.get("expected_sha256")==expected_sha256
+        provider_dispatch.claim_local_effect("workspace_store",{"path":name,"source_sha256":source_hash,"encoding":encoding,"expected_sha256":expected_sha256},matches)
     ext = Path(filename(name)).suffix.lstrip(".").lower()
     if encoding == "base64":
         if len(content) > (MAX_BYTES + 2) // 3 * 4:
             raise ValueError("A PODA Sandbox file may be up to 16 MiB.")
-        return save(name, base64.b64decode(content, validate=True), expected_sha256=expected_sha256, unique=unique)
+        return _store_bound(name, base64.b64decode(content, validate=True), expected_sha256=expected_sha256, unique=unique)
     if encoding != "auto":
         raise ValueError("Use encoding auto or base64.")
     data = content.encode("utf-8")
     if ext == "zip":
         archive = pack_archive(archive_source_entries(content))
-        return save(name, archive, expected_sha256=expected_sha256, unique=unique)
+        return _store_bound(name, archive, expected_sha256=expected_sha256, unique=unique)
     if ext in DOCUMENT_INPUT:
         if not content.strip() or len(data) > MAX_SOURCE_BYTES:
             raise ValueError("A generated document needs between 1 byte and 512 KiB of source text.")
         with _LOCK:
-            return save(name, render_document(ext, content), expected_sha256=expected_sha256, unique=unique, source=content)
-    return save(name, data, expected_sha256=expected_sha256, unique=unique)
+            return _store_bound(name, render_document(ext, content), expected_sha256=expected_sha256, unique=unique, source=content)
+    return _store_bound(name, data, expected_sha256=expected_sha256, unique=unique)
 
 
 def sandbox_list() -> dict:
@@ -238,6 +280,7 @@ def sandbox_read(path: str, offset: int = 0) -> dict:
                    "Read the current PODA Sandbox file and verified its SHA-256.")
 
 
+@provider_dispatch.local_handler("sandbox_write")
 def sandbox_write(path: str, content: str, encoding: str = "auto", expected_sha256: str | None = None) -> dict:
     try:
         return _ok(save_content(path, content, encoding=encoding, expected_sha256=expected_sha256),

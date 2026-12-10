@@ -16,7 +16,7 @@ from . import execution
 HANDLER=ContextVar("brain_registered_handler",default=None)
 OPERATIONS={"mail.action","mail.draft","mail.send","software.run","notion.task_mirror",
             "calendar.create","calendar.update","calendar.archive","calendar.fill_missing",
-            "notion.probe_create","notion.probe_archive","messages.send","messages.delivery","github.publish","desktop.input","desktop.session","desktop.virtualdj","software.install","software.uninstall","software.discover"}
+            "notion.probe_create","notion.probe_archive","messages.send","messages.delivery","github.publish","desktop.input","desktop.session","desktop.virtualdj","software.install","software.uninstall","software.discover","sandbox.upload"}
 EFFECT=ContextVar("brain_provider_effect",default=None)
 WIRE=ContextVar("brain_provider_wire",default=None)
 CALENDAR=ContextVar("brain_calendar_request",default=None)
@@ -201,6 +201,29 @@ def claim_local_effect(stage,payload,validate,*,mutating=True):
             raise PermissionError("Local effect was already claimed; inspect before retrying")
         db.execute("INSERT INTO brain_local_effect_claims VALUES(?,?,?)",(parent["receipt_id"],stage,execution.args_hash(payload)))
     return parent
+
+
+def claim_artifact(receipt_id,args):
+    """A rendered artifact can consume only its exact approved receipt, once."""
+    from ..runtime.db import connect
+    current=execution.ACTIVE.get()
+    with closing(connect()) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        if not current or current.origin!="artifact" or HANDLER.get() is not None:
+            raise PermissionError("Missing rendered artifact scope")
+        reason=execution.validate_scope(db,"sandbox_write",current.session,True,args)
+        if reason:raise PermissionError(reason)
+        row=db.execute("""SELECT c.contract_id,c.session_id,c.tool,c.args_hash,c.state,c.mutating,r.outcome,r.approved_by_user
+            FROM brain_dispatch_contracts c JOIN action_receipts r ON r.id=c.receipt_id WHERE c.receipt_id=?""",(receipt_id,)).fetchone()
+        if not row or tuple(row)!=(current.id,current.session,"sandbox_write",execution.args_hash(args),"dispatched",1,"running",1):
+            raise PermissionError("Artifact receipt does not authorize these bytes")
+        if current.objective:
+            rev=db.execute("""SELECT v.version,o.version,o.state FROM brain_dispatch_revisions v
+                JOIN brain_objectives o ON o.id=? WHERE v.receipt_id=?""",(current.objective,receipt_id)).fetchone()
+            if not rev or rev[0]!=rev[1] or rev[2] not in {"active","blocked"}:raise PermissionError("Artifact objective changed")
+        if db.execute("SELECT 1 FROM brain_local_effect_claims WHERE receipt_id=? AND stage='workspace_store'",(receipt_id,)).fetchone():
+            raise PermissionError("Artifact already claimed")
+        db.execute("INSERT INTO brain_local_effect_claims VALUES(?,?,?)",(receipt_id,"workspace_store",execution.args_hash(args)))
 
 
 def local_handler(tool, *, mutating=True):

@@ -2,7 +2,7 @@
 import json
 from poda_app.chat import router as chat
 from poda_app.memory import store
-from poda_app.agent import sandbox_files
+from poda_app.agent import sandbox_files, tools
 
 
 def events(response):
@@ -28,7 +28,7 @@ def test_capability_question_never_invokes_planner(client,monkeypatch):
 def test_ambiguous_workspace_target_never_executes(client,monkeypatch):
     session="brain-artifact-ambiguity"
     for name in ("brain-first.md","brain-second.md"):
-        sandbox_files.save_content(name,"original")
+        assert tools.execute_direct("sandbox_write",{"path":name,"content":"original"},approved=True)["result"]["ok"]
         store.save_message("assistant","Here is the file.",session_id=session,metadata={"sandbox_file":name})
     def unexpected(*args,**kwargs):raise AssertionError("Ambiguous target reached planner")
     monkeypatch.setattr(chat.orchestrator,"plan",unexpected)

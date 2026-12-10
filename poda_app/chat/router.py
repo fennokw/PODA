@@ -133,7 +133,7 @@ def _materialize_attachment(name: str, source: tuple[str, str] | None, session_i
                 receipts.close_receipt(rid,"blocked","No attachment dispatched",error=reason)
                 return {"error":reason}
             try:
-                saved=sandbox_files.save_content(name,source[0],encoding=source[1],unique=True)
+                saved=sandbox_files.save_content(name,source[0],encoding=source[1],unique=True,receipt_id=rid)
             except (OSError,ValueError,csv.Error,ImportError) as exc:
                 receipts.close_receipt(rid,"failed",error=str(exc))
                 return {"error":f"PODA could not save {name} in PODA Sandbox."}
@@ -1177,7 +1177,7 @@ def save_diagram_image(session_id: str, message_id: str, file: UploadFile):
                     receipts.close_receipt(receipt,"blocked","No handler dispatched",error=reason)
                     raise HTTPException(409,reason)
                 try:
-                    saved=sandbox_files.save("diagram.png",data,unique=True)
+                    saved=sandbox_files.save("diagram.png",data,receipt_id=receipt,message_id=message_id)
                 except (OSError,ValueError) as exc:
                     receipts.close_receipt(receipt,"failed",error=str(exc))
                     raise HTTPException(500,"Could not save the diagram image in PODA Sandbox.") from exc
