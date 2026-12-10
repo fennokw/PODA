@@ -223,13 +223,15 @@ def test_daily_message_scope_revocation_and_final_delivery(client, monkeypatch):
     run_id = 'synthetic-delivery'
     db = connect()
     daily.ensure_tables(db)
-    db.execute("INSERT INTO daily_prompt_runs (id,prompt_id,slot_key,scheduled_for,status) VALUES (?,?,?,?,?)", (run_id, task['id'], 'manual:synthetic', '2026-11-12', 'running'))
+    db.execute("INSERT INTO daily_prompt_runs (id,prompt_id,slot_key,scheduled_for,status,schedule_revision) VALUES (?,?,?,?,?,?)", (run_id, task['id'], 'manual:synthetic', '2026-11-12', 'running',task["updated_at"]))
     db.commit(); db.close()
     try:
         args = {'provider': 'apple', 'conversation_id': 'chat-a', 'text': 'hello'}
         assert permissions.authorize(task['id'], task['updated_at'], 'messages_send', args)[0]
         assert not permissions.authorize(task['id'], task['updated_at'], 'messages_send', {**args, 'conversation_id': 'other'})[0]
         assert not permissions.authorize(task['id'], 'old-revision', 'messages_send', args)[0]
+        daily.save_generation(run_id,'A verified completed result.')
+        daily._deliver_update(run_id, task, 'A verified completed result.')
         daily._deliver_update(run_id, task, 'A verified completed result.')
         assert len(sent) == 1 and 'A verified completed result.' in sent[0][2]
         db=connect(); row=one(db, 'SELECT * FROM daily_prompt_runs WHERE id=?', (run_id,)); db.close()
@@ -238,7 +240,13 @@ def test_daily_message_scope_revocation_and_final_delivery(client, monkeypatch):
         daily._deliver_update(run_id, task, 'Do not send')
         assert len(sent) == 1
         db=connect(); row=one(db, 'SELECT * FROM daily_prompt_runs WHERE id=?', (run_id,)); db.close()
-        assert row['message_delivery_status'] == 'failed'
+        assert row['message_delivery_status'] == 'submitted'
+        revoked=run_id+'-revoked'
+        db=connect(); db.execute("INSERT INTO daily_prompt_runs (id,prompt_id,slot_key,scheduled_for,status,schedule_revision) VALUES (?,?,?,?,?,?)",(revoked,task['id'],revoked,'2026-11-12','running',task['updated_at']));db.commit();db.close()
+        daily.save_generation(revoked,'Do not send')
+        daily._deliver_update(revoked,task,'Do not send')
+        assert len(sent)==1
+        assert daily.run_state(revoked)['message_delivery_status']=='failed'
     finally:
         client.delete('/daily-updates/'+task['id'])
         set_setting(service._KEY, '{}')
@@ -252,12 +260,19 @@ def test_daily_delivery_caps_messages_and_reports_truncation(client, monkeypatch
     statuses=[]
     monkeypatch.setattr(daily, '_message_delivery_status', lambda *args: statuses.append(args))
     monkeypatch.setattr(service, 'send', lambda p,c,t: (sent.append(t) or {'verified': True}))
-    task={'id':'daily','updated_at':'revision','title':'Long update','permissions_json':json.dumps([{'tool':'messages_send','scope':{'provider':'groupme','conversation_id':'42'}}])}
+    monkeypatch.setattr(service,'list_chats',lambda provider:[{'id':'42','name':'Synthetic'}])
+    task=daily.save('Long update','Synthetic prompt',['08:00'],'UTC',permissions=[{'tool':'messages_send','scope':{'provider':'groupme','conversation_id':'42'}}],direct=True)
+    from poda_app.runtime.db import connect
+    from uuid import uuid4
+    run=uuid4().hex
+    db=connect();db.execute("INSERT INTO daily_prompt_runs (id,prompt_id,slot_key,scheduled_for,status,schedule_revision) VALUES (?,?,?,?,?,?)",(run,task['id'],run,'2026-11-12','running',task['updated_at']));db.commit();db.close()
     try:
-        daily._deliver_update('run', task, 'long content ' * 1000)
+        daily.save_generation(run,'long content ' * 1000)
+        daily._deliver_update(run, task, 'long content ' * 1000)
         assert len(sent) == 5 and all(len(s) <= 1000 for s in sent)
         assert 'shortened' in sent[-1] and statuses[-1][1] == 'sent'
     finally:
+        daily.remove(task['id'],direct=True)
         set_setting(service._KEY, '{}')
 
 

@@ -49,6 +49,7 @@ def ensure_tables(conn):
     add_column(conn, "daily_prompt_runs", "schedule_revision", "TEXT")
     add_column(conn, "daily_prompt_runs", "recovery_count", "INTEGER NOT NULL DEFAULT 0")
     add_column(conn, "daily_prompt_runs", "generation_complete", "INTEGER NOT NULL DEFAULT 0")
+    add_column(conn, "daily_prompt_runs", "notification_claimed", "INTEGER NOT NULL DEFAULT 0")
     add_column(conn, "daily_prompts", "calendar_write_target", "TEXT")
     add_column(conn, "daily_prompts", "permissions_json", "TEXT NOT NULL DEFAULT '[]'")
     add_column(conn, "daily_prompts", "mail_account_id", "TEXT")
@@ -251,7 +252,60 @@ def mark(run_id:str,status:str,response:str="",error:str|None=None,notified:bool
     finally: db.close()
 
 
+def _completed_run_matches(db,run_id,task,output):
+    row=one(db,"""SELECT r.status,r.generation_complete,r.response,r.schedule_revision,
+        p.title,p.prompt,p.enabled,p.updated_at,p.permissions_json
+        FROM daily_prompt_runs r JOIN daily_prompts p ON p.id=r.prompt_id
+        WHERE r.id=? AND p.id=?""",(run_id,task["id"]))
+    return bool(row and row["status"]=="running" and row["generation_complete"] and
+                row["response"]==output[:100000] and row["enabled"] and
+                row["schedule_revision"]==row["updated_at"]==task["updated_at"] and
+                row["title"]==task["title"] and row["prompt"]==task["prompt"] and
+                json.loads(row["permissions_json"] or "[]")==json.loads(task.get("permissions_json") or "[]"))
+
+
+def _delivery_live(run_id,task,output):
+    from contextlib import closing
+    with closing(connect()) as db:
+        return _completed_run_matches(db,run_id,task,output)
+
+
+def _claim_completion_effect(run_id,task,output,kind):
+    """Reserve a completed run's exact effect once, before any provider call."""
+    from contextlib import closing
+    with closing(connect()) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        if not _completed_run_matches(db,run_id,task,output):return False
+        if kind=="message":
+            return bool(db.execute("""UPDATE daily_prompt_runs SET message_delivery_status='sending',
+                message_delivery_detail='Delivery started; it will not be automatically retried.'
+                WHERE id=? AND message_delivery_status='not_requested'""",(run_id,)).rowcount)
+        if kind=="notification":
+            return bool(db.execute("UPDATE daily_prompt_runs SET notification_claimed=1 WHERE id=? AND notification_claimed=0",(run_id,)).rowcount)
+        raise ValueError("Unknown completion effect")
+
+
+def notify_run(run_id,task,output):
+    from ..brain import provider_dispatch,unattended
+    from ..agent import receipts
+    if not _claim_completion_effect(run_id,task,output,"notification"):return False
+    title,body=task["title"],output[:190]
+    request={"run_id":run_id,"revision":task["updated_at"],"title":unattended.digest(title),"body":unattended.digest(body)}
+    with provider_dispatch.dispatch("automation.notify",run_id,request,request,direct=True) as rid:
+        if not _delivery_live(run_id,task,output):
+            receipts.close_receipt(rid,"blocked","Automation changed before notification")
+            return False
+        submitted=_notify(title,body)
+        receipts.close_receipt(rid,"unverified" if submitted else "failed",
+            "Local notification process accepted request; visible delivery not verified" if submitted else "Notification unavailable or failed")
+        return submitted
+
+
 def _notify(title:str,body:str)->bool:
+    from ..brain import provider_dispatch,unattended
+    request,effect=provider_dispatch.require_effect("automation.notify",mutating=True)
+    if request!=effect or request.get("title")!=unattended.digest(title) or request.get("body")!=unattended.digest(body):
+        raise PermissionError("Notification differs from bound completed run")
     if platform.system() == "Windows":
         script = r"""
 $ErrorActionPreference = 'Stop'
@@ -335,18 +389,21 @@ def _deliver_update(run_id: str, task: dict[str, Any], output: str) -> None:
         if len(chunks) > 5:
             chunks = chunks[:5]
             chunks[-1] = chunks[-1][:820] + '\n\n[Update shortened. Open PODA for the complete result.]'
-        _message_delivery_status(run_id, 'sending', 'Delivery started; it will not be automatically retried.')
+        if not _claim_completion_effect(run_id,task,output,"message"):return
         submitted = 0
         unverified = False
         for index, chunk in enumerate(chunks):
             content = '[PODA]: ' + (f'({index + 1}/{len(chunks)})\n' if len(chunks) > 1 else '') + chunk
             args = {'provider': provider, 'conversation_id': conversation_id, 'text': content}
+            if not _delivery_live(run_id,task,output):
+                _message_delivery_status(run_id, 'failed', 'Automation revision changed during delivery.')
+                return
             allowed, reason = authorize(task['id'], task['updated_at'], 'messages_send', args)
             if not allowed:
                 _message_delivery_status(run_id, 'failed', f'Stopped after {submitted} of {len(chunks)} messages: {reason}')
                 return
             with messaging.delivery_scope("daily",str(run_id)+":"+str(index),provider,conversation_id,content,
-                                          lambda:authorize(task['id'],task['updated_at'],'messages_send',args)[0]):
+                                          lambda:_delivery_live(run_id,task,output) and authorize(task['id'],task['updated_at'],'messages_send',args)[0]):
                 result=messaging.send(provider,conversation_id,content)
             submitted += 1
             unverified = unverified or not result.get('verified', False)
@@ -533,7 +590,7 @@ async def execute(run_id:str,task:dict[str,Any]):
             await asyncio.to_thread(_deliver_update, run_id, task, output)
             current=next((t for t in await asyncio.to_thread(tasks) if t["id"]==task["id"]),None)
             success=bool(current and current["enabled"] and current["updated_at"]==task["updated_at"] and
-                         await asyncio.to_thread(_notify,task["title"],output[:190]))
+                         await asyncio.to_thread(notify_run,run_id,task,output))
             mark(run_id,"completed",output,notified=success)
             await asyncio.to_thread(checkpoints.prune,run_id)
     except asyncio.CancelledError:
