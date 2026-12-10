@@ -412,6 +412,11 @@ def execute(name: str, args: Any, approved: bool = False, session_id: str | None
     if reason:
         receipt=receipts.close_receipt(rid,"blocked","No handler dispatched",error=reason)
         return {"receipt":receipt,"result":{"ok":False,"result":None,"error":reason,"verification":"not executed"}}
+    from ..brain import unattended
+    reason=unattended.authorize_call(name,clean,spec["mutating"])
+    if reason:
+        receipt=receipts.close_receipt(rid,"blocked","Unattended grant denied",error=reason)
+        return {"receipt":receipt,"result":{"ok":False,"result":None,"error":reason,"verification":"not executed"}}
     from ..daily_updates import checkpoints
     active = checkpoints.ACTIVE.get()
     if active and session_id == "daily-" + active[0]:

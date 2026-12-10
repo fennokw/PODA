@@ -128,15 +128,23 @@ def _guard(cfg, tool, args):
     return True, 'Authorized for this monitored conversation.'
 
 
-def answer(command, cfg):
-    from ...runtime import capability, inference, models
-    from ...agent import orchestrator, tools
-    model = models.registry()['profiles']['balanced']['model']
+def allowed_tools(cfg):
     available = {'notion_agenda'} if cfg.get('agenda', True) else set()
     if cfg.get('calendar'): available.add('notion_calendar_create')
     if cfg.get('calendar_edit'): available.add('notion_calendar_update')
     if cfg.get('calendar') or cfg.get('calendar_edit'): available.update({'notion_agenda', 'notion_query_items'})
     if cfg.get('coding_root'): available.update({'fs_list', 'fs_search', 'fs_read', 'code_context', 'fs_write', 'fs_edit'})
+    return available
+
+
+def answer(command, cfg):
+    from ...runtime import capability, inference, models
+    from ...agent import orchestrator, tools
+    from ...brain.unattended import ACTIVE
+    occurrence=ACTIVE.get()
+    session=occurrence.session if occurrence else ""
+    model = models.registry()['profiles']['balanced']['model']
+    available=allowed_tools(cfg)
     try:
         snapshot = capability.sync_ledger()
         context = f"Local time: {datetime.now().astimezone().isoformat()}. Authorized coding folder: {cfg.get('coding_root') or 'none'}. Never claim a tool action succeeded without evidence."
@@ -148,7 +156,7 @@ def answer(command, cfg):
                               "Authorized mutations execute now without another interactive approval. Use tools, not descriptions of future work. "
                               "For weekly or recurring events, create EVERY requested future occurrence through the stated end date, using timezone-aware dates and checking each result. "
                               "If the series cannot be finished, report the actual completed subset. Do not stop after one occurrence. " + context)
-        plan = orchestrator.plan(command, snapshot, recalled_context=context, profile_model=model, unattended=True,
+        plan = orchestrator.plan(command, snapshot, recalled_context=context, profile_model=model, session_id=session, unattended=True,
                                  allowed_tools=available, unattended_authorizer=lambda n,a: _guard(cfg,n,a),
                                  tool_guard=lambda n,a: _guard(cfg,n,a), execution_context=permission_context, require_tool_attempt=action)
         results = plan.get('executed') or []
@@ -269,7 +277,9 @@ def poll_once():
                 if command is None: continue
                 if not command or len(command) > 2000: continue
                 if not _claim_message(cfg, text, stamp): continue
-                response = answer(command, cfg)
+                from ...brain import unattended
+                with unattended.message("monitor",cfg,item["rowid"],command):
+                    response = answer(command, cfg)
                 if _live(cfg):
                     text=('[PODA]: '+response)[:1000 if cfg['provider']=='groupme' else 4000]
                     with service.delivery_scope("monitor",cfg['revision']+":"+str(item['rowid']),cfg['provider'],cfg['chat_id'],text,lambda:_live(cfg)):

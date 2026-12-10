@@ -420,6 +420,7 @@ async def execute(run_id:str,task:dict[str,Any]):
     session_id="daily-"+run_id
     from . import checkpoints
     token = None
+    authority = None
     try:
         state = await asyncio.to_thread(run_state, run_id)
         if state.get("schedule_revision"):
@@ -444,6 +445,10 @@ async def execute(run_id:str,task:dict[str,Any]):
         # The same chat tools and model are used, but messages never enter
         # chat history, working context, summaries or the Brain graph.
         # Only the explicitly authorized calendar target may be mutated.
+        from ..brain import unattended
+        context=unattended.daily(run_id,task)
+        context.__enter__()
+        authority=context
         req=ChatRequest(message=task["prompt"],session_id=session_id,
                         mode="auto",thinking_level="balanced",use_memory=False)
         result=await run_chat(req,BackgroundRequest(),ephemeral=True,
@@ -472,6 +477,8 @@ async def execute(run_id:str,task:dict[str,Any]):
                 if kind=="proposal":
                     captured.append("\n\n[An action needs approval in the interactive chat and was NOT performed.]")
         await asyncio.wait_for(collect(),timeout=900)
+        authority.__exit__(None,None,None)
+        authority=None
         output="".join(captured).strip()
         if error: mark(run_id,"failed",output,error)
         elif not got_done: mark(run_id,"failed",output,"The response ended before completion; no message was sent")
@@ -488,6 +495,8 @@ async def execute(run_id:str,task:dict[str,Any]):
     except Exception as exc:
         mark(run_id,"failed","".join(captured),f"{type(exc).__name__}: {exc}")
     finally:
+        if authority is not None:
+            authority.__exit__(None,None,None)
         if token is not None:
             checkpoints.ACTIVE.reset(token)
         _RUNNING.discard(run_id)

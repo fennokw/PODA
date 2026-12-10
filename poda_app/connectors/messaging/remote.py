@@ -95,7 +95,10 @@ def _answer(command: str, cfg: dict) -> str:
     from ...runtime import capability, inference, models
     from ...agent import orchestrator
     from ...brain.context import resolve
-    cognition=resolve(command,command,"",use_memory=False,ephemeral=True,classify=False)
+    from ...brain.unattended import ACTIVE
+    occurrence=ACTIVE.get()
+    session=occurrence.session if occurrence else ""
+    cognition=resolve(command,command,session,use_memory=False,ephemeral=True,classify=False)
     snapshot = capability.sync_ledger()
     allowed = {'notion_agenda'}
     if cfg.get('calendar_create'):
@@ -113,7 +116,7 @@ def _answer(command: str, cfg: dict) -> str:
                 created_once = True
             return ok, reason
         plan = orchestrator.plan(command, snapshot, recalled_context=context, profile_model=models.registry()['profiles']['balanced']['model'],
-                                 unattended=True, allowed_tools=allowed,
+                                 session_id=session, unattended=True, allowed_tools=allowed,
                                  unattended_authorizer=authorize,brain_resolution=cognition)
         results = plan.get('executed') or []
         failures = plan.get('flagged') or []
@@ -205,7 +208,9 @@ def poll_once() -> int:
         command = parts[2].strip()
         if not command or len(command) > 2000:
             continue
-        response = _answer(command, cfg)
+        from ...brain import unattended
+        with unattended.message("remote",cfg,item["rowid"],command):
+            response = _answer(command, cfg)
         current = config()
         if current.get('enabled') and current.get('revision') == cfg.get('revision') and service.allowed(provider, cfg['chat_id'], 'write'):
             text=('[PODA]: '+response)[:1000 if provider=='groupme' else 4000]

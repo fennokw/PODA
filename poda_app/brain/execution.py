@@ -75,6 +75,8 @@ def install(db):
     db.execute("INSERT OR IGNORE INTO schema_migrations VALUES('single-brain-proposal-revision-v1',?)",(objectives.now(),))
     from .provider_dispatch import install as install_provider_dispatch
     install_provider_dispatch(db)
+    from .unattended import install as install_unattended
+    install_unattended(db)
     db.execute("INSERT OR IGNORE INTO schema_migrations VALUES('single-brain-contract-enforcement-v1',?)",(objectives.now(),))
     # A deleted verifier invalidates completion, not just its display.
     db.execute("""CREATE TRIGGER IF NOT EXISTS brain_verify_receipt_removed BEFORE DELETE ON action_receipts BEGIN
@@ -253,6 +255,7 @@ class ExecutionContract:
     exact: tuple = ()
     objective_version: int | None = None
     plugin: str | None = None
+    unattended: str | None = None
 
 MODES={"answer","read","mutate","unknown"}
 ORIGINS={"resolved","direct","approved","verification","artifact"}
@@ -279,10 +282,14 @@ def scope(resolution=None,goal=None,session=None):
     if resolution is not None:
         if not isinstance(resolution,Resolution) or resolution.operation_mode not in MODES or not resolution.method:
             raise ValueError("Invalid Brain resolution")
+        from . import unattended
+        occurrence=unattended.ACTIVE.get()
+        if occurrence and (resolution.session_id!=occurrence.session or resolution.original!=occurrence.command or resolution.history_allowed or resolution.objective_id):
+            raise PermissionError("Unattended resolution differs from its authenticated request")
         value=ExecutionContract(uuid.uuid4().hex,session_key(resolution.session_id),resolution.objective_id,
-            resolution.operation_mode,"resolved",resolution.request_id,bool(resolution.unresolved_references),plugin=getattr(resolution.route,"plugin",None))
+            resolution.operation_mode,"resolved",resolution.request_id,bool(resolution.unresolved_references),plugin=getattr(resolution.route,"plugin",None),unattended=occurrence.identity if occurrence else ("unbound" if resolution.unattended else None))
         existing=ACTIVE.get()
-        if existing and existing.origin=="resolved" and (existing.session,existing.objective,existing.mode,existing.request,existing.unresolved,existing.plugin)==(value.session,value.objective,value.mode,value.request,value.unresolved,value.plugin):
+        if existing and existing.origin=="resolved" and (existing.session,existing.objective,existing.mode,existing.request,existing.unresolved,existing.plugin,existing.unattended)==(value.session,value.objective,value.mode,value.request,value.unresolved,value.plugin,value.unattended):
             value=existing
     elif goal and session:
         value=ExecutionContract(uuid.uuid4().hex,session_key(session),goal,"read","verification")
@@ -302,6 +309,8 @@ def direct_scope(tool,args,session=None,goal=None,*,artifact=False):
     parent=ACTIVE.get()
     if artifact and (not parent or parent.origin!="resolved" or parent.session!=session_key(session) or parent.unresolved or tool!="sandbox_write"):
         raise ValueError("Missing resolved artifact request")
+    from .unattended import ACTIVE as unattended_scope
+    if unattended_scope.get():raise ValueError("Unattended requests cannot create direct UI authority")
     if parent and not artifact:raise ValueError("Direct UI scope cannot replace an active cognitive contract")
     if artifact:goal=parent.objective
     value=ExecutionContract(uuid.uuid4().hex,session_key(session),goal,
@@ -432,6 +441,7 @@ def resolved_plan(fn):
             bound.arguments["brain_resolution"]=res
             if "recalled_context" in sig.parameters:
                 bound.arguments["recalled_context"]=(bound.arguments.get("recalled_context") or "")+"\n"+res.prompt(2500)
+        if bound.arguments.get("unattended"):res.unattended=True
         if session_key(res.session_id)!=session_key(session):raise ValueError("Cognitive scope belongs to another session")
         with scope(res):return fn(*bound.args,**bound.kwargs)
     return run
@@ -442,6 +452,7 @@ def bind_proposal(db,pid):
     if not installed(db) or not current or current.origin not in {"resolved","direct"}:raise ValueError("Proposal lacks resolved cognitive contract")
     row=db.execute("SELECT session_id,plan_json FROM agent_proposals WHERE id=?",(pid,)).fetchone()
     if not row or session_key(row[0])!=current.session:raise ValueError("Proposal session mismatch")
+    if current.unattended:raise ValueError("Unattended request cannot create an interactive proposal")
     if current.unresolved:raise ValueError("Unresolved target cannot produce an actionable proposal")
     if current.plugin:
         from ..chat.plugins import authorize
@@ -500,6 +511,9 @@ def validate_scope(db,tool,session,mutating,args=None):
     if not installed(db):return "Brain execution contract schema unavailable."
     if not isinstance(current,ExecutionContract) or current.origin not in ORIGINS or current.mode not in MODES:return "Missing validated cognitive execution contract."
     if current.session!=session_key(session):return "Cognitive contract belongs to a different session."
+    from . import unattended
+    reason=unattended.validate(db,current,tool,args or {},mutating)
+    if reason:return reason
     if current.plugin:
         from ..chat.plugins import authorize
         permitted,reason=authorize(current.plugin,tool,args or {})
@@ -580,6 +594,9 @@ def check_dispatch(db,rid,tool,mutating,args=None):
 def before_dispatch(db,rid,tool,mutating,args=None):
     """Atomic claim immediately before the handler, after independent security checks."""
     reason=check_dispatch(db,rid,tool,mutating,args)
+    if reason:return reason
+    from . import unattended
+    reason=unattended.claim(db,rid,ACTIVE.get(),tool,args or {},mutating)
     if reason:return reason
     if db.execute("UPDATE brain_dispatch_contracts SET state='dispatched' WHERE receipt_id=? AND state='prepared'",(rid,)).rowcount!=1:
         return "Dispatch already claimed."

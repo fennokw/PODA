@@ -224,6 +224,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
     if cognition is None:
         cognition = await asyncio.to_thread(brain_context.resolve, req.message, task_message, session_id,
             use_memory=req.use_memory and not exact_task_command, ephemeral=ephemeral, zone=unattended_timezone, classify=not bool(req.practice or previous_proposal or exact_task_command))
+    if ephemeral:cognition.unattended=True
     refresh_hint=resume_hint if (resume_hint or {}).get("refresh_only") else ((previous_proposal or {}).get("plan") or {}).get("brain_refresh")
     if refresh_hint:
         cognition.refresh_only=True

@@ -105,6 +105,7 @@ class Resolution:
     artifact_event: str | None = None
     artifact_name: str | None = None
     model_profile: dict = field(default_factory=dict)
+    unattended: bool = False
 
     def recall(self, provider, limit=12, **options):
         """Use this resolution's exact evidence as semantic activation seeds.
