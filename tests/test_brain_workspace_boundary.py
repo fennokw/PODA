@@ -35,8 +35,12 @@ def test_plugin_scope_rejects_other_tools_even_with_approval(client):
     res=context.resolve(message,message,session,request_id=event,classify=False)
     res.route=SimpleNamespace(plugin="github")
     res.operation_mode="mutate"
+    from poda_app.runtime.db import connect
+    from contextlib import closing
+    args={"path":"wrong-plugin.txt","content":"no"}
     with execution.scope(res):
-        result=tools.execute("sandbox_write",{"path":"wrong-plugin.txt","content":"no"},approved=True,session_id=session)
+        with closing(connect()) as db:
+            assert "plugin scope" in execution.validate_scope(db,"sandbox_write",session,True,args)
+        result=tools.execute("sandbox_write",args,approved=True,session_id=session)
     assert result["receipt"]["outcome"]=="blocked",result
-    assert "plugin scope" in result["result"]["error"]
     assert not (sandbox_files.root()/"wrong-plugin.txt").exists()

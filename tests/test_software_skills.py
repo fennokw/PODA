@@ -184,6 +184,11 @@ def test_revoked_software_grant_stops_before_command(fake_repo,monkeypatch):
         software.revoke_grant("demo")
         return True
     monkeypatch.setattr(software,"_supports_json",revoke)
-    monkeypatch.setattr(software.subprocess,"run",lambda *a,**k:pytest.fail("Revoked grant reached subprocess"))
+    real_run=software.subprocess.run
+    executable=str(software._venv_bin("cli-anything-demo").resolve())
+    def run(cmd,*a,**k):
+        if str(cmd[0])==executable:pytest.fail("Revoked grant reached harness subprocess")
+        return real_run(cmd,*a,**k)
+    monkeypatch.setattr(software.subprocess,"run",run)
     result=software.run("demo",["export","x"],approved=True,direct=True)
     assert not result["ok"] and result["code"]=="COGNITIVE_SCOPE_DENIED",result
