@@ -128,7 +128,7 @@ def test_repository_map_respects_grant_and_skips_generated_files(client, tmp_fol
         grants.revoke_grant(grant["id"])
 
 
-def test_github_publish_uses_atomic_tree_and_checks_readback(monkeypatch):
+def test_github_publish_uses_atomic_tree_and_checks_readback(client, monkeypatch):
     from poda_app.agent import tools
     from poda_app.connectors.github import service as github
     repo = "example/project"
@@ -136,6 +136,9 @@ def test_github_publish_uses_atomic_tree_and_checks_readback(monkeypatch):
     calls = []
 
     def request(target, path="", method="GET", payload=None, **kw):
+        if method != "GET":
+            from poda_app.brain.provider_dispatch import consume_wire
+            consume_wire("github", method, target + path, payload)
         assert target == repo
         calls.append((method, path, payload))
         match (method, path.split("?")[0]):
@@ -145,25 +148,35 @@ def test_github_publish_uses_atomic_tree_and_checks_readback(monkeypatch):
             case ("POST", "/git/trees"):
                 assert payload["tree"][0]["mode"] == "100755"
                 return {"sha": new_tree}
+            case ("GET", p) if p == "/git/trees/" + new_tree:
+                return {"sha": new_tree, "tree": [{"path":"start.sh","mode":"100755","sha":github._blob_sha("echo hello\n")}], "truncated":False}
+            case ("GET", p) if p == "/git/commits/" + head:
+                return {"sha": head, "tree": {"sha":new_tree}, "parents":[{"sha":commit}], "message":"Fix startup"}
             case ("POST", "/git/commits"):
                 assert payload["parents"] == [commit] and payload["tree"] == new_tree
                 return {"sha": head}
             case ("POST", "/git/refs"):
                 assert payload == {"ref": "refs/heads/poda/test", "sha": head}
                 return {}
+            case ("GET", "/git/ref/heads/poda/test"):
+                return {"ref":"refs/heads/poda/test","object":{"sha":head}}
             case ("GET", "/pulls"): return []
             case ("POST", "/pulls"):
                 assert payload["draft"] is True
                 return {"number": 42}
             case ("GET", "/pulls/42"):
-                return {"head": {"sha": head}, "base": {"ref": "main"}, "draft": True,
+                return {"number":42,"state":"open","title":"Fix startup","head":{"sha":head,"ref":"poda/test","repo":{"full_name":repo}}, "base":{"ref":"main","repo":{"full_name":repo}}, "draft": True,
                         "html_url": "https://github.com/example/project/pull/42"}
         raise AssertionError(calls)
 
     monkeypatch.setattr(github, "_request", request)
+    monkeypatch.setattr(github, "status", lambda: {"repo":repo,"write":True})
+    monkeypatch.setattr(github.egress, "offline_mode", lambda:False)
     args = tools.validate_args("github_publish_patch", {"repo": repo, "base": "main", "expected_base": commit,
               "branch": "poda/test", "title": "Fix startup", "changes": [{"path": "start.sh", "content": "echo hello\n"}]})
-    result = github.publish(**args)
+    run = tools.execute_direct("github_publish_patch", args, approved=True)
+    assert run["receipt"]["outcome"] == "succeeded", run
+    result = run["result"]
     assert result["result"]["commit"] == head and result["result"]["draft"]
 
 
@@ -182,7 +195,7 @@ def test_public_reader_rejects_local_or_mixed_addresses(monkeypatch):
 
 def test_git_worktree_isolated_and_read_back(client, tmp_folder, monkeypatch):
     import subprocess
-    from poda_app.agent import exec_tools, grants, repository
+    from poda_app.agent import exec_tools, grants, repository, tools
 
     root = tmp_folder / "project"
     root.mkdir()
@@ -201,9 +214,10 @@ def test_git_worktree_isolated_and_read_back(client, tmp_folder, monkeypatch):
     monkeypatch.setattr(exec_tools, "_run", run)
     try:
         target = tmp_folder / "chat-worktree"
-        result = repository.isolated_worktree(str(root), str(target), sha)
+        args = {"root":str(root),"destination":str(target),"base_sha":sha}
+        result = tools.execute_direct("repository_worktree", args, approved=True)["result"]
         assert result["result"]["base_sha"] == sha
-        assert repository.isolated_worktree(str(root), str(target), sha) == result
+        assert tools.execute_direct("repository_worktree", args, approved=True)["result"] == result
         (target / "app.py").write_text("print(2)\n")
         assert (root / "app.py").read_text() == "print(1)\n"
         assert "+print(2)" in repository.git_state(str(target))["result"]["diff"]

@@ -14,6 +14,7 @@ from typing import Any
 
 from ..runtime import config
 from . import grants
+from ..brain.provider_dispatch import local_handler
 
 MAX_WRITE_BYTES = 2 * 1024 * 1024
 MAX_EDIT_BYTES = 500 * 1024
@@ -173,6 +174,7 @@ def fs_search(root: str, pattern: str, glob: str = "**/*", max_results: int = 20
     return _ok({"root": str(base), "pattern": pattern, "scanned_files": scanned, "hits": hits, "truncated": False}, f"{len(hits)} hits across {scanned} files")
 
 
+@local_handler("fs_write")
 def fs_write(path: str, content: str, overwrite: bool = False) -> dict[str, Any]:
     try:
         target, grant = grants.resolve(path, "write")
@@ -203,6 +205,7 @@ def fs_write(path: str, content: str, overwrite: bool = False) -> dict[str, Any]
                f"wrote {len(data)} bytes and read back identical content; sha256 {_sha(readback)[:12]}")
 
 
+@local_handler("fs_edit")
 def fs_edit(path: str, expected_sha256: str, old_text: str, new_text: str, replace_all: bool = False) -> dict[str, Any]:
     try:
         target, grant = grants.resolve(path, "write")
@@ -243,6 +246,7 @@ def fs_edit(path: str, expected_sha256: str, old_text: str, new_text: str, repla
                f"replaced {count if replace_all else 1} occurrence(s); readback sha256 {_sha(readback)[:12]}")
 
 
+@local_handler("fs_move")
 def fs_move(src: str, dst: str) -> dict[str, Any]:
     try:
         source, g1 = grants.resolve(src, "write")
@@ -261,9 +265,12 @@ def fs_move(src: str, dst: str) -> dict[str, Any]:
         return _fail(str(exc))
     except OSError as exc:
         return _fail(f"Move failed: {exc}")
-    return _ok({"from": str(source), "to": str(dest)}, f"moved; destination exists={dest.exists()} source exists={source.exists()}")
+    if source.exists() or not dest.exists():
+        return _fail("Move readback did not match", "Move outcome uncertain; inspect before retrying")
+    return _ok({"from": str(source), "to": str(dest)}, "Moved; destination exists and source is absent.")
 
 
+@local_handler("fs_trash")
 def fs_trash(path: str) -> dict[str, Any]:
     """Move one regular file to the user's Trash, never permanently unlink it."""
     import sys

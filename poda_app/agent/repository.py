@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 from . import code_context, grants
+from ..brain.provider_dispatch import local_handler
 
 SKIP = {".git", ".hg", ".svn", ".venv", "venv", "node_modules", "__pycache__",
         "dist", "build", "vendor", "target", ".next", ".cache"}
@@ -90,6 +91,7 @@ def _output(result: dict) -> str:
     return result["result"]["stdout"].strip()
 
 
+@local_handler("repository_worktree")
 def isolated_worktree(root: str, destination: str, base_sha: str) -> dict:
     """Create and read back a detached worktree under the same approved grant."""
     if not re.fullmatch(r"[0-9a-f]{40}", base_sha):

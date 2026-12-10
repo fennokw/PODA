@@ -48,7 +48,7 @@ def test_path_traversal_and_symlink_escape_refused(granted, tmp_path):
     link.symlink_to(outside)
     res = fs_tools.fs_read(str(link))
     assert res["ok"] is False and "No active grant" in res["error"]
-    assert fs_tools.fs_write(str(folder / ".." / "escape.txt"), "x")["ok"] is False
+    assert tools.execute_direct("fs_write", {"path":str(folder / ".." / "escape.txt"),"content":"x"}, approved=True)["result"]["ok"] is False
     assert not (tmp_path / "escape.txt").exists()
 
 
@@ -77,11 +77,13 @@ def test_edit_hash_validation(granted):
     f = folder / "code.py"
     f.write_text("def f():\n    return 1\n")
     sha = fs_tools.fs_read(str(f))["result"]["sha256"]
-    stale = fs_tools.fs_edit(str(f), "deadbeef", "return 1", "return 2")
+    def edit(sha, old, new):
+        return tools.execute_direct("fs_edit", {"path":str(f),"expected_sha256":sha,"old_text":old,"new_text":new}, approved=True)["result"]
+    stale = edit("deadbeef", "return 1", "return 2")
     assert stale["ok"] is False and "Stale hash" in stale["error"] and f.read_text() == "def f():\n    return 1\n"
-    good = fs_tools.fs_edit(str(f), sha, "return 1", "return 2")
+    good = edit(sha, "return 1", "return 2")
     assert good["ok"] and f.read_text() == "def f():\n    return 2\n"
-    ambiguous = fs_tools.fs_edit(str(f), good["result"]["sha256"], "\n", "\n\n")
+    ambiguous = edit(good["result"]["sha256"], "\n", "\n\n")
     assert ambiguous["ok"] is False and "matches" in ambiguous["error"]
 
 
@@ -96,23 +98,25 @@ def test_run_python_real_exit_code_and_bounded_output(granted, monkeypatch):
     res = out["result"]["result"]
     assert res["exit_code"] == 3 and out["receipt"]["outcome"] == "failed"
     assert len(res["stdout"]) <= exec_tools.MAX_OUTPUT and res["stdout_truncated"] is True
-    ok = exec_tools.run_python(str(folder), code="print('hi')")
+    ok = tools.execute_direct("run_python", {"cwd":str(folder),"code":"print('hi')"}, approved=True)["result"]
     assert ok["ok"] and ok["result"]["exit_code"] == 0 and "hi" in ok["result"]["stdout"]
     assert "PODA_DATA_DIR" not in exec_tools._scrubbed_env(folder)
 
 
 def test_execute_requires_execute_grant(read_only):
     folder, _ = read_only
-    out = exec_tools.run_python(str(folder), code="print(1)")
-    assert out["ok"] is False and "No active grant" in out["error"]
+    out = tools.execute_direct("run_python", {"cwd":str(folder),"code":"print(1)"}, approved=True)
+    assert out["receipt"]["outcome"] == "blocked" and out["result"]["ok"] is False
+    with pytest.raises(PermissionError):
+        grants.resolve(str(folder), "execute")
     assert tools.availability()["run_python"]["available"] is False
 
 
 def test_revocation_blocks_immediately(tmp_folder):
     g = grants.add_grant(str(tmp_folder), "edit", "temp")
-    assert fs_tools.fs_write(str(tmp_folder / "one.txt"), "1")["ok"]
+    assert tools.execute_direct("fs_write", {"path":str(tmp_folder / "one.txt"),"content":"1"}, approved=True)["result"]["ok"]
     grants.revoke_grant(g["id"])
-    out = fs_tools.fs_write(str(tmp_folder / "two.txt"), "2")
+    out = tools.execute_direct("fs_write", {"path":str(tmp_folder / "two.txt"),"content":"2"}, approved=True)["result"]
     assert out["ok"] is False and not (tmp_folder / "two.txt").exists()
     assert grants.filesystem_capability()["general_user_file_read"] is False
 
@@ -198,8 +202,8 @@ def test_exact_file_grant_accepts_quoted_url_and_excludes_neighbors(client, tmp_
         assert read["result"]["content"] == "before"
         assert not fs_tools.fs_read(str(neighbor))["ok"]
         assert not fs_tools.fs_list(str(tmp_folder))["ok"]
-        assert not fs_tools.fs_write(str(tmp_folder / "new.txt"), "new")["ok"]
-        edited = fs_tools.fs_edit(str(target), read["result"]["sha256"], "before", "after")
+        assert not tools.execute_direct("fs_write", {"path":str(tmp_folder / "new.txt"),"content":"new"}, approved=True)["result"]["ok"]
+        edited = tools.execute_direct("fs_edit", {"path":str(target),"expected_sha256":read["result"]["sha256"],"old_text":"before","new_text":"after"}, approved=True)["result"]
         assert edited["ok"] and target.read_text() == "after"
         assert Path(edited["result"]["backup"]).parent != tmp_folder
         assert set(tmp_folder.iterdir()) == {target, neighbor}
@@ -217,3 +221,13 @@ def test_grant_reports_missing_path_separately_from_permission_denied(client, tm
         patch.setattr(grants.os, "scandir", deny_scandir)
         with pytest.raises(ValueError, match="PODA cannot read"):
             grants.add_grant(str(tmp_folder), "read")
+
+
+def test_raw_mutations_refused_even_with_independent_grant(granted):
+    folder, _ = granted
+    target = folder / "unbound.txt"
+    with pytest.raises(PermissionError):
+        fs_tools.fs_write(str(target), "unreviewed")
+    with pytest.raises(PermissionError):
+        exec_tools.run_python(str(folder), code="print(1)")
+    assert not target.exists()

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from . import grants, sandbox
+from ..brain.provider_dispatch import local_handler
 
 MAX_TIMEOUT = 120
 MAX_OUTPUT = 64 * 1024
@@ -89,6 +90,7 @@ def _run(cmd: list[str], cwd: Path, timeout: int) -> dict[str, Any]:
     return {"ok": proc.returncode == 0, "result": result, "error": None if proc.returncode == 0 else f"exit code {proc.returncode}", "verification": verification}
 
 
+@local_handler("run_python")
 def run_python(cwd: str, path: str | None = None, code: str | None = None, args: list[str] | None = None, timeout: int = 60) -> dict[str, Any]:
     try:
         workdir, grant = grants.resolve(cwd, "execute")
@@ -116,6 +118,7 @@ def run_python(cwd: str, path: str | None = None, code: str | None = None, args:
     return _fail("Provide either path or code")
 
 
+@local_handler("run_tests")
 def run_tests(cwd: str, args: list[str] | None = None, timeout: int = 120) -> dict[str, Any]:
     try:
         workdir, grant = grants.resolve(cwd, "execute")
@@ -128,6 +131,7 @@ def run_tests(cwd: str, args: list[str] | None = None, timeout: int = 120) -> di
     return _run([_python_for(workdir), "-m", "pytest", *safe_args], workdir, timeout)
 
 
+@local_handler("run_npm_script")
 def run_npm_script(cwd: str, script: str, timeout: int = 120) -> dict[str, Any]:
     """Run one exact existing package script with the normal execution isolation."""
     import json

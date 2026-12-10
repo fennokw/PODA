@@ -118,7 +118,8 @@ def _tool_for(operation,request):
     if operation in OPERATIONS:return operation.replace(".","_")
     raise PermissionError("Unknown provider operation")
 
-def require_parent(db,operation,request,mutating):
+def require_live_handler(db,mutating):
+    """Validate the durable dispatch at the actual handler boundary, not only at planning."""
     parent=HANDLER.get()
     current=execution.ACTIVE.get()
     if not parent or not current or parent["contract_id"]!=current.id or parent["session"]!=current.session:
@@ -139,9 +140,41 @@ def require_parent(db,operation,request,mutating):
         goal=db.execute("SELECT state FROM brain_objectives WHERE id=?",(current.objective,)).fetchone()
         if not goal or goal[0] in progress.TERMINAL or (mutating and (goal[0]=="paused" or execution.blockers(db,current.objective))):
             raise PermissionError("Provider objective is no longer executable")
+    return parent
+
+
+def require_parent(db,operation,request,mutating):
+    parent=require_live_handler(db,mutating)
     if not _expected(db,parent,operation,request):
         raise PermissionError("Provider operation does not match the exact reviewed parent")
     return parent
+
+def local_handler(tool, *, mutating=True):
+    """One-use exact argument fence for registered local tool entry points.
+    
+    Independent filesystem/execute/OS grants are still checked by each tool.
+    A handler cannot manufacture a direct approval or call another tool.
+    """
+    def decorate(fn):
+        sig=signature(fn)
+        @wraps(fn)
+        def run(*args,**kwargs):
+            from ..runtime.db import connect
+            supplied=sig.bind(*args,**kwargs)
+            supplied.apply_defaults()
+            with closing(connect()) as db:
+                parent=require_live_handler(db,mutating)
+                if parent["tool"]!=tool or parent.get("local_used"):
+                    raise PermissionError("Local tool has no unused matching cognitive receipt")
+                expected=sig.bind(**parent["args"])
+                expected.apply_defaults()
+                if execution.canonical(dict(supplied.arguments))!=execution.canonical(dict(expected.arguments)):
+                    raise PermissionError("Local tool arguments differ from reviewed operation")
+                parent["local_used"]=True
+            return fn(*args,**kwargs)
+        return run
+    return decorate
+
 
 def bind(db,rid,tool,session,mutating,args,binding):
     current=execution.ACTIVE.get()
