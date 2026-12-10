@@ -114,7 +114,20 @@ def get_item(item_id: str) -> dict[str, Any] | None:
     return {**found[0], "estimate": estimate(found[0])} if found else None
 
 
-def save_item(data: dict[str, Any], item_id: str | None = None) -> dict[str, Any]:
+def save_item(data: dict[str, Any], item_id: str | None = None, *, direct=False) -> dict[str, Any]:
+    from ..brain.records import operation
+    def matches(parent):
+        p=parent["args"]
+        if parent["tool"]=="workload_add":
+            return item_id is None and data=={k:p.get(k,v) for k,v in {
+                "title":None,"description":"","project":"","category":"general","difficulty":5,
+                "importance":5,"deadline":None,"user_minutes":None}.items()}
+        return parent["tool"]=="workload_update" and item_id==p.get("item_id") and data=={k:v for k,v in p.items() if k!="item_id" and v is not None}
+    with operation("records.workload_save",{"id":item_id,"data":data},direct=direct,validate=matches):
+        return _save_item(data,item_id)
+
+
+def _save_item(data, item_id=None):
     existing = get_item(item_id) if item_id else None
     if item_id and not existing:
         raise KeyError("work item not found")
@@ -148,16 +161,26 @@ def save_item(data: dict[str, Any], item_id: str | None = None) -> dict[str, Any
         conn.commit()
     finally:
         conn.close()
-    return get_item(item_id) or {}
+    stored=get_item(item_id)
+    if not stored or any(stored.get(k)!=v for k,v in clean.items()):
+        raise RuntimeError("Work item readback differs from normalized update")
+    return stored
 
 
-def delete_item(item_id: str) -> bool:
+def delete_item(item_id: str,*,direct=False) -> bool:
+    from ..brain.records import operation
+    with operation("records.workload_delete",{"id":item_id},direct=direct):
+        return _delete_item(item_id)
+
+
+def _delete_item(item_id):
     conn = connect()
     try:
         ensure_tables(conn)
         conn.execute("DELETE FROM workload_calibration WHERE item_id=?", (item_id,))
         cursor = conn.execute("DELETE FROM workload_items WHERE id=?", (item_id,))
         conn.commit()
+        if conn.execute("SELECT 1 FROM workload_items WHERE id=?",(item_id,)).fetchone():raise RuntimeError("Work item deletion readback failed")
         return bool(cursor.rowcount)
     finally:
         conn.close()

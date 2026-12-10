@@ -71,7 +71,7 @@ def test_checkpoint_replays_exact_completed_write_but_blocks_new_and_uncertain_w
 
 def test_resume_preserves_finished_generation_and_never_resends_uncertain_delivery(client,monkeypatch):
     from poda_app.chat import router as chat
-    task=daily.save("Recovery fixture", "Summarize synthetic data", ["08:00"], "UTC")
+    task=daily.save("Recovery fixture", "Summarize synthetic data", ["08:00"], "UTC",direct=True)
     run=str(uuid4())
     now=datetime.now(timezone.utc).isoformat()
     with closing(connect()) as db, db:
@@ -97,7 +97,7 @@ def test_resume_preserves_finished_generation_and_never_resends_uncertain_delive
         with pytest.raises(ValueError):
             daily.claim_resume(run)
     finally:
-        daily.remove(task["id"])
+        daily.remove(task["id"],direct=True)
 
 
 def test_skill_evaluation_compares_same_model_and_mock_tools_without_enabling(client,monkeypatch):

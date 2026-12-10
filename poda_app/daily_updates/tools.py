@@ -11,6 +11,9 @@ def list_daily_updates() -> dict[str,Any]:
                          for r in service.history(12)]},
           "error":None,"verification":f"read {len(items)} local daily schedules"}
 
+from ..brain.provider_dispatch import local_handler
+
+@local_handler("daily_updates_create")
 def create_daily_update(title:str,prompt:str,times:list[str],timezone:str,enabled:bool=True)->dict[str,Any]:
     try:
         saved=service.save(title,prompt,times,timezone,enabled)

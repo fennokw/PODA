@@ -185,9 +185,19 @@ def update_task(project_id, task_id, changes, *, direct=False):
                 if target and not tracked.keys() & {"goal_target", "goal_current"}:
                     tracked["goal_current"] = target if progress == 100 else min(target - 1, (target * progress + 50) // 100)
             dirty = {k: v for k, v in local.items() if task[k] != v}
-            if dirty:
-                workload.save_item(dirty, task_id)
-            save_details(db, task_id, tracked)
+            from ..brain.records import operation
+            def matches(parent):
+                p=parent["args"]
+                expected={k:v for k,v in p.items() if k in {"progress","goal_current","deadline","event_id"} and v is not None}
+                actual={k:v for k,v in changes.items() if k!="calendar_scope"}
+                return parent["tool"]=="project_task_update" and p.get("project_id")==project_id and p.get("task_id")==task_id and actual==expected
+            with operation("records.project_task",{"project_id":project_id,"task_id":task_id,"changes":changes},direct=direct,validate=matches):
+                if dirty:
+                    workload._save_item(dirty,task_id)
+                save_details(db,task_id,tracked)
+                stored=get_task(db,project_id,task_id)
+                if any(stored.get(k)!=v for k,v in dirty.items()) or any(details(db,task_id).get(k)!=v for k,v in tracked.items()):
+                    raise RuntimeError("Project task readback differs from requested update")
             schedule_changed = dirty.keys() & {"deadline", "title", "status"} or "scheduled" in tracked
             if (tracked.get("scheduled") or tracking.get("scheduled")) and (schedule_changed or tracking.get("calendar_error")):
                 schedule.sync(db, task_id, direct=direct)
@@ -212,11 +222,16 @@ def refresh_task(project_id, task_id, retry=False, *, direct=False):
                 except Exception as exc:
                     return {**task_view(db, project_id, task_id), "link_warning": str(exc)}
                 if event["start"] != task["deadline"]:
-                    workload.save_item({"deadline": event["start"]}, task_id)
+                    from ..brain.records import operation
+                    with operation("records.project_refresh",{"project_id":project_id,"task_id":task_id,"event_id":tracking["event_id"],"deadline":event["start"]},direct=True):
+                        workload._save_item({"deadline": event["start"]},task_id)
                     if not retry and tracking.get("calendar_page"):
                         save_details(db,task_id,{"calendar_error":"Linked event changed; review and retry calendar mirror."})
                 if event["title"] != tracking["event_title"]:
-                    save_details(db, task_id, {"event_title": event["title"]})
+                    from ..brain.records import operation
+                    with operation("records.project_refresh",{"project_id":project_id,"task_id":task_id,"event_id":tracking["event_id"],"event_title":event["title"]},direct=True):
+                        save_details(db,task_id,{"event_title":event["title"]})
+                        if details(db,task_id).get("event_title")!=event["title"]:raise RuntimeError("Linked event title readback failed")
             if retry and tracking.get("scheduled"):
                 schedule.sync(db, task_id, direct=direct)
             return task_view(db, project_id, task_id)

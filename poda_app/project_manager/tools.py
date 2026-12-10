@@ -62,6 +62,9 @@ TOOLS = {
     },
 }
 
+from ..brain.provider_dispatch import local_handler
+
+@local_handler("project_task_update")
 def update_task(project_id, task_id, progress=None, goal_current=None, deadline=None, event_id=None):
     from . import folders
     from ..connectors.calendar import service as calendar
@@ -98,6 +101,7 @@ TOOLS["project_task_update"] = {
 }
 
 
+@local_handler("project_checklist_confirm")
 def confirm_checklist(session_id,task_id,revision,item_id):
     from . import checklists,folders
     from contextlib import closing

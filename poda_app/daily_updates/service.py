@@ -89,7 +89,20 @@ def tasks() -> list[dict[str,Any]]:
 
 def save(title:str,prompt:str,times:list[str],timezone_name:str,enabled:bool=True,id:str|None=None,
          permissions:list[dict[str,Any]]|None=None, mail_account_id:str|None=None,
-         mail_account_ids:list[str]|None=None) -> dict[str,Any]:
+         mail_account_ids:list[str]|None=None, *, direct=False) -> dict[str,Any]:
+    from ..brain.records import operation
+    request={"id":id,"title":title,"prompt":prompt,"times":times,"timezone":timezone_name,"enabled":enabled,
+             "permissions":permissions or [],"mail_account_id":mail_account_id,"mail_account_ids":mail_account_ids}
+    def matches(parent):
+        p=parent["args"]
+        return parent["tool"]=="daily_updates_create" and request=={
+            "id":None,"title":p["title"],"prompt":p["prompt"],"times":p["times"],"timezone":p["timezone"],
+            "enabled":p.get("enabled",True),"permissions":[],"mail_account_id":None,"mail_account_ids":None}
+    with operation("records.daily_save",request,direct=direct,validate=matches):
+        return _save(title,prompt,times,timezone_name,enabled,id,permissions,mail_account_id,mail_account_ids)
+
+
+def _save(title,prompt,times,timezone_name,enabled,id,permissions,mail_account_id,mail_account_ids):
     title=title.strip()
     prompt=prompt.strip()
     if not 1 <= len(title) <= 120 or not 1 <= len(prompt) <= 12000:
@@ -126,17 +139,27 @@ def save(title:str,prompt:str,times:list[str],timezone_name:str,enabled:bool=Tru
                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
                        (id,title,prompt,json.dumps(clean),tz,int(bool(enabled)),stamp,stamp,None,json.dumps(authorized),selected_accounts[0] if selected_accounts else None,json.dumps(selected_accounts)))
         db.commit()
-        return {**one(db,"SELECT * FROM daily_prompts WHERE id=?",(id,)), "times":clean,"enabled":bool(enabled),"mail_account_ids":selected_accounts}
+        stored=one(db,"SELECT * FROM daily_prompts WHERE id=?",(id,))
+        if not stored or (stored["title"],stored["prompt"],json.loads(stored["times_json"]),stored["timezone"],bool(stored["enabled"]),json.loads(stored["permissions_json"]),json.loads(stored["mail_account_ids_json"]))!=(title,prompt,clean,tz,bool(enabled),authorized,selected_accounts):
+            raise RuntimeError("Daily schedule readback differs from requested fields")
+        return {**stored,"times":clean,"enabled":bool(enabled),"mail_account_ids":selected_accounts}
     finally: db.close()
 
 
-def remove(id:str) -> bool:
+def remove(id:str,*,direct=False) -> bool:
+    from ..brain.records import operation
+    with operation("records.daily_remove",{"id":id},direct=direct):
+        return _remove(id)
+
+
+def _remove(id):
     db=connect()
     try:
         ensure_tables(db)
         # History is preserved for auditing after a schedule is removed.
         removed=db.execute("DELETE FROM daily_prompts WHERE id=?",(id,)).rowcount
         db.commit()
+        if one(db,"SELECT id FROM daily_prompts WHERE id=?",(id,)):raise RuntimeError("Schedule removal readback failed")
         return bool(removed)
     finally:db.close()
 

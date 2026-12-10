@@ -279,10 +279,10 @@ def test_daily_only_delivers_after_completed_stream(client, monkeypatch):
         result.body_iterator=result.body_iterator()
         return result
     monkeypatch.setattr(chat_router, 'run_chat', fake_run)
-    task={'id':'synthetic-task','title':'Test','prompt':'test','timezone':'UTC','updated_at':'rev','mail_account_ids_json':'[]'}
+    task=daily.save("Test","test",["08:00"],"UTC",direct=True)
     db=connect();daily.ensure_tables(db)
     for run in ('finished', 'interrupted'):
-        db.execute("INSERT INTO daily_prompt_runs (id,prompt_id,slot_key,scheduled_for,status) VALUES (?,?,?,?,?)",(run,task['id'],run,'2026-11-12','queued'))
+        db.execute("INSERT INTO daily_prompt_runs (id,prompt_id,slot_key,scheduled_for,status,schedule_revision) VALUES (?,?,?,?,?,?)",(run,task['id'],run,'2026-11-12','queued',task["updated_at"]))
     db.commit();db.close()
     frames.extend(['event: token\ndata: {"token":"final result"}\n\n', 'event: done\ndata: {}\n\n'])
     asyncio.run(daily.execute('finished',task))
@@ -291,6 +291,7 @@ def test_daily_only_delivers_after_completed_stream(client, monkeypatch):
     asyncio.run(daily.execute('interrupted',task))
     assert output == ['final result']
     assert next(r for r in daily.history(300) if r['id']=='interrupted')['status'] == 'failed'
+    daily.remove(task["id"],direct=True)
 
 
 def test_all_chat_grants_and_contact_search(client, monkeypatch):

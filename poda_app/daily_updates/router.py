@@ -25,7 +25,7 @@ class DailyPrompt(BaseModel):
 def _save(data:DailyPrompt,id:str|None=None):
     try:return service.save(data.title,data.prompt,data.times,data.timezone,data.enabled,id,
                             permissions=data.permissions,mail_account_id=data.mail_account_id,
-                            mail_account_ids=data.mail_account_ids)
+                            mail_account_ids=data.mail_account_ids,direct=True)
     except KeyError as exc:raise HTTPException(status_code=404,detail=str(exc)) from exc
     except ValueError as exc:raise HTTPException(status_code=422,detail=str(exc)) from exc
 
@@ -76,7 +76,7 @@ def update(id:str,data:DailyPrompt):
 
 @router.delete("/{id}")
 def remove(id:str):
-    if not service.remove(id):
+    if not service.remove(id,direct=True):
         raise HTTPException(status_code=404,detail="Daily prompt not found")
     return {"deleted":True,"history_preserved":True}
 

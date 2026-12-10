@@ -48,7 +48,7 @@ def list_workload() -> dict[str, Any]:
 @router.post("")
 def create_workload(item: WorkItem) -> dict[str, Any]:
     try:
-        return service.save_item(item.model_dump())
+        return service.save_item(item.model_dump(),direct=True)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -56,7 +56,7 @@ def create_workload(item: WorkItem) -> dict[str, Any]:
 @router.put("/{item_id}")
 def update_workload(item_id: str, item: WorkItem) -> dict[str, Any]:
     try:
-        return service.save_item(item.model_dump(), item_id)
+        return service.save_item(item.model_dump(),item_id,direct=True)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -65,7 +65,7 @@ def update_workload(item_id: str, item: WorkItem) -> dict[str, Any]:
 
 @router.delete("/{item_id}")
 def remove_workload(item_id: str) -> dict[str, Any]:
-    if not service.delete_item(item_id):
+    if not service.delete_item(item_id,direct=True):
         raise HTTPException(status_code=404, detail="work item not found")
     return {"deleted": True, "item_id": item_id}
 

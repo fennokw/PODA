@@ -97,7 +97,8 @@ def domain(tool):
     if tool.startswith(("software_","software.")):return "filesystem"
     if tool.startswith(("messages_","messages.")):return "messaging"
     if tool.startswith("github_"):return "github"
-    if tool.startswith("daily_updates_"):return "automation"
+    if tool.startswith(("daily_updates_","records_daily_")):return "automation"
+    if tool.startswith(("records_workload_","records_project_","records_checklist")):return "calendar"
     if tool.startswith("memory_"):return "memory"
     return "other"
 

@@ -47,6 +47,9 @@ def workload_breakdown(item_id: str) -> dict[str, Any]:
         return _fail(exc)
 
 
+from ..brain.provider_dispatch import local_handler
+
+@local_handler("workload_add")
 def workload_add(title: str, description: str = "", project: str = "", category: str = "general",
                  difficulty: int = 5, importance: int = 5, deadline: str | None = None,
                  user_minutes: int | None = None) -> dict[str, Any]:
@@ -60,6 +63,7 @@ def workload_add(title: str, description: str = "", project: str = "", category:
         return _fail(exc)
 
 
+@local_handler("workload_update")
 def workload_update(item_id: str, title: str | None = None, status: str | None = None,
                     progress: int | None = None, user_minutes: int | None = None,
                     actual_minutes: int | None = None, deadline: str | None = None) -> dict[str, Any]:
