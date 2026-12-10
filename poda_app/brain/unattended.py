@@ -23,6 +23,7 @@ class Occurrence:
     command:str=field(repr=False)
     mail_accounts:tuple=()
     config_json:str=field(default="",repr=False)
+    message_id:str=""
 
 
 def digest(value):
@@ -58,9 +59,15 @@ def live(db,occ):
     row=db.execute("SELECT value FROM settings WHERE key=?",(setting,)).fetchone()
     config=json.loads(row[0] or "{}") if row else {}
     if occ.kind=="monitor":config=config.get(occ.source) or {}
+    expected=json.loads(occ.config_json)
+    # The cursor is the only field the poller may change without a new
+    # permission revision. The accepted occurrence must be its exact row.
     return bool(config.get("revision")==occ.revision and
         (occ.kind!="remote" or config.get("enabled")) and
-        config.get("provider","apple")+"|"+config.get("chat_id","")==occ.source)
+        config.get("provider","apple")+"|"+config.get("chat_id","")==occ.source and
+        str(config.get("cursor"))==occ.message_id and
+        {k:v for k,v in config.items() if k!="cursor"}==
+        {k:v for k,v in expected.items() if k!="cursor"})
 
 
 @contextmanager
@@ -88,10 +95,11 @@ def daily(run_id,task):
 
 def message(kind,cfg,message_id,command):
     if kind not in {"remote","monitor"}:raise ValueError("Unknown message entry")
+    if not command or len(command)>2000 or not str(message_id).isdigit():raise PermissionError("Invalid authenticated message occurrence")
     source=cfg.get("provider","apple")+"|"+cfg["chat_id"]
     identity=kind+":"+digest(source+"|"+cfg["revision"]+"|"+str(message_id))
     return _activate(Occurrence(kind,identity,cfg["revision"],identity,source,command,
-                     config_json=json.dumps(cfg,sort_keys=True)))
+                     config_json=json.dumps(cfg,sort_keys=True),message_id=str(message_id)))
 
 
 def validate(db,contract,tool,args,mutating):
@@ -113,6 +121,8 @@ def authorize_call(tool,args,mutating):
     """Independent live permission check outside the receipt DB writer lock."""
     occ=ACTIVE.get()
     if not occ:return None
+    with closing(connect()) as db:
+        if not live(db,occ):return "Unattended source or revision changed."
     if occ.kind=="daily":
         if mutating:
             from ..daily_updates.permissions import authorize
@@ -132,6 +142,13 @@ def authorize_call(tool,args,mutating):
     if tool not in chat_commands.allowed_tools(cfg):return "Outside monitored conversation tool scope."
     ok,reason=chat_commands._guard(cfg,tool,args)
     return None if ok else reason
+
+
+def recheck_handler(parent):
+    """Revalidate independent grants at the effect boundary, outside writer locks."""
+    if ACTIVE.get() and parent:
+        reason=authorize_call(parent["tool"],parent["args"],parent["mutating"])
+        if reason:raise PermissionError(reason)
 
 
 def claim(db,rid,contract,tool,args,mutating):

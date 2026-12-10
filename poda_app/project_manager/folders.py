@@ -191,7 +191,7 @@ def update_task(project_id, task_id, changes, *, direct=False):
                 expected={k:v for k,v in p.items() if k in {"progress","goal_current","deadline","event_id"} and v is not None}
                 actual={k:v for k,v in changes.items() if k!="calendar_scope"}
                 return parent["tool"]=="project_task_update" and p.get("project_id")==project_id and p.get("task_id")==task_id and actual==expected
-            with operation("records.project_task",{"project_id":project_id,"task_id":task_id,"changes":changes},direct=direct,validate=matches):
+            with operation("records.project_task",{"project_id":project_id,"task_id":task_id,"changes":changes},direct=direct,validate=matches,materialized={"id":task_id,"data":dirty}):
                 if dirty:
                     workload._save_item(dirty,task_id)
                 save_details(db,task_id,tracked)
@@ -223,7 +223,7 @@ def refresh_task(project_id, task_id, retry=False, *, direct=False):
                     return {**task_view(db, project_id, task_id), "link_warning": str(exc)}
                 if event["start"] != task["deadline"]:
                     from ..brain.records import operation
-                    with operation("records.project_refresh",{"project_id":project_id,"task_id":task_id,"event_id":tracking["event_id"],"deadline":event["start"]},direct=True):
+                    with operation("records.project_refresh",{"project_id":project_id,"task_id":task_id,"event_id":tracking["event_id"],"deadline":event["start"]},direct=True,materialized={"id":task_id,"data":{"deadline":event["start"]}}):
                         workload._save_item({"deadline": event["start"]},task_id)
                     if not retry and tracking.get("calendar_page"):
                         save_details(db,task_id,{"calendar_error":"Linked event changed; review and retry calendar mirror."})

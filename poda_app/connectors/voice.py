@@ -98,7 +98,10 @@ def transcribe_wav(data:bytes,*,direct=False):
 
 
 def _transcribe(data,binary,model):
-    provider_dispatch.require_effect("voice.transcribe",mutating=False)
+    request,effect=provider_dispatch.require_effect("voice.transcribe",mutating=False)
+    digest=hashlib.sha256(data).hexdigest()
+    if request!={"sha256":digest} or effect!={"binary":binary,"model":model,"audio":digest} or binary!=whisper_binary() or model!=get_setting(MODEL_KEY,""):
+        raise PermissionError("Transcription materialized input changed")
     with tempfile.TemporaryDirectory(prefix="poda-voice-") as directory:
         root=Path(directory)
         audio=root/"recording.wav"

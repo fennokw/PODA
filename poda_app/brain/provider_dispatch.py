@@ -192,6 +192,8 @@ def claim_local_effect(stage,payload,validate,*,mutating=True):
     is committed before the operating-system call. Never reuse a claim.
     """
     from ..runtime.db import connect
+    from .unattended import recheck_handler
+    recheck_handler(HANDLER.get())
     with closing(connect()) as db,db:
         db.execute("BEGIN IMMEDIATE")
         parent=require_live_handler(db,mutating)
@@ -237,6 +239,8 @@ def local_handler(tool, *, mutating=True):
         @wraps(fn)
         def run(*args,**kwargs):
             from ..runtime.db import connect
+            from .unattended import recheck_handler
+            recheck_handler(HANDLER.get())
             supplied=sig.bind(*args,**kwargs)
             supplied.apply_defaults()
             with closing(connect()) as db:
@@ -302,7 +306,8 @@ def dispatch(operation,target,request,effect,session=None,*,direct=False,mutatin
     current=execution.ACTIVE.get()
     if mutating and not approved:raise PermissionError("Provider mutation requires approval")
     if direct:
-        if current or HANDLER.get():raise PermissionError("Direct provider command cannot replace a cognitive scope")
+        from .unattended import ACTIVE as unattended_active
+        if current or HANDLER.get() or unattended_active.get():raise PermissionError("Direct provider command cannot replace a cognitive scope")
         scope=execution._activate(execution.ExecutionContract(uuid.uuid4().hex,execution.session_key(session),None,
               "mutate" if mutating else "read","direct",exact=(execution.call_key(tool,args),)))
     else:
@@ -492,6 +497,8 @@ def wire_effect(provider,method,path,payload,rid=None):
     a network call times out, its claim cannot be submitted a second time.
     """
     from ..runtime.db import connect
+    from .unattended import recheck_handler
+    recheck_handler(HANDLER.get())
     rid=_current_receipt(rid)
     current=execution.ACTIVE.get()
     entry=EFFECT.get()
@@ -517,6 +524,8 @@ def wire_effect(provider,method,path,payload,rid=None):
     finally:WIRE.reset(token)
 
 def consume_wire(provider,method,path,payload):
+    from .unattended import recheck_handler
+    recheck_handler(HANDLER.get())
     value=WIRE.get()
     key=(provider,method.upper(),execution.args_hash(path),execution.args_hash(payload))
     if not value or value["used"] or value["key"]!=key:
@@ -527,6 +536,8 @@ def consume_wire(provider,method,path,payload):
 
 def consume_transport(provider,method,path,payload):
     """The HTTP boundary must receive the already consumed exact wire claim once."""
+    from .unattended import recheck_handler
+    recheck_handler(HANDLER.get())
     value=WIRE.get()
     key=(provider,method.upper(),execution.args_hash(path),execution.args_hash(payload))
     current=execution.ACTIVE.get()

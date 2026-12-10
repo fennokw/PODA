@@ -35,6 +35,8 @@ def update(session_id: str, revision: int, labels: list[str] | None,
             return parent["tool"]=="project_checklist_confirm" and parent["args"]=={
                 "session_id":session_id,"task_id":task_id,"revision":revision,"item_id":item_id} and labels is None and completed is True
         with operation("records.checklist",request,direct=direct,validate=matches):
+            from ..brain.records import consume
+            consume({"records.checklist"},request)
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 if scope(db,session_id)["task_id"]!=task_id:raise RuntimeError("Selected task changed")

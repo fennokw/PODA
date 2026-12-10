@@ -128,6 +128,8 @@ def save_item(data: dict[str, Any], item_id: str | None = None, *, direct=False)
 
 
 def _save_item(data, item_id=None):
+    from ..brain.records import consume
+    consume({"records.workload_save","records.project_task","records.project_refresh"},{"id":item_id,"data":data})
     existing = get_item(item_id) if item_id else None
     if item_id and not existing:
         raise KeyError("work item not found")
@@ -174,6 +176,8 @@ def delete_item(item_id: str,*,direct=False) -> bool:
 
 
 def _delete_item(item_id):
+    from ..brain.records import consume
+    consume({"records.workload_delete"},{"id":item_id})
     conn = connect()
     try:
         ensure_tables(conn)

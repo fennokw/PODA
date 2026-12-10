@@ -103,6 +103,9 @@ def save(title:str,prompt:str,times:list[str],timezone_name:str,enabled:bool=Tru
 
 
 def _save(title,prompt,times,timezone_name,enabled,id,permissions,mail_account_id,mail_account_ids):
+    from ..brain.records import consume
+    consume({"records.daily_save"},{"id":id,"title":title,"prompt":prompt,"times":times,"timezone":timezone_name,"enabled":enabled,
+             "permissions":permissions or [],"mail_account_id":mail_account_id,"mail_account_ids":mail_account_ids})
     title=title.strip()
     prompt=prompt.strip()
     if not 1 <= len(title) <= 120 or not 1 <= len(prompt) <= 12000:
@@ -153,6 +156,8 @@ def remove(id:str,*,direct=False) -> bool:
 
 
 def _remove(id):
+    from ..brain.records import consume
+    consume({"records.daily_remove"},{"id":id})
     db=connect()
     try:
         ensure_tables(db)
@@ -217,6 +222,18 @@ def claim_due(now:datetime|None=None) -> list[dict[str,Any]]:
         db.commit()
         return new
     finally:db.close()
+
+
+def start_run(run_id,task):
+    """Only a queued, currently authorized run may enter generation."""
+    from contextlib import closing
+    with closing(connect()) as db,db:
+        ensure_tables(db)
+        return bool(db.execute("""UPDATE daily_prompt_runs SET status='running',started_at=COALESCE(started_at,?),finished_at=NULL,error=NULL
+            WHERE id=? AND prompt_id=? AND schedule_revision=? AND status='queued'
+            AND EXISTS(SELECT 1 FROM daily_prompts p WHERE p.id=prompt_id AND p.enabled=1
+                       AND p.updated_at=schedule_revision AND p.prompt=?)""",
+            (now_iso(),run_id,task["id"],task["updated_at"],task["prompt"])).rowcount)
 
 
 def mark(run_id:str,status:str,response:str="",error:str|None=None,notified:bool=False):
@@ -451,7 +468,8 @@ async def execute(run_id:str,task:dict[str,Any]):
             if not current or not current["enabled"] or current["updated_at"] != state["schedule_revision"]:
                 mark(run_id,"interrupted",error="Automation revision or permissions changed before execution.")
                 return
-        mark(run_id,"running")
+        if not start_run(run_id,task):
+            return
         recovering = bool(state.get("recovery_count"))
         token = checkpoints.ACTIVE.set((run_id, recovering))
         if state.get("generation_complete"):
@@ -507,9 +525,15 @@ async def execute(run_id:str,task:dict[str,Any]):
         elif not got_done: mark(run_id,"failed",output,"The response ended before completion; no message was sent")
         elif not output: mark(run_id,"failed","","No response was generated")
         else:
+            current=next((t for t in await asyncio.to_thread(tasks) if t["id"]==task["id"]),None)
+            if not current or not current["enabled"] or current["updated_at"]!=task["updated_at"]:
+                mark(run_id,"interrupted",output,error="Automation changed during generation; delivery suppressed.")
+                return
             await asyncio.to_thread(save_generation,run_id,output)
             await asyncio.to_thread(_deliver_update, run_id, task, output)
-            success=await asyncio.to_thread(_notify,task["title"],output[:190])
+            current=next((t for t in await asyncio.to_thread(tasks) if t["id"]==task["id"]),None)
+            success=bool(current and current["enabled"] and current["updated_at"]==task["updated_at"] and
+                         await asyncio.to_thread(_notify,task["title"],output[:190]))
             mark(run_id,"completed",output,notified=success)
             await asyncio.to_thread(checkpoints.prune,run_id)
     except asyncio.CancelledError:

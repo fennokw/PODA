@@ -456,8 +456,11 @@ def _invoke_handler(name, clean, spec, rid):
         if not acquired:
             reason="A conflicting operation is already accessing this resource domain. Reinspect before retrying."
         else:
-            with closing(connect()) as db,db:
-                reason=execution.before_dispatch(db,rid,name,spec["mutating"],clean)
+            from ..brain import unattended
+            reason=unattended.authorize_call(name,clean,spec["mutating"])
+            if not reason:
+                with closing(connect()) as db,db:
+                    reason=execution.before_dispatch(db,rid,name,spec["mutating"],clean)
         if reason:
             receipt=receipts.close_receipt(rid,"blocked","No handler dispatched",error=reason)
             return {"receipt":receipt,"result":{"ok":False,"result":None,"error":reason,"verification":"not executed"}}

@@ -41,13 +41,27 @@ def execute(run, name, clean, mutating, invoke, *, unused_receipt):
         ensure_tables(db)
         old = one(db,"SELECT * FROM daily_tool_checkpoints WHERE run_id=? AND fingerprint=?",(run_id,key))
         if old and old["status"] == "complete" and old["result_json"] and mutating:
-            close_receipt(unused_receipt, "blocked", "reused original checkpoint receipt; no action performed")
-            return json.loads(old["result_json"])
+            stored=json.loads(old["result_json"])
+            from ..brain.unattended import ACTIVE
+            occurrence=ACTIVE.get()
+            if occurrence:
+                from ..brain.execution import args_hash
+                rid=(stored.get("receipt") or {}).get("id")
+                claimed=db.execute("""SELECT c.tool,c.args_hash,r.outcome
+                    FROM brain_unattended_claims c JOIN action_receipts r ON r.id=c.receipt_id
+                    WHERE c.receipt_id=? AND c.identity=? AND c.mutating=1""",(rid,occurrence.identity)).fetchone()
+                if not claimed or tuple(claimed)!=(name,args_hash(clean),stored["receipt"].get("outcome")):
+                    stored=blocked("Checkpoint lacks the original bound cognitive receipt; review before retrying.")
+            db.commit()
+            current=close_receipt(unused_receipt, "blocked", "reused original checkpoint receipt; no action performed")
+            if not stored.get("receipt",{}).get("id"):stored["receipt"]=current
+            return stored
         if mutating:
             previous = one(db,"SELECT 1 AS present FROM daily_tool_checkpoints WHERE run_id=? AND mutating=1 LIMIT 1",(run_id,))
             if old or (recovering and previous):
                 reason = "Recovery cannot safely repeat or infer a new write after previous mutation attempts. Review the original receipts in PODA."
                 result = blocked(reason)
+                db.commit()
                 result["receipt"] = close_receipt(unused_receipt, "blocked", reason, error=reason)
                 return result
         db.execute("""INSERT OR REPLACE INTO daily_tool_checkpoints
