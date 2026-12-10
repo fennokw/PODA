@@ -1,6 +1,6 @@
 # PODA Single Brain — implementation milestone tracker
 
-**Progress: 5 of 20 certified. Next: 6. Overall release: HOLD.**
+**Progress: 6 of 20 certified. Next: 7. Overall release: HOLD.**
 
 This tracker operationalizes the original Single Brain implementation specification and handoff; it does not supersede or narrow them. Keep existing implementation and independent security controls. Work on `feat/single-brain-core`; do not merge into main or deploy adapters without authorization.
 
@@ -17,8 +17,8 @@ On each continuation, complete the earliest unfinished milestone. Implement, int
 | 3 | Adapter inference and quantization | F16 and Q4_K_M load, improve independent target behavior, preserve controls and support rollback | PASS — actual CPU lifecycle; Mac release verification outstanding |
 | 4 | Unified chat/context/routing | Remove competing legacy cognitive policies; ambiguity and target selection tests pass | PASS — canonical chat routing and expanded regressions |
 | 5 | Connector execution | Email, calendar, Notion, messaging and other external integration operations inherit validated cognitive contracts and independent authorization | PASS — exact provider claims, independent grants and connector regressions |
-| 6 | Native/local execution | Computer use, filesystem, software, GitHub, plugins and code execution have no known unbound execution, bypass or false success paths | Next |
-| 7 | Other cognitive entry points | Daily automations, projects, voice and remaining entry points consume unified brain; unattended permissions remain independent | Pending |
+| 6 | Native/local execution | Computer use, filesystem, software, GitHub, plugins and code execution have no known unbound execution, bypass or false success paths | PASS — exact local/provider claims, verified readbacks and regression gates |
+| 7 | Other cognitive entry points | Daily automations, projects, voice and remaining entry points consume unified brain; unattended permissions remain independent | Next |
 | 8 | Persistent generalized planning | Complex requests become durable objectives, subgoals and actionable dependencies | Pending |
 | 9 | Autonomous progression | Multiple objectives progress with prioritization, resource arbitration and bounded replanning across failures and interruptions | Pending |
 | 10 | Outcome verification and recovery | Valid end-state evidence required; no replay of uncertain mutations or stale approvals | Pending |
@@ -237,3 +237,33 @@ Start: `373f62fce899d3a5a8a5532cf68bd69804b1ca4d`. Certified implementation: `4b
 - [Earlier macOS build 48409911907](https://github.com/fennokw/PODA/actions/runs/48409911907) failed its full regression suite on the pre-fix standalone-reply pairing defect. The current code addresses it and passes the isolated regression gate. [Final-revision macOS workflow 48413526394](https://github.com/fennokw/PODA/actions/runs/48413526394) was pending when inspected; do not claim a current full desktop pass. Mac F16 adapter lifecycle also remains outstanding. These are mandatory release gates.
 - No real personal mail, calendar, Notion, or messaging accounts were connected or mutated for these tests. Provider fixtures exercise the application boundary, not actual external account delivery or OS Automation permission. Static inventory covers its explicitly enumerated call patterns, not arbitrary dynamic execution.
 - This milestone certifies connector execution scope and regression coverage, not universal end-state verification. Full objective outcome/recovery and independently verified delivery, participant/readback semantics and uncertain-write recovery remain Milestone 10; GitHub/plugins/local/native execution remain Milestone 6; full unattended/project/voice entry-point integration remains Milestone 7. Overall release HOLD. Next: Milestone 6. `main` remains untouched.
+
+
+## Milestone 6 — PASS (2026-12-09)
+
+Starting revision: `292edb31887ff889712b3d99b23f4fb7b09d0ace` (Milestone 5 certification).
+
+Certified **code baseline**: `b6760a45efe7b8512c5713ffb6dfdb527e5e970a`. Certification changes this tracker only; no implementation is substituted for the tested revision. Twelve implementation/fix commits, 32 changed files relative to the starting revision. Main remains untouched.
+
+### Implementation and completion audit
+
+| Boundary | Delivered and tested |
+|---|---|
+| Native computer use | Exact active session, owner, window, PID, epoch, approved input and observation bindings; raw launch/action/point and sensitive observation transport fail closed. Existing independent supervised desktop grants remain required. A submitted UI action is not marked as a verified end state. VirtualDJ load/play stages have exact individual wire claims; actual playback and advancing playhead are independently checked. Legacy Accessibility actions and scripts inherit the registered handler. |
+| Filesystem and workspace | Live one-use cognitive handler binding for file write/edit/move/trash; materialized file effects durably claimed before execution; move/trash readback checks identity; exact-file backup stays private. Workspace uploads and rendered attachments use exact hashes, direct UI or artifact scope, one-use receipts and byte readback; edits retain expected SHA checks. Existing folder and execution grants remain independent. |
+| Code and repository | Registered Python, test and npm execution plus Git worktree and state calls; exact reviewed command, work directory and timeout; raw process runner denied without the corresponding live parent and effect claim. Exit code is process-level evidence, not proof of arbitrary downstream task success; mutating timeout is unverified. |
+| Software and plugins | Explicit software lifecycle and discovery claims, no passive executable discovery/help invocation, actual dedicated-venv executable verification for installation/removal, live grant/executable fingerprint/environment recheck before commands, fail closed on revocation. Selected plugin becomes a durable cognitive scope and is rechecked at proposal/dispatch. Existing explicit trust in installed third-party add-ons is retained; this does not claim an OS sandbox for arbitrary add-on code. |
+| GitHub | Exact repository grant and reviewed arguments; separate one-use tree, commit, ref and draft PR wire receipts, lower HTTP transport fence and verified tree/commit/ref/PR identity. Verify changed content and unchanged unrelated leaves, pinned parent/base revision, and exact draft PR. Uncertain writes are not replayed. |
+| Regression recovery | Repaired legacy tests that invoked raw messaging, GitHub, filesystem, software or native effects rather than the authorized path; preserved their independent permission and outcome assertions. Fixed fixture-only missing imports and mocks. No original acceptance thresholds reduced, no user data or connected personal accounts accessed. |
+
+### Reproducible evidence on the exact code baseline
+
+- [Architecture and integration CI 48443619210](https://github.com/fennokw/PODA/actions/runs/48443619210): both jobs completed **success**. Architecture compiled source, checked release guard, 125 Brain unit test executions (2 skipped), 10 native-routing, static inventory, 3 semantic-selection and 5 verification-provider tests; retrieval benchmark passed. Integration **450 passed, 2 skipped**, followed by **8 passed** in the clean memory-pairing profile. SQLCipher availability and source execution inventory passed.
+- Independently downloaded the exact CI source archive and ran focused Linux suites: **137 passed, 1 skipped** in three disjoint test groups (26 software/workspace/OpenJarvis/export, 52 GitHub/chat/filesystem/routing, 59 native/public-hardening). Static audit: 49 candidate entries, zero violations under the defined rules. These counts overlap CI; do not add them as unique tests. Synthetic fixtures verify authorization, process outcomes and readback logic; they are not live account operations.
+- Earlier macOS run [48441785374](https://github.com/fennokw/PODA/actions/runs/48441785374) successfully packaged/launched and passed all five packaged-backend smoke tests; the subsequent full regression run found two older raw-call fixtures. Both were corrected and independently reproduced on the final code (12 tests passed in their suites), and are now included in the successful Linux integration gate. The latest macOS run [48443619206](https://github.com/fennokw/PODA/actions/runs/48443619206) was pending at certification; do not claim a full current macOS packaging/regression pass.
+
+### Scope and next step
+
+Milestone 6 acceptance is met for the audited application execution boundaries and automated regression gates; no known remaining bypass in the reviewed paths. This is not a proof of every possible in-process malicious Python call, third-party executable safety, physical device interaction, unfamiliar-app generalization, or arbitrary objective outcome verification. Actual-model generic computer use remains Milestone 11, generalized outcome/recovery remains Milestone 10, and full final-revision macOS packaging and release acceptance remain Milestone 20. Earlier F16/Mac release conditions remain applicable. Overall release remains HOLD.
+
+Proceed with Milestone 7: audit and unify daily automations, projects, voice and other remaining cognitive entry points while preserving separate unattended permissions. Implement/test/fix/push/audit in one continuation until its acceptance criteria are satisfied; do not mark that milestone complete on this certification alone.
