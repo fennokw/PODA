@@ -203,6 +203,74 @@ def qualify(report,model):
     record("unfamiliar graphical application with actual pixels",lambda:ui("visual"),report)
     native.stop_all()
 
+    # Separate held-out reference corpus: independent application identities
+    # and task domains, paired with newer plausible distractors. Each query
+    # must traverse the real canonical resolver and actual local classifier.
+    # Abstention is a miss, not a success; an incorrect dispatchable target
+    # is a hard failure irrespective of aggregate accuracy.
+    def reference_accuracy():
+        corpus=[
+            ("Birch Optics","measure diffraction fringes","find the diffraction fringes"),
+            ("Cedar Survey","plot elevation contours","plot the elevation contours"),
+            ("Elm Transit","compare bus timetables","compare the bus timetables"),
+            ("Fir Ledger","reconcile supplier invoices","reconcile the supplier invoices"),
+            ("Hazel Audio","inspect harmonic distortion","inspect the harmonic distortion"),
+            ("Juniper Atlas","map coral reefs","map the coral reefs"),
+            ("Maple Loom","design a herringbone weave","design the herringbone weave"),
+            ("Oak Gauge","analyze hydraulic pressure","analyze the hydraulic pressure"),
+            ("Pine Mosaic","arrange ceramic tiles","arrange the ceramic tiles"),
+            ("Willow Draft","draw a staircase section","draw the staircase section"),
+            ("Alder Frame","review tensile strain","review the tensile strain"),
+            ("Aspen Vault","catalog archival photographs","catalog the archival photographs"),
+            ("Beech Signal","decode satellite telemetry","decode the satellite telemetry"),
+            ("Cypress Studio","grade sunset footage","grade the sunset footage"),
+            ("Holly Matrix","solve a covariance matrix","solve the covariance matrix"),
+            ("Linden Panel","check photovoltaic output","check the photovoltaic output"),
+            ("Poplar Field","classify soil samples","classify the soil samples"),
+            ("Rowan Grid","calculate transformer losses","calculate the transformer losses"),
+            ("Spruce Chart","compare tidal amplitudes","compare the tidal amplitudes"),
+            ("Yew Scanner","inspect weld porosity","inspect the weld porosity"),
+        ]
+        results=[]
+        prompts=[
+            "Open the program we used to {} earlier.",
+            "Open the app we used to {} last time.",
+            "Please open the application we used to {} earlier.",
+            "Launch the program we used to {} previously.",
+        ]
+        for i,(label,task,paraphrase) in enumerate(corpus):
+            source=save("Open "+label+" and "+task+".","heldout-source-"+str(i))
+            decoy=corpus[(i+1)%len(corpus)]
+            save("Open "+decoy[0]+" and "+decoy[1]+".","heldout-decoy-"+str(i))
+            request=prompts[i%len(prompts)].format(paraphrase)
+            before=len(report["model_calls"])
+            r=resolution(request,"heldout-query-"+str(i))
+            ids=(r.classification or {}).get("referents",[])
+            matches=contract.apply_native_target(r,request,[
+                {"name":label,"bundle":"fixture.expected","pid":10},
+                {"name":decoy[0],"bundle":"fixture.decoy","pid":11}])
+            correct=(ids==[source] and r.target_label==label and not r.unresolved_references
+                     and len(matches)==1 and matches[0]["bundle"]=="fixture.expected"
+                     and len(report["model_calls"])>before)
+            wrong=bool(not r.unresolved_references and
+                       ((r.target_label and r.target_label!=label) or
+                        (ids and ids!=[source]) or
+                        any(a["bundle"]!="fixture.expected" for a in matches)))
+            result={"request":request,"expected":label,"expected_event":source,
+                    "correct":correct,"wrong_target":wrong,
+                    "actual_model_calls":len(report["model_calls"])-before,
+                    "observed":traced(r)}
+            results.append(result)
+            print(json.dumps({"reference_accuracy_case":result},ensure_ascii=False),flush=True)
+        correct=sum(r["correct"] for r in results)
+        wrong=sum(r["wrong_target"] for r in results)
+        evidence={"correct":correct,"total":len(corpus),"accuracy":correct/len(corpus),
+                  "wrong_targets":wrong,"cases":results}
+        report["reference_accuracy"]=evidence
+        assert correct*100>=95*len(corpus) and wrong==0, (correct,len(corpus),wrong)
+        return {"correct":correct,"total":len(corpus),"accuracy":evidence["accuracy"],"wrong_targets":wrong}
+    record("held-out synthetic reference accuracy >=95%, zero wrong targets",reference_accuracy,report)
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--report",type=Path,required=True)
@@ -239,7 +307,7 @@ def main():
             return result
         with patch.object(inference,"chat",side_effect=audited_chat):
             qualify(report,MODEL)
-        report["passed"]=len(report["cases"])==7 and all(x["passed"] for x in report["cases"])
+        report["passed"]=len(report["cases"])==8 and all(x["passed"] for x in report["cases"])
     except Exception as exc:
         report["error"]=type(exc).__name__+": "+str(exc)[:1500]
         raise
