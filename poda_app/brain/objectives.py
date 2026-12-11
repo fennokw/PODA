@@ -122,6 +122,7 @@ def list_goals(db,session_id=None,active_only=False,limit=30):
         o.update(planning_details(db,o["id"]))
         from .execution import policy
         o.update(policy(db,o["id"]))
+        o["completion_basis"]=("verified_readback" if o.get("verification") else "user_recorded") if o["state"]=="completed" else None
     return result
 
 

@@ -202,6 +202,9 @@ def claim_local_effect(stage,payload,validate,*,mutating=True):
         if db.execute("SELECT 1 FROM brain_local_effect_claims WHERE receipt_id=? AND stage=?",(parent["receipt_id"],stage)).fetchone():
             raise PermissionError("Local effect was already claimed; inspect before retrying")
         db.execute("INSERT INTO brain_local_effect_claims VALUES(?,?,?)",(parent["receipt_id"],stage,execution.args_hash(payload)))
+        if stage=="file_replace" and mutating:
+            from .outcomes import materialized_file
+            materialized_file(db,parent["receipt_id"],parent["tool"],payload["target"],payload["sha256"])
     return parent
 
 
@@ -283,6 +286,8 @@ def bind(db,rid,tool,session,mutating,args,binding):
                    (rid,current.id,current.session,current.objective,current.origin,current.mode,current.request,tool,
                     execution.args_hash(args),int(mutating),"dispatched",execution.objectives.now()))
         if current.objective:execution.bind_dispatch_revision(db,rid,current.objective)
+        from .outcomes import claim_clock
+        claim_clock(db,rid,tool,mutating)
     if parent_id and db.execute("SELECT 1 FROM brain_provider_dispatches WHERE parent_receipt_id=? AND operation=? AND request_hash=?",
                                 (parent_id,operation,args["request_hash"])).fetchone():
         raise PermissionError("Provider effect already claimed; inspect before retrying")

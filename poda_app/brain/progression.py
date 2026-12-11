@@ -144,7 +144,8 @@ def recover(db):
 def _uncertain(db,goal):
     """A dispatched mutation without exact observed evidence is not repeatable.
     Missing receipt after a claim remains uncertain, even after a restart."""
-    from . import planning
+    from . import planning,outcomes
+    if outcomes.unresolved(db,goal):return True
     for r in db.execute("SELECT id FROM brain_planned_actions WHERE objective_id=? AND claimed=1 AND mutating=1",(goal,)):
         if planning._state(db,r[0]) not in {"observed","blocked"}:return True
         if planning._state(db,r[0])=="blocked":
@@ -152,9 +153,12 @@ def _uncertain(db,goal):
             # (never dispatched) receipts can prove that nothing was attempted.
             if db.execute("""SELECT 1 FROM brain_planned_actions a JOIN brain_dispatch_contracts c ON c.receipt_id=a.receipt_id
                 WHERE a.id=? AND c.state='dispatched'""",(r[0],)).fetchone():return True
-    return bool(db.execute("""SELECT 1 FROM brain_dispatch_contracts c JOIN action_receipts r ON r.id=c.receipt_id
-        WHERE c.objective_id=? AND c.mutating=1 AND c.state='dispatched'
-        AND (r.outcome!='succeeded' OR COALESCE(r.verification,'')='')""",(goal,)).fetchone())
+    for row in db.execute("""SELECT c.receipt_id FROM brain_dispatch_contracts c JOIN action_receipts r ON r.id=c.receipt_id
+        LEFT JOIN brain_provider_dispatches p ON p.receipt_id=c.receipt_id
+        WHERE c.objective_id=? AND c.mutating=1 AND c.state='dispatched' AND p.parent_receipt_id IS NULL
+        AND (r.outcome!='succeeded' OR COALESCE(r.verification,'')='')""",(goal,)):
+        if not outcomes.recovered(db,row[0]):return True
+    return False
 
 def _candidates(db,current,*,readonly=False):
     """Rank due work across queues; priority ages while waiting, urgent deadlines

@@ -782,7 +782,7 @@ def chat_find_window(label,project_root=None):
 def chat_windows(bundle,pid):
     _owner()
     data=windows(WindowScope(bundle=bundle,pid=pid))
-    return {"ok":True,"result":data,"verification":"Listed window metadata only; no window contents inspected."}
+    return {"ok":True,"result":{**data,"bundle":bundle,"pid":pid},"verification":"Listed window metadata only; no window contents inspected."}
 
 def issue_ticket(owner,kind,args,epoch=None):
     with _LOCK:

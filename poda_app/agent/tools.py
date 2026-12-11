@@ -486,7 +486,7 @@ def _invoke_handler_impl(name, clean, spec, rid):
     if uncertain:
         result={**result,"ok":False,"error":result.get("error") or "Provider effect unverified; inspect before retrying.","verification":"Provider effect unverified"}
         outcome="unverified"
-    elif spec["mutating"] and isinstance(result.get("result"),dict) and result["result"].get("timed_out"):
+    elif spec["mutating"] and isinstance(result.get("result"),dict) and (result["result"].get("timed_out") or (result.get("ok") and result["result"].get("verified") is False and not result["result"].get("submitted"))):
         outcome="unverified"
     elif result.get("ok"):
         observation=result.get("result") or {}

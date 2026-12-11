@@ -285,6 +285,8 @@ def _state(db,identifier):
     if not row:return "missing"
     claimed,rid,outcome,verification,dispatch,version,current,goal_state,status,exact=row
     if claimed:
+        from .outcomes import recovered
+        if recovered(db,rid):return "observed"
         if outcome=="succeeded" and verification and dispatch=="dispatched" and exact:return "observed"
         if outcome=="blocked":return "blocked"
         if outcome in {"running","submitted"} and (status in {"failed","interrupted"} or goal_state=="blocked"):
@@ -332,6 +334,9 @@ def _requires_binding(db,goal):
 def _replay_reason(db,goal,tool,args,mutating,plan=None,key=None):
     if not mutating:return None
     from .execution import args_hash
+    from .outcomes import mutation_reason
+    reason=mutation_reason(db,goal,tool,args,mutating)
+    if reason:return reason
     for row in db.execute("""SELECT id,plan_id,subgoal_id FROM brain_planned_actions
         WHERE objective_id=? AND tool=? AND args_hash=? AND mutating=1 AND claimed=1""",
         (goal,tool,args_hash(args))):
@@ -448,6 +453,9 @@ def check_call(db,current,tool,args,mutating):
             if any(_subgoal_state(db,plan,d)!="observed" for d in _subgoal_dependencies(db,plan,key)):
                 return None,"A subgoal prerequisite has not been observed."
         reason=_replay_reason(db,current.objective,tool,args,mutating,plan,key)
+        if reason:return None,reason
+    elif mutating:
+        reason=_replay_reason(db,current.objective,tool,args,mutating)
         if reason:return None,reason
     return None,None
 

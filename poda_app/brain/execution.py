@@ -81,6 +81,8 @@ def install(db):
     install_planning(db)
     from .progression import install as install_progression
     install_progression(db)
+    from .outcomes import install as install_outcomes
+    install_outcomes(db)
     db.execute("INSERT OR IGNORE INTO schema_migrations VALUES('single-brain-contract-enforcement-v1',?)",(objectives.now(),))
     # A deleted verifier invalidates completion, not just its display.
     db.execute("""CREATE TRIGGER IF NOT EXISTS brain_verify_receipt_removed BEFORE DELETE ON action_receipts BEGIN
@@ -170,9 +172,10 @@ def policy(db,goal):
     from .scheduler import status as schedule_status
     from .plan_jobs import status as plan_status
     from .progression import status as replan_status
+    from .outcomes import details as outcome_details
     parent=db.execute("SELECT parent_id FROM brain_objective_hierarchy WHERE child_id=?",(goal,)).fetchone()
     return {"parent_id":parent[0] if parent else None,"children":[r[0] for r in db.execute("SELECT child_id FROM brain_objective_hierarchy WHERE parent_id=? ORDER BY child_id",(goal,))],"schedule":schedule_status(db,goal),"scheduled_plans":plan_status(db,goal),"replan":replan_status(db,goal),"criteria_sealed":bool(sealed and sealed[0]),"priority":p[0] if p else 0,"dependencies":[r[0] for r in db.execute("SELECT requires_id FROM brain_objective_dependencies WHERE objective_id=?",(goal,))],
-            "blocked_by":blockers(db,goal),"criteria":query_rows(db,"SELECT * FROM brain_objective_criteria WHERE objective_id=? ORDER BY rowid",(goal,))}
+            "blocked_by":blockers(db,goal),"criteria":query_rows(db,"SELECT * FROM brain_objective_criteria WHERE objective_id=? ORDER BY rowid",(goal,)),**outcome_details(db,goal)}
 
 def ready(db,session=None):
     goals=objectives.list_goals(db,session,active_only=True,limit=100)
@@ -590,15 +593,14 @@ def bind_dispatch_revision(db,rid,goal):
 
 def fresh_observation(db,goal,rid):
     """Evidence must be a claimed read of the current active revision, after writes."""
+    from . import outcomes
     return bool(db.execute("""SELECT 1 FROM brain_dispatch_contracts c
         JOIN brain_dispatch_revisions v ON v.receipt_id=c.receipt_id
         JOIN brain_objectives o ON o.id=c.objective_id
         JOIN action_receipts r ON r.id=c.receipt_id
         WHERE c.receipt_id=? AND o.id=? AND o.version=v.objective_version
         AND o.state IN ('active','blocked') AND c.state='dispatched' AND c.mutating=0
-        AND r.outcome='succeeded' AND r.verification IS NOT NULL AND r.verification!=''
-        AND NOT EXISTS(SELECT 1 FROM brain_dispatch_contracts later
-          WHERE later.objective_id=o.id AND later.mutating=1 AND later.state='dispatched' AND later.rowid>c.rowid)""",(rid,goal)).fetchone())
+        AND r.outcome='succeeded' AND r.verification IS NOT NULL AND r.verification!=''""",(rid,goal)).fetchone()) and outcomes.fresh_clock(db,rid,goal)
 
 def check_dispatch(db,rid,tool,mutating,args=None):
     if not installed(db):return "Brain execution contract schema unavailable."
@@ -627,6 +629,9 @@ def check_dispatch(db,rid,tool,mutating,args=None):
         if not version or not db.execute("SELECT 1 FROM brain_objectives WHERE id=? AND version=?",(goal,version[0])).fetchone():return "Objective revision changed before dispatch."
         if mutating and state[0]=="paused":return "Objective is paused. Resume it explicitly before making changes."
         if mutating and blockers(db,goal):return "Objective has unfinished dependencies."
+        from .outcomes import mutation_reason
+        reason=mutation_reason(db,goal,tool,args,mutating)
+        if reason:return reason
         from .planning import check_call
         _,reason=check_call(db,current,tool,args,mutating)
         if reason:return reason
@@ -644,6 +649,9 @@ def before_dispatch(db,rid,tool,mutating,args=None):
     if reason:return reason
     if db.execute("UPDATE brain_dispatch_contracts SET state='dispatched' WHERE receipt_id=? AND state='prepared'",(rid,)).rowcount!=1:
         return "Dispatch already claimed."
+    from . import outcomes
+    outcomes.claim_clock(db,rid,tool,mutating)
+    outcomes.claim_effect(db,rid,ACTIVE.get(),tool,args,mutating)
     goal=ACTIVE.get().objective
     if mutating and goal:
         db.execute("UPDATE brain_objective_criteria SET receipt_id=NULL WHERE objective_id=?",(goal,))
@@ -657,20 +665,25 @@ def observe(db,rid,tool,args,result,mutating):
     dispatch=db.execute("SELECT tool,args_hash,mutating,state FROM brain_dispatch_contracts WHERE receipt_id=?",(rid,)).fetchone()
     if not dispatch or tuple(dispatch)!=(tool,args_hash(args),int(mutating),"dispatched"):return
     goal=row[0]
+    from . import outcomes
     receipt=db.execute("SELECT outcome,verification FROM action_receipts WHERE id=?",(rid,)).fetchone()
+    if mutating:outcomes.record_mutation(db,rid,result)
     if not receipt or receipt[0]!="succeeded":
         if mutating and (not receipt or receipt[0]!="submitted"):progress.update_state(db,goal,"blocked")
         return
     if mutating or not result.get("ok") or not receipt[1] or not fresh_observation(db,goal,rid):return
     payload=result.get("result")
     if not isinstance(payload,dict):return
+    outcomes.record_terminal(db,rid,tool,args,payload)
+    outcomes.observe_recovery(db,goal,rid,tool,args,payload)
     try:arg_text=canonical(args)
     except (ValueError,TypeError):return
     for c in db.execute("""SELECT id,field,expected_json FROM brain_objective_criteria
         WHERE objective_id=? AND tool=? AND args_json=?""",(goal,tool,arg_text)).fetchall():
         try:matched=check_value(tool,c[1],json.loads(c[2]),args,payload)
         except (ValueError,TypeError):matched=False
-        db.execute("UPDATE brain_objective_criteria SET receipt_id=? WHERE id=?",(rid if matched else None,c[0]))
+        if outcomes.record_criterion(db,c[0],rid,goal,tool,args,c[1],json.loads(c[2]),matched):
+            db.execute("UPDATE brain_objective_criteria SET receipt_id=? WHERE id=?",(rid if matched else None,c[0]))
     n,verified=db.execute("SELECT COUNT(*),COUNT(receipt_id) FROM brain_objective_criteria WHERE objective_id=?",(goal,)).fetchone()
     reviewed=db.execute("SELECT sealed FROM brain_objective_review WHERE objective_id=?",(goal,)).fetchone()
     if n==1 and n==verified and reviewed and reviewed[0] and not blockers(db,goal) and VERIFY_BATCH.get()!=goal:
@@ -684,9 +697,10 @@ def finish_verified(db,goal):
     current=db.execute("SELECT state FROM brain_objectives WHERE id=?",(goal,)).fetchone()
     if not current or current[0] not in {"active","blocked"}:return False
     from .planning import has_unfinished
-    if has_unfinished(db,goal):return False
+    from . import outcomes
+    if has_unfinished(db,goal) or outcomes.unresolved(db,goal):return False
     if n and n==verified and reviewed and reviewed[0] and not blockers(db,goal) and not pending:
-        if not all(fresh_observation(db,goal,r[0]) for r in db.execute("SELECT receipt_id FROM brain_objective_criteria WHERE objective_id=?",(goal,))):return False
+        if not outcomes.criteria_ready(db,goal):return False
         db.execute("""INSERT OR IGNORE INTO brain_goal_verifications
            SELECT objective_id,receipt_id,'readback:'||id,? FROM brain_objective_criteria WHERE objective_id=?""",(objectives.now(),goal))
         progress.update_state(db,goal,"completed")
@@ -725,14 +739,18 @@ def verify_objective(goal,version,confirm,*,lease_token=None):
             if not current or current[0]!=version:raise ValueError("Objective changed")
             if lease_token is not None:assert_lease(db,goal,version,lease_token)
             db.execute("UPDATE brain_objective_criteria SET receipt_id=NULL WHERE objective_id=?",(goal,))
+        from . import outcomes
         token=VERIFY_BATCH.set(goal)
+        batch=outcomes.BATCH.set(uuid.uuid4().hex)
         try:
-            with scope(goal=goal,session=session):
+            with scope(goal=goal,session=session) as contract, _activate(replace(contract,objective_version=version,exact=tuple(call_key(c["tool"],json.loads(c["args_json"])) for c in criteria))):
                 for tool,args in dict.fromkeys((c["tool"],c["args_json"]) for c in criteria):
                     if lease_token is not None:
                         with closing(connect()) as db:assert_lease(db,goal,version,lease_token)
                     tools.execute(tool,json.loads(args),approved=False,session_id=session)
-        finally:VERIFY_BATCH.reset(token)
+        finally:
+            outcomes.BATCH.reset(batch)
+            VERIFY_BATCH.reset(token)
         with closing(connect()) as db,db:
             db.execute("BEGIN IMMEDIATE")
             row=db.execute("SELECT version,state FROM brain_objectives WHERE id=?",(goal,)).fetchone()
@@ -750,6 +768,8 @@ def recover(db):
     for row in db.execute("""SELECT DISTINCT d.objective_id FROM brain_dispatch d JOIN action_receipts r
         ON r.id=d.receipt_id WHERE r.outcome='running' AND d.mutating=1"""):
         progress.update_state(db,row[0],"blocked")
+    from .outcomes import recover as recover_outcomes
+    recover_outcomes(db)
 
 @contextmanager
 def arbitration(tool):

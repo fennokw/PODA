@@ -84,6 +84,21 @@
           const resume=el("p",{class:"mono small"},"In chat: resume objective "+goal.id);
           apply.disabled=verify.disabled=!editable;
           policy.append(el('label',{},'Priority ',priority),el('label',{},'Requires completed objectives ',deps),apply,el('p',{class:'small'},(goal.blocked_by||[]).length?'Waiting for '+goal.blocked_by.length+' dependencies':'No unfinished dependencies'),el('pre',{class:'json'},JSON.stringify(goal.criteria||[],null,2)),tool,field,path,expected,verify,seal,readback,resume);
+          const recovery=el('details',{},el('summary',{},'Outcome recovery and comparison evidence'));
+          recovery.append(el('p',{class:'small muted'},'Inspection never retries a write. Matching evidence establishes the intended state now, not causation. A manual decision is not verified completion.'));
+          if(goal.completion_basis)recovery.append(el('p',{class:'small'},'Completion basis: '+goal.completion_basis));
+          for(const c of goal.recoveries||[]){
+            const panel=el('div',{class:'notice'},el('strong',{},c.tool+' · '+c.state),el('p',{class:'small'},'Original receipt: '+(c.receipt_id||'unavailable')),el('pre',{class:'json'},JSON.stringify(c.readback||{note:'Manual inspection required'},null,2)),el('pre',{class:'json'},JSON.stringify(c.observations||[],null,2)));
+            const inspect=el('button',{class:'btn btn-sm'},'Inspect exact effect'),review=el('button',{class:'btn btn-sm'},'Record manual inspection');
+            inspect.disabled=c.state!=='uncertain'||!c.readback||c.inspections>=c.max_inspections;
+            review.disabled=c.state!=='uncertain';
+            const endpoint='/brain/objectives/'+encodeURIComponent(goal.id)+'/recoveries/'+encodeURIComponent(c.id);
+            inspect.onclick=async()=>{try{if(!await confirmDialog({title:'Inspect original effect?',body:'This performs only the displayed readback, subject to current grants. It does not repeat the write.',confirmLabel:'Inspect'}))return;await api(endpoint+'/inspect',{method:'POST',body:{expected_version:goal.version,confirm:true}});await refresh();}catch(e){panel.append(errorNode(e));}};
+            review.onclick=async()=>{try{if(!await confirmDialog({title:'Record manual inspection?',body:'Confirm you have inspected the current state. This does not verify the old effect or authorize replay. A different correction requires fresh review.',confirmLabel:'Record inspection'}))return;await api(endpoint+'/acknowledge',{method:'POST',body:{expected_version:goal.version,confirm:true}});await refresh();}catch(e){panel.append(errorNode(e));}};
+            panel.append(inspect,review);recovery.append(panel);
+          }
+          recovery.append(el('pre',{class:'json'},JSON.stringify(goal.readback_evidence||[],null,2)));
+          policy.append(recovery);
           const hierarchy=el('details',{},el('summary',{},'Objective hierarchy'));
           const parent=el('select',{},el('option',{value:''},'No parent'),...data.objectives.filter(g=>g.id!==goal.id&&['active','paused','blocked'].includes(g.state)).map(g=>el('option',{value:g.id},g.goal.slice(0,100))));
           parent.value=goal.parent_id||'';

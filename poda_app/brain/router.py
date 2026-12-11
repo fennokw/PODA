@@ -524,3 +524,16 @@ def cancel_replanning(identifier:str):
         db.execute("BEGIN IMMEDIATE")
         progression.cancel(db,identifier)
         return {"replan":progression.status(db,identifier)}
+
+
+@router.post("/objectives/{identifier}/recoveries/{case}/inspect")
+def inspect_recovery(identifier:str,case:str,body:ObjectiveReview):
+    from . import outcomes
+    try:return outcomes.inspect(identifier,case,body.expected_version,body.confirm)
+    except (ValueError,KeyError) as exc:raise HTTPException(409,str(exc)) from exc
+
+@router.post("/objectives/{identifier}/recoveries/{case}/acknowledge")
+def acknowledge_recovery(identifier:str,case:str,body:ObjectiveReview):
+    from . import outcomes
+    try:return {"version":objectives.call(outcomes.acknowledge,identifier,case,body.expected_version,body.confirm)}
+    except (ValueError,KeyError) as exc:raise HTTPException(409,str(exc)) from exc

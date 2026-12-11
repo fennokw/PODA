@@ -69,6 +69,8 @@ def verified_goal(db,goal,criterion,receipt_id):
     from ..agent.verification_capabilities import terminal_tool
     expected=terminal_tool(criterion)
     if not supported(db) or not expected:return False
+    from . import outcomes
+    if not outcomes.terminal_proven(db,receipt_id,criterion) or outcomes.unresolved(db,goal):return False
     from .execution import blockers,installed,fresh_observation
     if not installed(db) or blockers(db,goal) or not fresh_observation(db,goal,receipt_id):return False
     from .planning import has_unfinished

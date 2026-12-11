@@ -22,8 +22,11 @@ class ProgressTests(unittest.TestCase):
             res=resolve_db(db,"Check playhead","Check playhead","s")
             res.objective_id="g";res.operation_mode="read"
             with execution.scope(res):
-                self.assertIsNone(execution.open_dispatch(db,"v","desktop_native_virtualdj_verify","s",False,{}))
-                self.assertIsNone(execution.before_dispatch(db,"v","desktop_native_virtualdj_verify",False,{}))
+                args={"scope":"fixture","deck":1,"track_hash":"a"*64}
+                self.assertIsNone(execution.open_dispatch(db,"v","desktop_native_virtualdj_verify","s",False,args))
+                self.assertIsNone(execution.before_dispatch(db,"v","desktop_native_virtualdj_verify",False,args))
+                self.assertFalse(progress.verified_goal(db,"g","virtualdj_playhead","v"))
+                execution.observe(db,"v","desktop_native_virtualdj_verify",args,{"ok":True,"result":{"verified":True,"deck":1,"track_hash":"a"*64}},False)
             self.assertTrue(progress.verified_goal(db,"g","virtualdj_playhead","v"))
             self.assertFalse(objectives.list_goals(db,active_only=True))
         finally:f.tearDown()

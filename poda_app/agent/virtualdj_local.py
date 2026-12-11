@@ -199,4 +199,4 @@ def verify(deck,track_hash,cancelled,connection=None):
             return float(match.group(1)) if match else None
         a,b=position(first),position(last)
         verified=bool(loaded2 and playing2 and path2==path and a is not None and b is not None and b>a)
-        return {"verified":verified,"deck":deck,"detail":("VirtualDJ reports the exact selected track loaded, playing, and its playhead advancing." if verified else "VirtualDJ reports playback but advancing playhead could not be verified.")+" Physical audio output was not measured."}
+        return {"verified":verified,"deck":deck,"track_hash":track_hash if verified else None,"detail":("VirtualDJ reports the exact selected track loaded, playing, and its playhead advancing." if verified else "VirtualDJ reports playback but advancing playhead could not be verified.")+" Physical audio output was not measured."}

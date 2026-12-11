@@ -155,6 +155,14 @@ def _source_path(name: str, digest: str) -> Path:
 
 def _store_bound(name,data,*,expected_sha256=None,unique=False,source=None):
     key=(name,hashlib.sha256(data).hexdigest(),expected_sha256,unique,source)
+    parent=provider_dispatch.HANDLER.get()
+    if parent and parent["tool"]=="sandbox_write":
+        from ..brain.outcomes import materialized_file
+        from ..runtime.db import connect
+        from contextlib import closing
+        with closing(connect()) as db,db:
+            provider_dispatch.require_live_handler(db,True)
+            materialized_file(db,parent["receipt_id"],"sandbox_write",name,key[1])
     token=_STORE.set({"key":key,"used":False})
     try:return _save(name,data,expected_sha256=expected_sha256,unique=unique,source=source)
     finally:_STORE.reset(token)
