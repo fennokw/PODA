@@ -162,3 +162,12 @@ def needs_visual_refinement(proposal,progress):
         ox,oy=old.get("x"),old.get("y")
         if type(ox) in (int,float) and type(oy) in (int,float) and abs(x-ox)<.035 and abs(y-oy)<.035:return False
     return True
+
+
+# Generic noun phrases are references, never application names or PID grants.
+_GENERIC_LABEL=re.compile(r"^(?:(?:the|that|this|same|other|previous)\s+)*(?:app(?:lication)?|program|software|window)(?:\b.*)?$",re.I)
+
+def literal_application_label(message):
+    """Return a literal user-authored launch label, never a historical pronoun."""
+    label=launcher_app_name(message) or explicit_launch_target(message)
+    return label if label and not _GENERIC_LABEL.match(label) else ""

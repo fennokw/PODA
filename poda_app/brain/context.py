@@ -288,6 +288,22 @@ def resolve(original,query,session_id,*, classify=True, **kwargs):
             if kwargs.get("vector") is not None and kwargs.get("vector_model"):
                 from .regions import semantic_hits
                 pool=[row for _,row in semantic_hits(db,kwargs["vector"],kwargs["vector_model"],session_id,True)]+pool
+            from . import classifier,contract
+            if classifier.AMBIGUOUS.search(query) or contract.REFERENCE_APP.search(query):
+                # A pronoun-only reference can have no lexical overlap with
+                # its source. Add a small, recency-ranked set of retained user
+                # application requests and objective roots, not old approvals.
+                from ..agent import native_routing
+                recent=graph.query_rows(db,"""SELECT * FROM brain_experience_view
+                    WHERE role='user' AND state!='deleted' AND content IS NOT NULL
+                    AND stream_id LIKE 'session:%' AND stream_id!=?
+                    AND (? IS NULL OR id!=?) ORDER BY recorded_at DESC LIMIT 80""",(own,kwargs.get("request_id"),kwargs.get("request_id")))
+                apps=[r for r in recent if native_routing.literal_application_label(r["content"])]
+                roots=graph.query_rows(db,"""SELECT e.* FROM brain_experience_view e JOIN brain_objectives o ON o.id=e.id
+                    WHERE e.role='user' AND e.state!='deleted' AND e.stream_id!=? AND o.state IN ('active','blocked','paused')
+                    AND (? IS NULL OR e.id!=?) ORDER BY o.updated_at DESC LIMIT 8""",(own,kwargs.get("request_id"),kwargs.get("request_id"))) if db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_objectives'").fetchone() else []
+                # Preserve relevance while guaranteeing candidates with no shared words.
+                pool=pool[:3]+(apps[:6] if contract.REFERENCE_APP.search(query) else roots[:4])+pool[3:]+roots
             result.classifier_candidates=list({row["id"]:row for row in pool if row["stream_id"].startswith("session:") and row["stream_id"]!=own and row["role"]=="user" and row["id"]!=kwargs.get("request_id")}.values())[:6]
         if session_id and not kwargs.get("ephemeral") and kwargs.get("use_memory",True):
             result.observations=graph.query_rows(db,"""SELECT id,tool,outcome,verification,started_at FROM action_receipts

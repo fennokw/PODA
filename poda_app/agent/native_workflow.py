@@ -196,8 +196,11 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
             # Explicitly requested a different named app. Never inspect the old window.
             s=None
         if s and not matches and not explicit_target:
-            # In-place follow-up. Ordinary words such as phrase, cue, or track
-            # are not names of applications to launch.
+            # In-place follow-up is valid only for the already scoped chat,
+            # never a competing or unresolved historical application reference.
+            from ..brain.contract import REFERENCE_APP
+            if brain_resolution and REFERENCE_APP.search(message) and not continuation_of:
+                return blocked("Identify the exact application before using an earlier window grant.")
             matches=[a for a in apps if a["bundle"]==s["bundle"] and a["pid"]==s["pid"]]
         if s and matches and (matches[0]["bundle"]!=s["bundle"] or matches[0]["pid"]!=s["pid"]):
             # A new app needs separate authorization.

@@ -4,7 +4,7 @@ from . import graph
 
 FOLLOWUP={"resume","clarification","correction","change_target","cancel"}
 GENERIC_APP=re.compile(r"^(?:the )?(?:app(?:lication)?|program|software|window)(?:\b.*)?$",re.I)
-REFERENCE_APP=re.compile(r"\b(?:the (?:program|application|app|window)|same (?:program|application|app|window))\b",re.I)
+REFERENCE_APP=re.compile(r"\b(?:(?:the|that|this|same|other|previous) (?:program|application|app|window)|(?:open|launch|switch to|reopen) (?:it|that|this)\b)",re.I)
 
 def finalize(db,res,allow_history=True):
     from . import objectives
@@ -45,8 +45,8 @@ def finalize(db,res,allow_history=True):
         res.resolved_intent="resume"
         res.selected_objective_ids=[exact] if found else []
         res.unresolved_references=[] if found else ["unknown or terminal objective"]
-    explicit=native_routing.launcher_app_name(res.original) or native_routing.explicit_launch_target(res.original)
-    if explicit and not GENERIC_APP.match(explicit):
+    explicit=native_routing.literal_application_label(res.original)
+    if explicit:
         # A literal name is a lookup label, not a validated OS identity.
         res.routing_hint="native_lookup"
         res.target_label=explicit
@@ -54,11 +54,16 @@ def finalize(db,res,allow_history=True):
         labels=set()
         for row in res.evidence:
             if row["id"] in chosen and row["role"]=="user":
-                label=native_routing.launcher_app_name(row["content"]) or native_routing.explicit_launch_target(row["content"])
-                if label and not GENERIC_APP.match(label):labels.add(label)
+                label=native_routing.literal_application_label(row["content"])
+                if label:labels.add(label)
         if len(labels)==1:
             res.target_label=next(iter(labels));res.routing_hint="native_lookup"
         elif len(labels)>1:res.unresolved_references.append("competing application references")
+    # Never silently select the last active native grant for an unresolved
+    # historical application reference. A literal newly named app wins.
+    if REFERENCE_APP.search(res.original) and not explicit and not res.target_label and not res.selected_objective_ids:
+        if res.operation_mode!="answer" and (res.resolved_intent in FOLLOWUP or re.search(r"\b(?:open|launch|reopen|switch to|control|click|inspect|use)\b",res.original,re.I)):
+            res.unresolved_references.append("application identity requires a unique retained user reference")
     res.required_state_refresh=bool(res.target_label or res.selected_objective_ids or res.resolved_intent in FOLLOWUP)
     return res
 

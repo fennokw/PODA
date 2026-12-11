@@ -151,16 +151,26 @@ def refresh_native(db,goal,session_id):
     label=native_routing.launcher_app_name(goal["goal"]) or native_routing.explicit_launch_target(goal["goal"])
     bundle=""
     for cp in goal["checkpoints"]:
-        row=db.execute("SELECT plan_json FROM agent_proposals WHERE id=?",(cp["id"],)).fetchone()
-        try:plan=json.loads(row[0]) if row else {}
+        row=db.execute("""SELECT p.plan_json,c.plan_hash,p.receipt_ids_json,c.request_id
+            FROM agent_proposals p JOIN brain_proposal_contracts c ON c.proposal_id=p.id
+            WHERE p.id=? AND c.objective_id=? AND p.status='executed'""",(cp["id"],goal["id"])).fetchone()
+        import hashlib
+        if not row or hashlib.sha256(row[0].encode()).hexdigest()!=row[1]:continue
+        try:plan=json.loads(row[0]);receipt_ids=json.loads(row[2])
         except (ValueError,TypeError):continue
         if not plan.get("native"):continue
+        # Only a successful, exact claimed connection can establish prior app
+        # identity. A pending/forged proposal is not a historical observation.
+        from .execution import args_hash
+        if not row[3] or not db.execute("SELECT 1 FROM brain_events WHERE id=? AND role='user' AND state!='deleted'",(row[3],)).fetchone():continue
         for step in plan.get("steps",[]):
             if step.get("tool")=="desktop_native_connect":
                 args=step.get("args",{})
                 candidate=str(args.get("label") or "").split(" — ",1)[0].strip()
                 identity=str(args.get("bundle") or "")
-                if candidate and identity and identity not in native_routing.TCC_BUNDLES:
+                if candidate and identity and identity not in native_routing.TCC_BUNDLES and any(db.execute("""SELECT 1 FROM brain_dispatch_contracts d JOIN action_receipts r ON r.id=d.receipt_id
+                    WHERE r.id=? AND d.objective_id=? AND d.tool='desktop_native_connect' AND d.args_hash=?
+                    AND d.state='dispatched' AND r.outcome='succeeded'""",(rid,goal["id"],args_hash(args))).fetchone() for rid in receipt_ids):
                     label,bundle=candidate,identity
                     break
         if bundle:break

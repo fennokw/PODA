@@ -1,0 +1,48 @@
+name: PODA actual context and generic computer use (milestone 11)
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/single-brain-core]
+    paths:
+      - tools/brain_context_native_acceptance.py
+      - poda_app/brain/classifier.py
+      - poda_app/brain/context.py
+      - poda_app/brain/contract.py
+      - poda_app/brain/objectives.py
+      - poda_app/agent/native_routing.py
+      - poda_app/agent/native_workflow.py
+      - poda_app/computer_use.py
+      - .github/workflows/brain-context-native-qualification.yml
+permissions:
+  contents: read
+concurrency:
+  group: brain-context-native-qualification-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  actual-local-model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PODA_DB_KEY_HEX: '0000000000000000000000000000000000000000000000000000000000000001'
+      HF_HUB_DISABLE_TELEMETRY: '1'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Isolate the qualification profile
+        run: echo "PODA_DATA_DIR=$RUNNER_TEMP/poda-context-native" >> "$GITHUB_ENV"
+      - name: Install PODA runtime
+        run: python -m pip install -r requirements.txt
+      - name: Prepare pinned public model and local runtime
+        run: python tools/brain_context_native_acceptance.py --prepare --report "$RUNNER_TEMP/context-native-report.json"
+      - name: Qualify actual model references and unfamiliar UI
+        run: |
+          export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+          python tools/brain_context_native_acceptance.py --report "$RUNNER_TEMP/context-native-report.json"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: context-native-qualification-report
+          path: ${{ runner.temp }}/context-native-report.json
+          if-no-files-found: warn
