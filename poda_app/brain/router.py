@@ -420,7 +420,9 @@ def brain_verify_objective(identifier:str,body:ObjectiveReview):
 @router.get("/queue")
 def brain_queue(response:Response):
     response.headers["Cache-Control"]="no-store"
-    return {"objectives":objectives.call(execution.ready)}
+    from . import progression
+    with closing(connect()) as db:
+        return {"objectives":execution.ready(db),"work":progression.queue_view(db)}
 
 @router.post("/objectives/{identifier}/policy")
 def brain_objective_policy(identifier:str,body:ObjectivePolicy):

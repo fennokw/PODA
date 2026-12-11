@@ -46,6 +46,8 @@ def audit(root=ROOT):
                 violations.append({"file":rel,"line":n.lineno,"reason":"Unreviewed unattended schedule entry"})
             if name=="unattended.message" and rel not in {"poda_app/connectors/messaging/remote.py","poda_app/connectors/messaging/chat_commands.py"}:
                 violations.append({"file":rel,"line":n.lineno,"reason":"Unreviewed unattended message entry"})
+            if name in {"plan_jobs.run_claimed","scheduler.run_claimed"} and rel!="poda_app/brain/progression.py":
+                violations.append({"file":rel,"line":n.lineno,"reason":"Scheduled job bypasses shared resource admission"})
             if tail=="execute_direct" and rel not in DIRECT:
                 violations.append({"file":rel,"line":n.lineno,"reason":"Unreviewed direct typed command entry"})
             if (tail=="_invoke_handler_impl" or name=="spec['handler']") and rel not in RAW:

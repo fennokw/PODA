@@ -82,9 +82,12 @@ def claim(db,clock=None,*,identifier=None):
 def assert_lease(db,goal,version,token,clock=None):
     """Fence stale workers at dispatch and at the final verification transaction."""
     current=stamp(clock or now())
-    row=db.execute("""SELECT 1 FROM brain_verification_jobs
-       WHERE objective_id=? AND objective_version=? AND state='running'
-       AND lease_token=? AND lease_until>? AND (deadline IS NULL OR deadline>=?)""",
+    row=db.execute("""SELECT 1 FROM brain_verification_jobs j JOIN brain_objectives o ON o.id=j.objective_id
+       WHERE j.objective_id=? AND j.objective_version=? AND j.state='running'
+       AND o.version=j.objective_version AND o.state='active'
+       AND j.lease_token=? AND j.lease_until>? AND (j.deadline IS NULL OR j.deadline>=?)
+       AND NOT EXISTS(SELECT 1 FROM brain_objective_requirements d JOIN brain_objectives upstream ON upstream.id=d.requires_id
+           WHERE d.objective_id=j.objective_id AND upstream.state!='completed')""",
        (goal,version,token,current,current)).fetchone()
     if not row:raise ValueError("Verification lease cancelled, expired or superseded")
 
@@ -98,6 +101,8 @@ def finish(db,job,completed,reason,clock=None):
        (state,stamp(due),reason,stamp(current),job["objective_id"],job["lease_token"]))
 
 def run_claimed(job):
+    from .progression import require_worker
+    require_worker("verify",job)
     from ..runtime.db import connect
     from . import execution
     try:
@@ -116,9 +121,12 @@ def tick():
 
 async def scheduler():
     from . import progression
-    while True:
-        try:await asyncio.gather(*(asyncio.to_thread(progression.tick) for _ in range(progression.WORKERS)))
-        except Exception:
-            # A database outage is not permission to run a job without its lease.
-            pass
-        await asyncio.sleep(15)
+    async def worker():
+        while True:
+            try:await asyncio.to_thread(progression.tick)
+            except Exception:
+                # A database outage is not permission to run work without its lease.
+                pass
+            await asyncio.sleep(15)
+    # A long job must not prevent the other admitted worker from taking new work.
+    await asyncio.gather(*(worker() for _ in range(progression.WORKERS)))

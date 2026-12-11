@@ -744,6 +744,8 @@ def verify_objective(goal,version,confirm,*,lease_token=None):
 
 def recover(db):
     if not installed(db):return
+    from .progression import recover as recover_progression
+    recover_progression(db)
     # No stale process lease can grant a write on restart.
     for row in db.execute("""SELECT DISTINCT d.objective_id FROM brain_dispatch d JOIN action_receipts r
         ON r.id=d.receipt_id WHERE r.outcome='running' AND d.mutating=1"""):

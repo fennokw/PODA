@@ -413,7 +413,7 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
             # A read after a queued mutation must not inspect pre-mutation state.
             if (pending_mutations or draft_only) and not unattended:
                 pending_mutations.append(step)
-                tool_results_for_model.append({"role":"tool","content":"Queued after the preceding reviewed action."})
+                tool_results_for_model.append({"role":"tool","content":"Drafted for individual review; no tool executed." if draft_only else "Queued after the preceding reviewed action."})
                 continue
             if spec["mutating"] or spec["requires_confirmation"]:
                 from . import grants
@@ -484,7 +484,7 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
                                      "calendar_binding": calendar_service._expected.get() or calendar_service.binding(),
                                      "rationale": out["rationale"], "model": model,
                                      "continuation_of": continuation_of,
-                                     **({"brain_replan":worker["job"]["lease_token"]} if draft_only else {}),
+                                     **({"brain_replan":progression.draft_identity(worker["job"])} if draft_only else {}),
                                  }, default=str), "[]"))
             if saved.rowcount:
                 from ..brain.execution import bind_proposal
@@ -577,6 +577,10 @@ def workflow_lineage(proposal: dict) -> list[dict]:
 def _transition(proposal_id: str, expected: str, status: str, receipt_ids: list[str] | None = None) -> bool:
     conn = connect()
     try:
+        if expected=="pending" and status=="running":
+            from ..brain.progression import assert_proposal_admission
+            conn.execute("BEGIN IMMEDIATE")
+            assert_proposal_admission(conn,proposal_id)
         result = conn.execute("""UPDATE agent_proposals
                                  SET status=?, receipt_ids_json=?, decided_at=?
                                  WHERE id=? AND status=?""",

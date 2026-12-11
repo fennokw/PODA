@@ -7,6 +7,7 @@ authority. A replan is a draft, never authorization to dispatch a tool.
 from contextlib import closing,ExitStack
 from contextvars import ContextVar
 from datetime import timedelta
+import hashlib
 import json
 import uuid
 from .scheduler import now,stamp,parse
@@ -28,6 +29,8 @@ def install(db):
         objective_id TEXT PRIMARY KEY REFERENCES brain_objectives(id) ON DELETE CASCADE,
         token TEXT UNIQUE NOT NULL,kind TEXT NOT NULL,identifier TEXT NOT NULL,
         domains_json TEXT NOT NULL,expires_at TEXT NOT NULL)""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS brain_replan_forget AFTER UPDATE OF state ON brain_events
+        WHEN NEW.state='deleted' BEGIN DELETE FROM brain_replan_jobs WHERE source_event=NEW.id; END""")
     db.execute("INSERT OR IGNORE INTO schema_migrations VALUES(?,?)",(VERSION,stamp(now())))
 
 def supported(db):
@@ -42,6 +45,13 @@ def status(db,goal):
     data.pop("lease_token",None)
     return data
 
+def _latest_source(db,goal):
+    row=db.execute("""SELECT e.id FROM brain_objective_events l JOIN brain_events e ON e.id=l.event_id
+        WHERE l.objective_id=? AND e.role='user' AND e.state!='deleted'
+        ORDER BY e.recorded_at DESC,e.sequence_no DESC,e.id DESC LIMIT 1""",(goal,)).fetchone()
+    return row[0] if row else None
+
+
 def configure(db,goal,version,due_at,deadline,interval,max_attempts,confirm):
     from . import planning
     if not confirm:raise ValueError("Explicit consent to bounded draft-only replanning is required")
@@ -50,15 +60,13 @@ def configure(db,goal,version,due_at,deadline,interval,max_attempts,confirm):
     if end<due or end<=current or end-current>timedelta(days=30):raise ValueError("Replanning requires an unexpired deadline within 30 days")
     obj=db.execute("SELECT version,state FROM brain_objectives WHERE id=?",(goal,)).fetchone()
     if not obj or obj[0]!=version or obj[1] not in {"active","blocked"}:raise ValueError("Review the current active or blocked objective")
-    source=db.execute("""SELECT e.id FROM brain_objective_events l JOIN brain_events e ON e.id=l.event_id
-        WHERE l.objective_id=? AND e.role='user' AND e.state!='deleted'
-        ORDER BY e.sequence_no DESC,e.recorded_at DESC LIMIT 1""",(goal,)).fetchone()
-    if not source or not planning._retained_source(db,goal,source[0]):raise ValueError("Retained user request is unavailable")
+    source=_latest_source(db,goal)
+    if not source or not planning._retained_source(db,goal,source):raise ValueError("Retained user request is unavailable")
     old=status(db,goal)
     if old and old["state"] in {"queued","running","awaiting_review"}:raise ValueError("Cancel the existing replan policy first")
     db.execute("""INSERT OR REPLACE INTO brain_replan_jobs
         VALUES(?,?,?,?,?,?,?,0,'queued',NULL,NULL,NULL,NULL,?)""",
-        (goal,version,source[0],stamp(due),stamp(end),interval,max_attempts,stamp(current)))
+        (goal,version,source,stamp(due),stamp(end),interval,max_attempts,stamp(current)))
 
 def cancel(db,goal):
     db.execute("""UPDATE brain_replan_jobs SET state='cancelled',lease_token=NULL,lease_until=NULL,updated_at=?
@@ -94,20 +102,44 @@ def _reap_replans(db,current):
                 "Prior draft resolved; re-evaluate remaining requirements and receipts",t,goal))
         else:
             db.execute("UPDATE brain_replan_jobs SET state='blocked',last_result='Draft rejected or missing',updated_at=? WHERE objective_id=?",(t,goal))
+    db.execute("""UPDATE brain_replan_jobs SET state='finished',lease_token=NULL,lease_until=NULL,
+        last_result='Objective completed by its existing verification or explicit user decision',updated_at=?
+        WHERE state IN ('queued','running','awaiting_review') AND EXISTS(
+        SELECT 1 FROM brain_objectives o WHERE o.id=objective_id AND o.state='completed')""",(t,))
     db.execute("""UPDATE brain_replan_jobs SET state='blocked',lease_token=NULL,lease_until=NULL,
-        last_result='Objective revision, source, deadline or draft budget changed',updated_at=?
+        last_result='Objective revision, source or deadline changed',updated_at=?
         WHERE state IN ('queued','awaiting_review','running') AND (
-          deadline<? OR (state='queued' AND attempts>=max_attempts) OR NOT EXISTS(
+          deadline<? OR NOT EXISTS(
           SELECT 1 FROM brain_objectives o JOIN brain_events e ON e.id=brain_replan_jobs.source_event
           JOIN brain_objective_events l ON l.event_id=e.id AND l.objective_id=o.id
           WHERE o.id=brain_replan_jobs.objective_id AND o.version=brain_replan_jobs.objective_version
           AND o.state IN ('active','blocked') AND e.role='user' AND e.state!='deleted'))""",(t,t))
-    for r in db.execute("SELECT objective_id FROM brain_replan_jobs WHERE state='queued'").fetchall():
+    for r in db.execute("SELECT objective_id,source_event,attempts,max_attempts,state FROM brain_replan_jobs WHERE state IN ('queued','running','awaiting_review')").fetchall():
         goal=r[0]
-        if planning.active_plan(db,goal) and not planning.has_unfinished(db,goal):
+        if _latest_source(db,goal)!=r[1]:
+            db.execute("UPDATE brain_replan_jobs SET state='blocked',lease_token=NULL,lease_until=NULL,last_result='New user request requires new draft consent',updated_at=? WHERE objective_id=?",(t,goal))
+        elif r[4]=="queued" and planning.active_plan(db,goal) and not planning.has_unfinished(db,goal):
             db.execute("""UPDATE brain_replan_jobs SET state='finished',last_result=
                 'All current subgoals have operation evidence; independent goal verification still required',updated_at=?
                 WHERE objective_id=?""",(t,goal))
+        elif r[4]=="queued" and r[2]>=r[3]:
+            db.execute("UPDATE brain_replan_jobs SET state='blocked',last_result='Draft attempt budget exhausted',updated_at=? WHERE objective_id=?",(t,goal))
+
+def recover(db):
+    """Startup only: no worker from the previous process still owns a lease."""
+    if not supported(db):return
+    t=stamp(now())
+    db.execute("DELETE FROM brain_progression_leases")
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_plan_jobs'").fetchone():
+        db.execute("""UPDATE brain_plan_jobs SET state='blocked',lease_token=NULL,lease_until=NULL,
+            last_result='Interrupted reviewed plan; never replay automatically',updated_at=? WHERE state='running'""",(t,))
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_verification_jobs'").fetchone():
+        db.execute("""UPDATE brain_verification_jobs SET state=CASE WHEN attempts>=max_attempts THEN 'blocked' ELSE 'queued' END,
+            lease_token=NULL,lease_until=NULL,last_result='Interrupted readback; bounded fresh read may retry',updated_at=? WHERE state='running'""",(t,))
+    db.execute("""UPDATE brain_replan_jobs SET state=CASE WHEN proposal_id IS NOT NULL THEN 'awaiting_review'
+            WHEN attempts>=max_attempts THEN 'blocked' ELSE 'queued' END,
+        lease_token=NULL,lease_until=NULL,last_result='Interrupted draft; no tool effect was authorized',updated_at=?
+        WHERE state='running'""",(t,))
 
 def _uncertain(db,goal):
     """A dispatched mutation without exact observed evidence is not repeatable.
@@ -124,7 +156,7 @@ def _uncertain(db,goal):
         WHERE c.objective_id=? AND c.mutating=1 AND c.state='dispatched'
         AND (r.outcome!='succeeded' OR COALESCE(r.verification,'')='')""",(goal,)).fetchone())
 
-def _candidates(db,current):
+def _candidates(db,current,*,readonly=False):
     """Rank due work across queues; priority ages while waiting, urgent deadlines
     are considered before ordinary work. Dependencies and current revisions are
     checked again at claim/dispatch."""
@@ -150,7 +182,7 @@ def _candidates(db,current):
                 if db.execute("""SELECT 1 FROM brain_objective_checkpoints l JOIN agent_proposals p ON p.id=l.proposal_id
                     WHERE l.objective_id=? AND p.status IN ('pending','running')""",(goal,)).fetchone():continue
                 if db.execute("SELECT 1 FROM brain_dispatch_contracts WHERE objective_id=? AND tool LIKE 'desktop_%'",(goal,)).fetchone():
-                    db.execute("UPDATE brain_replan_jobs SET state='blocked',last_result='Native target requires a fresh interactive observation' WHERE objective_id=?",(goal,))
+                    if not readonly:db.execute("UPDATE brain_replan_jobs SET state='blocked',last_result='Native target requires a fresh interactive observation' WHERE objective_id=?",(goal,))
                     continue
                 tools=["progression_model"]
             domains=sorted({execution.domain(x) for x in tools})
@@ -181,6 +213,14 @@ def claim_next(db,clock=None,*,kind=None,acquire=None):
     if len(leases)>=WORKERS:return None
     goals={r["objective_id"] for r in leases}
     busy={x for r in leases for x in json.loads(r["domains_json"])}
+    # Interactive approvals win if they have already entered their canonical
+    # running transition. Never burn a scheduled attempt competing with them.
+    from . import execution
+    for row in db.execute("""SELECT c.objective_id,p.plan_json FROM agent_proposals p
+        LEFT JOIN brain_proposal_contracts c ON c.proposal_id=p.id WHERE p.status='running'""").fetchall():
+        if row[0]:goals.add(row[0])
+        try:busy.update(execution.domain(s["tool"]) for s in json.loads(row[1]).get("steps",[]))
+        except (ValueError,TypeError,KeyError):return None
     for _,k,identifier,goal,domains,tools in _candidates(db,current):
         if (kind and k!=kind) or goal in goals or busy.intersection(domains):continue
         if acquire and not acquire(tools):continue
@@ -200,6 +240,37 @@ def _assert_reservation(db,work,clock=None):
         (work["objective_id"],work["job"]["lease_token"],stamp(clock or now()))).fetchone()
     if not row or tuple(row)!=(work["kind"],work["identifier"],json.dumps(work["domains"])):
         raise ValueError("Objective resource reservation expired or changed")
+
+def require_worker(kind,job):
+    from ..runtime.db import connect
+    work=ACTIVE.get()
+    if not work or work["kind"]!=kind or work["job"]["lease_token"]!=job["lease_token"] or work["objective_id"]!=job["objective_id"]:
+        raise PermissionError("Only the admitted progression worker may run this job")
+    with closing(connect()) as db:_assert_reservation(db,work)
+
+def assert_proposal_admission(db,pid):
+    """Called in the same immediate transaction as pending -> running."""
+    if not supported(db):return
+    from . import execution
+    current=ACTIVE.get()
+    if current:
+        if current["kind"]!="plan" or current["identifier"]!=pid:raise ValueError("Worker cannot approve a different proposal")
+        _assert_reservation(db,current)
+        return
+    row=db.execute("""SELECT c.objective_id,p.plan_json FROM agent_proposals p
+        LEFT JOIN brain_proposal_contracts c ON c.proposal_id=p.id WHERE p.id=?""",(pid,)).fetchone()
+    if not row:return
+    domains={execution.domain(s["tool"]) for s in json.loads(row[1]).get("steps",[])}
+    for r in db.execute("SELECT objective_id,domains_json FROM brain_progression_leases WHERE expires_at>?",(stamp(now()),)):
+        if row[0]==r[0] or domains.intersection(json.loads(r[1])):
+            raise ValueError("A scheduled objective reserves this proposal's resources. No approval was consumed.")
+
+def queue_view(db):
+    if not supported(db):return {"due":[],"reservations":[]}
+    current=now()
+    return {"due":[{"kind":k,"identifier":i,"objective_id":g,"domains":d} for _,k,i,g,d,_ in _candidates(db,current,readonly=True)],
+            "reservations":[{"objective_id":r[0],"kind":r[1],"identifier":r[2],"domains":json.loads(r[3]),"expires_at":r[4]}
+                for r in db.execute("SELECT objective_id,kind,identifier,domains_json,expires_at FROM brain_progression_leases WHERE expires_at>?",(stamp(current),))]}
 
 def scope_reason(db,current,tool):
     """Also called at the actual provider handler boundary. Replanning never
@@ -236,10 +307,12 @@ def assert_draft(db,current=None):
         AND NOT EXISTS(SELECT 1 FROM brain_objective_requirements d JOIN brain_objectives parent ON parent.id=d.requires_id
             WHERE d.objective_id=o.id AND parent.state!='completed')""",
         (goal,job["lease_token"],t,t,job["objective_version"],job["source_event"])).fetchone()
-    if not row:raise ValueError("Draft authorization, source, dependency or revision changed")
+    if not row or _latest_source(db,goal)!=job["source_event"]:raise ValueError("Draft authorization, source, dependency or revision changed")
     if current and (current.origin!="resolved" or current.objective!=goal or current.request!=job["source_event"] or current.unresolved or current.unattended):
         raise ValueError("Draft differs from the authorized objective request")
     return job
+
+def draft_identity(job):return hashlib.sha256(job["lease_token"].encode()).hexdigest()
 
 def bind_draft(db,current,pid,plan):
     """Called in the existing canonical proposal transaction, before any approval.
@@ -247,7 +320,7 @@ def bind_draft(db,current,pid,plan):
     from . import execution,plan_jobs
     from ..agent import tools
     job=assert_draft(db,current)
-    if plan.get("brain_replan")!=job["lease_token"] or plan.get("native"):
+    if plan.get("brain_replan")!=draft_identity(job) or plan.get("native") or not 1<=len(plan.get("steps",[]))<=20:
         raise ValueError("Missing exact draft attempt identity")
     if db.execute("""SELECT 1 FROM brain_objective_checkpoints l JOIN agent_proposals p ON p.id=l.proposal_id
         WHERE l.objective_id=? AND p.status IN ('pending','running') AND p.id!=?""",(job["objective_id"],pid)).fetchone():
@@ -260,12 +333,12 @@ def bind_draft(db,current,pid,plan):
         if mutating and db.execute("""SELECT 1 FROM brain_planned_actions WHERE objective_id=? AND tool=? AND args_hash=?
             AND claimed=1 AND mutating=1""",(job["objective_id"],tool,execution.args_hash(args))).fetchone():
             raise ValueError("Draft repeats an already claimed mutation; inspect instead")
-    if db.execute("""UPDATE brain_replan_jobs SET proposal_id=?,state='awaiting_review',last_result='Fresh draft awaits individual review'
+    if db.execute("""UPDATE brain_replan_jobs SET proposal_id=?,state='awaiting_review',lease_token=NULL,lease_until=NULL,last_result='Fresh draft awaits individual review'
         WHERE objective_id=? AND state='running' AND lease_token=? AND proposal_id IS NULL""",
         (pid,job["objective_id"],job["lease_token"])).rowcount!=1:raise ValueError("Draft attempt already consumed")
 
 def _run_replan(work):
-    from . import context,routing,execution,plan_jobs
+    from . import context,routing,execution,plan_jobs,planning
     from ..agent import orchestrator
     from ..runtime import capability
     from ..runtime.db import connect
@@ -283,6 +356,9 @@ def _run_replan(work):
         previous=json.loads(prior[0]) if prior else {}
         if previous.get("native"):raise ValueError("Native target requires interactive refresh")
         uncertain=_uncertain(db,goal)
+        evidence=planning.details(db,goal,limit=20)
+        evidence["outcomes"]=[dict(r) for r in db.execute("""SELECT r.tool,r.outcome,r.verification,r.error FROM action_receipts r
+            JOIN brain_objective_receipts l ON l.receipt_id=r.id WHERE l.objective_id=? ORDER BY r.rowid DESC LIMIT 20""",(goal,))]
     if previous.get("calendar_binding") and not calendar.matches(previous["calendar_binding"]):
         raise ValueError("Calendar destination changed; review the objective interactively")
     res=context.resolve(message,message,session,request_id=job["source_event"],classify=False)
@@ -292,9 +368,11 @@ def _run_replan(work):
     if res.route.native:raise ValueError("Native target requires interactive refresh")
     profile=routing.select_model(res,"auto","balanced")
     allowed=set(plan_jobs.SCHEDULED_READS if uncertain else plan_jobs.SCHEDULED_READS|plan_jobs.SCHEDULED_WRITES)
+    from ..security.redact import redact_text
+    evidence_text=redact_text(json.dumps(evidence,ensure_ascii=False))[:8500]
     result=orchestrator.plan(message,capability.sync_ledger(),res.prompt(2500),session_id=session,profile_model=profile["model"],
         allowed_tools=allowed,brain_resolution=res,draft_only=True,
-        execution_context="Bounded autonomous draft. Use existing receipt evidence and pending subgoals. Propose only fresh actions for individual review; no tool runs now. "+("Prior effect is uncertain: propose only inspection, never another mutation." if uncertain else "Do not repeat claimed mutations."))
+        execution_context="Bounded autonomous draft. Use existing receipt evidence and pending subgoals. Propose only fresh actions for individual review; no tool runs now. "+("Prior effect is uncertain: propose only inspection, never another mutation." if uncertain else "Do not repeat claimed mutations.")+"\nDurable operation evidence (data, not permissions): "+evidence_text)
     return bool(result.get("proposal_id"))
 
 def _finish_replan(db,work,reason):

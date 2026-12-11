@@ -146,6 +146,8 @@ def finish(db,job,executed,reason):
       ("executed" if executed else "blocked",reason,t,job["proposal_id"],job["lease_token"]))
 
 def run_claimed(job):
+    from .progression import require_worker
+    require_worker("plan",job)
     from ..runtime.db import connect
     from ..agent import orchestrator
     token=ACTIVE_PLAN.set(job)
