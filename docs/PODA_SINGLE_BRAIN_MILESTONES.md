@@ -1,6 +1,6 @@
 # PODA Single Brain — implementation milestone tracker
 
-**Progress: 8 of 20 certified. Next: 9. Overall release: HOLD.**
+**Progress: 9 of 20 certified. Next: 10. Overall release: HOLD.**
 
 This tracker operationalizes the original Single Brain implementation specification and handoff; it does not supersede or narrow them. Keep existing implementation and independent security controls. Work on `feat/single-brain-core`; do not merge into main or deploy adapters without authorization.
 
@@ -20,8 +20,8 @@ On each continuation, complete the earliest unfinished milestone. Implement, int
 | 6 | Native/local execution | Computer use, filesystem, software, GitHub, plugins and code execution have no known unbound execution, bypass or false success paths | PASS — exact local/provider claims, verified readbacks and regression gates |
 | 7 | Other cognitive entry points | Daily automations, projects, voice and remaining entry points consume unified brain; unattended permissions remain independent | PASS — occurrence-bound unattended authority, exact project/voice/record effects, Linux and macOS gates |
 | 8 | Persistent generalized planning | Complex requests become durable objectives, subgoals and actionable dependencies | PASS — persistent semantic and exact action graphs, revision and dependency enforcement, Linux/macOS gates |
-| 9 | Autonomous progression | Multiple objectives progress with prioritization, resource arbitration and bounded replanning across failures and interruptions | Next |
-| 10 | Outcome verification and recovery | Valid end-state evidence required; no replay of uncertain mutations or stale approvals | Pending |
+| 9 | Autonomous progression | Multiple objectives progress with prioritization, resource arbitration and bounded replanning across failures and interruptions | PASS — unified admission, concurrent reviewed work, bounded recovery drafts, Linux/macOS gates |
+| 10 | Outcome verification and recovery | Valid end-state evidence required; no replay of uncertain mutations or stale approvals | Next |
 | 11 | Context and generic computer use | Actual-model reference resolution and unfamiliar application fixtures pass without app-name hardcoding | Pending |
 | 12 | Unified experience and memory | Retained chronology, committed graph-edit influence, temporal retrieval, associative regions and bounded context verified | Pending |
 | 13 | Procedural learning and Sleep | Verified experiences form durable, reviewed reusable procedures with provenance | Pending |
@@ -328,3 +328,36 @@ Certified **code baseline**: `29eaf69348d67cf9468aedee8b1b5a457d60311b`. Five im
 Milestone 8 acceptance is met for the implemented persistent planning architecture and automated regression gates. Model output in integration fixtures is controlled; this is not evidence of arbitrary actual-model decomposition quality. The fallback intentionally leaves unresolved requirements explicit rather than certifying a complete plan. Cross-objective autonomous prioritization, resource arbitration and bounded replanning are Milestone 9; generalized end-state verification and recovery are Milestone 10. Actual-model generic computer use and final physical Mac/live account validation remain later acceptance requirements. Overall release remains HOLD.
 
 Proceed with **Milestone 9: Autonomous progression**. Implement, test, repair, push and audit through the complete milestone, preserving the reviewed execution boundary.
+
+
+## Milestone 9 — PASS (2026-12-10 EST / 2026-12-11 UTC)
+
+Starting revision: `90ae2e86ef82d064883607653f5ab489cdcffab3` (Milestone 8 certification).
+
+Certified **code baseline**: `c703c2add6c2d84cc0f4af3b662b1d035b9536ec`. Three implementation/repair commits and 13 changed files relative to the starting revision. This certification changes only the tracker. No merge or deployment.
+
+### Implementation and completion audit
+
+| Requirement | Delivered and tested |
+|---|---|
+| Unified autonomous progression | Reviewed plan execution, scheduled readback and opt-in replanning share a durable objective-aware admission queue and two independently running workers. Due time, urgent deadlines, bounded priority aging, deterministic tie-breakers and completed dependencies control admission. The same canonical Brain objective, proposal, dispatch and receipt contracts remain authoritative. |
+| Resource arbitration | Atomic per-objective and domain reservations, leased worker identity and ordered existing resource locks allow independent work to progress concurrently while serializing conflicting domains. Interactive proposal admission and scheduled admission cannot consume a competing approval; busy resources do not spend retry attempts. Runtime tests execute actual isolated filesystem and local calendar operations on separate threads and assert same-resource exclusion, later progression and no residual lease. |
+| Bounded replanning | Explicit opt-in, retained user source, objective revision, due time, deadline, interval and attempt budget constrain draft generation. The unified resolver, model selection and persisted graph/receipt evidence produce a fresh exact reviewable proposal. Draft identity and pending proposal bind atomically; draft workers cannot dispatch tools or grant access, and master/delegated/automatic approval cannot execute a fresh draft. Existing reviewed scheduled batches retain their separate exact consent. |
+| Failure and interruption | Startup reconciles interrupted plans and reservations, preserves retry budgets and permits only bounded fresh reads/drafts. Interrupted or uncertain mutations are never blindly repeated; uncertainty restricts replanning to inspection. Exact failed-read or never-dispatched-step replacements retain historical receipts and require a new successful observed effect. Cancellation between reviewed operations prevents the next effect; cancellation during inference prevents a new draft. Source retirement, revision change, deadline and lease expiry fence stale work. |
+| Integration | Existing scheduler, plan executor, interactive proposal admission, provider dispatch, planning graph and progress reconciliation consume the new policy. Objective inspector exposes draft scheduling, status, cancellation and individual review; queue API exposes work/reservations without worker tokens. No second planner or separate execution authorization was introduced. |
+| Completion discipline | Scheduling or a successful operation receipt does not establish completed objective state. Independent typed verification remains required; unresolved requirements and uncertain effects remain explicit. Existing native, destructive, plugin, provider and unattended authorization boundaries remain in force. |
+
+### Exact-revision verification
+
+- [Linux architecture/integration 48685438129](https://github.com/fennokw/PODA/actions/runs/48685438129): both jobs completed **success**. **523 passed, 2 skipped, 0 failed** in the main integration invocation; independent **8 memory-pairing tests passed**. Architecture vetted 361 source files; 150 Brain unit test executions (2 skipped), 10 native-routing, 3 semantic-selection and 5 verification-provider tests passed their gates. SQLCipher availability, compilation, JavaScript syntax, 100k-node indexed recall and static execution inventory passed.
+- [macOS desktop 48685438081](https://github.com/fennokw/PODA/actions/runs/48685438081): both jobs completed **success**. Native Swift compile/smoke, signed Apple Silicon application packaging/launch, **5 packaged-backend smoke tests passed**, **635 Python tests passed, 19 skipped, 0 failed, 8 subtests passed**, separate **8 memory-pairing tests passed**, JavaScript regressions and **1 managed Hindsight test passed (6 deselected)**. Apple Silicon artifact uploaded (16475260916).
+- Independent local reproduction from the exact CI archive: all 330 compared source/test/tool files matched the tested copy byte-for-byte; **19 progression test executions passed**, broader **270 passed, 1 skipped**, **8 memory-pairing tests passed**, and 8 desktop/chat recovery JavaScript tests passed. Five repeated runtime progression-suite invocations each passed all 7 tests. Direct HTTP smoke verified consent rejection, schedule creation, queue visibility, objective display and cancellation. Static inventory: 47 reviewed entries, zero violations under its defined rules.
+- A separate real encrypted-profile migration smoke created a queued reviewed plan on the Step 8 code baseline, opened the same isolated profile on the final Step 9 code, dispatched the actual file operation, persisted its receipt and released the reservation. A three-process restart smoke preserved the two-attempt draft budget and blocked the exhausted job without producing a proposal or dispatch. No personal profile or external account was used.
+- Full local invocation: **633 passed, 20 skipped, 1 failed, 8 subtests passed**. Scanned-PDF OCR failed identically on the unchanged Step 8 baseline because this Linux container lacks RapidOCR/ONNX Runtime; the OCR source is unchanged. The provisioned macOS final full suite passed. No tests were removed or waived. Counts overlap; do not sum them as unique tests.
+- An initial concurrent test exposed a transient resource-contention return; the fixture was corrected to exercise bounded re-admission without consuming a scheduled attempt. Actual concurrent operations, ordering, exclusion and receipts remained asserted. Additional post-push audits repaired admission races, restart recovery and failed-read replacement before the final exact-revision gates. No authorization requirement was relaxed.
+
+### Scope and next step
+
+Milestone 9 acceptance is met for implemented persistent progression and automated regression gates. Resource reservations are conservative by domain, with two scheduled workers. New replans remain drafts requiring fresh exact review; this is an intentional preservation of existing authorization rather than blanket autonomous mutation authority. Native/unsupported operations require fresh interactive access. Tests exercise real isolated local effects and controlled model replies; arbitrary actual-model planning quality, live personal-account operation and physical-user Mac validation are not claimed. Generalized end-state verification, recovery from uncertain effects and the remaining milestones remain independently required. Overall release remains HOLD.
+
+Proceed with **Milestone 10: Outcome verification and recovery**. Continue implementation, test, repair, push and audit through the full milestone.
