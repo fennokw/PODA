@@ -1,6 +1,6 @@
 # PODA Single Brain — implementation milestone tracker
 
-**Progress: 7 of 20 certified. Next: 8. Overall release: HOLD.**
+**Progress: 8 of 20 certified. Next: 9. Overall release: HOLD.**
 
 This tracker operationalizes the original Single Brain implementation specification and handoff; it does not supersede or narrow them. Keep existing implementation and independent security controls. Work on `feat/single-brain-core`; do not merge into main or deploy adapters without authorization.
 
@@ -19,8 +19,8 @@ On each continuation, complete the earliest unfinished milestone. Implement, int
 | 5 | Connector execution | Email, calendar, Notion, messaging and other external integration operations inherit validated cognitive contracts and independent authorization | PASS — exact provider claims, independent grants and connector regressions |
 | 6 | Native/local execution | Computer use, filesystem, software, GitHub, plugins and code execution have no known unbound execution, bypass or false success paths | PASS — exact local/provider claims, verified readbacks and regression gates |
 | 7 | Other cognitive entry points | Daily automations, projects, voice and remaining entry points consume unified brain; unattended permissions remain independent | PASS — occurrence-bound unattended authority, exact project/voice/record effects, Linux and macOS gates |
-| 8 | Persistent generalized planning | Complex requests become durable objectives, subgoals and actionable dependencies | Next |
-| 9 | Autonomous progression | Multiple objectives progress with prioritization, resource arbitration and bounded replanning across failures and interruptions | Pending |
+| 8 | Persistent generalized planning | Complex requests become durable objectives, subgoals and actionable dependencies | PASS — persistent semantic and exact action graphs, revision and dependency enforcement, Linux/macOS gates |
+| 9 | Autonomous progression | Multiple objectives progress with prioritization, resource arbitration and bounded replanning across failures and interruptions | Next |
 | 10 | Outcome verification and recovery | Valid end-state evidence required; no replay of uncertain mutations or stale approvals | Pending |
 | 11 | Context and generic computer use | Actual-model reference resolution and unfamiliar application fixtures pass without app-name hardcoding | Pending |
 | 12 | Unified experience and memory | Retained chronology, committed graph-edit influence, temporal retrieval, associative regions and bounded context verified | Pending |
@@ -298,3 +298,33 @@ Certified **code baseline**: `589d35bdd74c11e0deaa2b6a662c08149d360e58`. Seven i
 Milestone 7 acceptance is met for the reviewed application entry points, independent unattended permissions and automated regressions. Tests use isolated synthetic data and provider/process fixtures where appropriate; no personal account, real message delivery, audible output or physical-user Mac validation is claimed. The static inventory is not a proof against arbitrary dynamic Python execution. No changes to `main`; overall release remains HOLD. Live F16/Mac adapter qualification, actual-model generalization, generalized planning/outcome verification, full release acceptance and other later milestones remain independently required.
 
 Proceed with **Milestone 8: Persistent generalized planning**. Complex requests must produce durable objectives, subgoals and actionable dependencies through the unified Brain. Continue implementation, testing, fixes, push and audit through the complete milestone, not a partial push.
+
+
+## Milestone 8 — PASS (2026-12-10 EST / 2026-12-11 UTC)
+
+Starting revision: `b12a1c9bab371ee80f4cbd1752e31ee88b91198f` (Milestone 7 certification).
+
+Certified **code baseline**: `29eaf69348d67cf9468aedee8b1b5a457d60311b`. Five implementation/repair commits and 12 changed files relative to the starting revision. This certification changes only the tracker. No merge or deployment.
+
+### Implementation and completion audit
+
+| Requirement | Delivered and tested |
+|---|---|
+| Persistent objectives and subgoals | The existing canonical Brain objective is the parent of a durable, source-linked, revisioned semantic outline and exact planned-action graph. Model outlines are bounded, validated DAGs with observable criteria and tool-scope checks; invalid IDs, cycles, dependencies and provenance are rejected. Concrete fallback projects actual action checkpoints and leaves an explicit outstanding-review node rather than inventing complete semantic decomposition. |
+| Actionable dependencies | Canonical proposals materialize exact argument hashes, ordinal dependencies and subgoal bindings. Claiming is one-use, transactional, and checked at dispatch against the objective, revision, exact reviewed next action and observed prerequisites. Read-after-write operations wait for preceding reviewed effects; dependencies extend across observed continuations. Existing tool grants, confirmation, plugin, unattended and native controls are independent. |
+| Persistence and continuity | Durable graph survives database reopen and idempotent migration. A fresh compatible conversation can resume an observed, safe objective without replaying old executable arguments or approvals; uncertain and native targets retain their fresh-observation fences. Corrections invalidate earlier pending proposals. Source retirement removes derived plan data and invalidates stale approval revisions. |
+| Evidence and completion | Actual receipt identity, exact dispatch binding and observed outcome determine action state. Claimed missing or uncertain effects are not fresh actions; replay across revised outlines is fenced. A pending semantic subgoal prevents automatic verified completion. A successful action receipt is operation evidence, not proof of the whole deliverable. |
+| Integration | Existing planner, orchestrator, objective resolver, proposal, progress and Brain inspector consume the same graph. The normal chat endpoint exposes concrete fallback and durable dependencies; the local-calendar-to-workload integration exercises real cross-domain dispatch and readback. No separate cognitive planner was introduced. |
+
+### Exact-revision verification
+
+- [Linux architecture/integration 48681654789](https://github.com/fennokw/PODA/actions/runs/48681654789): both jobs completed **success**. **504 passed, 2 skipped, 0 failed** in the integration invocation; **8 passed** in a separate clean memory-pairing invocation. Architecture preflight vetted 358 source files; 138 unit executions, 10 native-routing tests, 3 semantic-selection tests and 5 verification-provider tests passed their gates. SQLCipher, indexed recall benchmark and static execution inventory passed.
+- [macOS desktop 48681654850](https://github.com/fennokw/PODA/actions/runs/48681654850): both jobs completed **success**. Source preflight, native Swift compile/smoke, signed app packaging/launch, **5 packaged-backend smoke tests**, **616 Python tests passed, 19 skipped, 0 failed, 8 subtests passed**, independent **8 memory-pairing tests**, JavaScript regressions and **1 managed Hindsight test passed (6 deselected)**. Apple Silicon artifact uploaded (16473152420).
+- Independent reproduction from the exact CI source archive: **183 passed, 1 skipped** across Brain, resumable chat, context recovery and daily scheduling; **86 passed** in focused planning, execution, frontend and chat tests; **8 passed** in the independent memory-pairing invocation. The locally tested copy matched the final archive byte-for-byte, excluding generated test caches. Static inventory: 47 entries, zero violations under its defined rules. These runs overlap; do not sum counts as unique tests.
+- Earlier failures (malformed fixture, test import, runtime dependency in architecture preflight, and frontend em-dash rule) were corrected. The last code commit changes frontend copy only and the full final-revision gates were rerun. No test or permission requirement was removed to obtain a pass.
+
+### Scope and next step
+
+Milestone 8 acceptance is met for the implemented persistent planning architecture and automated regression gates. Model output in integration fixtures is controlled; this is not evidence of arbitrary actual-model decomposition quality. The fallback intentionally leaves unresolved requirements explicit rather than certifying a complete plan. Cross-objective autonomous prioritization, resource arbitration and bounded replanning are Milestone 9; generalized end-state verification and recovery are Milestone 10. Actual-model generic computer use and final physical Mac/live account validation remain later acceptance requirements. Overall release remains HOLD.
+
+Proceed with **Milestone 9: Autonomous progression**. Implement, test, repair, push and audit through the complete milestone, preserving the reviewed execution boundary.
