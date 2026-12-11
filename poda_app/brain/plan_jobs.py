@@ -86,7 +86,7 @@ def cancel(db,goal,pid):
     db.execute("""UPDATE brain_plan_jobs SET state='cancelled',lease_token=NULL,lease_until=NULL,updated_at=?
         WHERE objective_id=? AND proposal_id=? AND state IN ('queued','running')""",(stamp(now()),goal,pid))
 
-def claim(db,clock=None):
+def reap(db,clock=None):
     current=clock or now();t=stamp(current)
     # Never repeat an interrupted write, even if a crash preceded receipt creation.
     db.execute("""UPDATE brain_plan_jobs SET state='blocked',lease_token=NULL,lease_until=NULL,
@@ -99,12 +99,15 @@ def claim(db,clock=None):
             WHERE o.id=brain_plan_jobs.objective_id AND o.version=brain_plan_jobs.objective_version AND o.state='active'
             AND p.status='pending' AND c.contract_id=brain_plan_jobs.contract_id
             AND c.plan_hash=brain_plan_jobs.plan_hash))""",(t,t))
+def claim(db,clock=None,*,identifier=None):
+    reap(db,clock)
+    current=clock or now();t=stamp(current)
     row=db.execute("""SELECT j.* FROM brain_plan_jobs j
         LEFT JOIN brain_objective_policy p ON p.objective_id=j.objective_id
-        WHERE j.state='queued' AND j.due_at<=? AND NOT EXISTS(
+        WHERE j.state='queued' AND j.due_at<=? AND (? IS NULL OR j.proposal_id=?) AND NOT EXISTS(
         SELECT 1 FROM brain_objective_requirements d JOIN brain_objectives o ON o.id=d.requires_id
         WHERE d.objective_id=j.objective_id AND o.state!='completed')
-        ORDER BY j.deadline,COALESCE(p.priority,0) DESC,j.due_at,j.proposal_id LIMIT 1""",(t,)).fetchone()
+        ORDER BY j.deadline,COALESCE(p.priority,0) DESC,j.due_at,j.proposal_id LIMIT 1""",(t,identifier,identifier)).fetchone()
     if not row:return None
     job=dict(row);token=uuid.uuid4().hex
     db.execute("""UPDATE brain_plan_jobs SET state='running',lease_token=?,lease_until=?,updated_at=?
@@ -142,13 +145,9 @@ def finish(db,job,executed,reason):
       WHERE proposal_id=? AND state='running' AND lease_token=?""",
       ("executed" if executed else "blocked",reason,t,job["proposal_id"],job["lease_token"]))
 
-def tick():
+def run_claimed(job):
     from ..runtime.db import connect
     from ..agent import orchestrator
-    with closing(connect()) as db,db:
-        db.execute("BEGIN IMMEDIATE")
-        job=claim(db)
-    if not job:return
     token=ACTIVE_PLAN.set(job)
     try:
         with closing(connect()) as db:
@@ -164,3 +163,8 @@ def tick():
     with closing(connect()) as db,db:
         db.execute("BEGIN IMMEDIATE")
         finish(db,job,executed,reason)
+
+
+def tick():
+    from . import progression
+    return progression.tick(kind="plan")

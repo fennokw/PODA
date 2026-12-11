@@ -230,12 +230,16 @@ def accept_reply(goal,request,value,allowed_tools):
     from ..runtime.db import connect
     with closing(connect()) as db,db:
         db.execute("BEGIN IMMEDIATE")
+        from . import progression,execution
+        worker=progression.ACTIVE.get()
+        if worker and worker["kind"]=="replan":progression.assert_draft(db,execution.ACTIVE.get())
         prior=active_plan(db,goal)
         # A fresh user request may upgrade a concrete projection. Preserve the
         # old action evidence, and never replace a reviewed semantic outline.
         upgrading=bool(prior and plan_kind(db,prior[0])=="concrete" and request!=prior[1] and
             _retained_source(db,goal,request) and not db.execute(
                 "SELECT 1 FROM brain_goal_plans WHERE objective_id=? AND source_event=?",(goal,request)).fetchone())
+        if worker and worker["kind"]=="replan":upgrading=False
         if (not prior or upgrading) and value.get("subgoals") is not None:
             db.execute("SAVEPOINT brain_outline")
             try:

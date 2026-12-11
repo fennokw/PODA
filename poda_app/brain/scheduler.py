@@ -53,8 +53,7 @@ def status(db,goal):
     row=db.execute("SELECT * FROM brain_verification_jobs WHERE objective_id=?",(goal,)).fetchone()
     return dict(row) if row else None
 
-def claim(db,clock=None):
-    """Called under BEGIN IMMEDIATE; one lease per job, bounded attempts."""
+def reap(db,clock=None):
     current=stamp(clock or now())
     # Expired leases consume an attempt. Only readback can be retried.
     db.execute("""UPDATE brain_verification_jobs SET state=CASE WHEN attempts>=max_attempts THEN 'blocked' ELSE 'queued' END,
@@ -64,12 +63,16 @@ def claim(db,clock=None):
       WHERE state='queued' AND NOT EXISTS(SELECT 1 FROM brain_objectives o WHERE o.id=objective_id AND o.version=objective_version AND o.state='active')""",(current,))
     db.execute("""UPDATE brain_verification_jobs SET state='blocked',last_result='Deadline or attempt budget exhausted',updated_at=?
       WHERE state='queued' AND (attempts>=max_attempts OR (deadline IS NOT NULL AND deadline<?))""",(current,current))
+def claim(db,clock=None,*,identifier=None):
+    """Called under BEGIN IMMEDIATE; one lease per job, bounded attempts."""
+    reap(db,clock)
+    current=stamp(clock or now())
     row=db.execute("""SELECT j.* FROM brain_verification_jobs j
       LEFT JOIN brain_objective_policy p ON p.objective_id=j.objective_id
-      WHERE j.state='queued' AND j.due_at<=? AND NOT EXISTS(
+      WHERE j.state='queued' AND j.due_at<=? AND (? IS NULL OR j.objective_id=?) AND NOT EXISTS(
       SELECT 1 FROM brain_objective_requirements d JOIN brain_objectives o ON o.id=d.requires_id
       WHERE d.objective_id=j.objective_id AND o.state!='completed')
-      ORDER BY (j.deadline IS NULL),j.deadline,COALESCE(p.priority,0) DESC,j.due_at,j.objective_id LIMIT 1""",(current,)).fetchone()
+      ORDER BY (j.deadline IS NULL),j.deadline,COALESCE(p.priority,0) DESC,j.due_at,j.objective_id LIMIT 1""",(current,identifier,identifier)).fetchone()
     if not row:return None
     job=dict(row);token=uuid.uuid4().hex
     db.execute("""UPDATE brain_verification_jobs SET state='running',attempts=attempts+1,lease_token=?,lease_until=?,updated_at=?
@@ -94,13 +97,9 @@ def finish(db,job,completed,reason,clock=None):
        WHERE objective_id=? AND state='running' AND lease_token=?""",
        (state,stamp(due),reason,stamp(current),job["objective_id"],job["lease_token"]))
 
-def tick():
+def run_claimed(job):
     from ..runtime.db import connect
     from . import execution
-    with closing(connect()) as db,db:
-        db.execute("BEGIN IMMEDIATE")
-        job=claim(db)
-    if not job:return
     try:
         result=execution.verify_objective(job["objective_id"],job["objective_version"],True,lease_token=job["lease_token"])
         completed=result["completed"]
@@ -111,10 +110,14 @@ def tick():
         db.execute("BEGIN IMMEDIATE")
         finish(db,job,completed,reason)
 
+def tick():
+    from . import progression
+    return progression.tick(kind="verify")
+
 async def scheduler():
+    from . import progression
     while True:
-        from . import plan_jobs
-        try:await asyncio.gather(asyncio.to_thread(tick),asyncio.to_thread(plan_jobs.tick))
+        try:await asyncio.gather(*(asyncio.to_thread(progression.tick) for _ in range(progression.WORKERS)))
         except Exception:
             # A database outage is not permission to run a job without its lease.
             pass

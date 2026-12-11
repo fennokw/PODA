@@ -27,8 +27,12 @@ def supported(db):
     return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_steps'").fetchone())
 
 def update_state(db,goal,state):
-    db.execute("""UPDATE brain_objectives SET state=?,version=version+1,updated_at=?
-       WHERE id=? AND state IN ('active','paused','blocked') AND state!=?""",(state,now(),goal,state))
+    old=db.execute("SELECT state,version FROM brain_objectives WHERE id=?",(goal,)).fetchone()
+    changed=db.execute("""UPDATE brain_objectives SET state=?,version=version+1,updated_at=?
+       WHERE id=? AND state IN ('active','paused','blocked') AND state!=?""",(state,now(),goal,state)).rowcount
+    if changed and state=="blocked" and old and old[0]=="active":
+        from .progression import internal_block
+        internal_block(db,goal,old[1],old[1]+1)
 
 def reconcile(db,proposal):
     if not supported(db):return

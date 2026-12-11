@@ -79,6 +79,8 @@ def install(db):
     install_unattended(db)
     from .planning import install as install_planning
     install_planning(db)
+    from .progression import install as install_progression
+    install_progression(db)
     db.execute("INSERT OR IGNORE INTO schema_migrations VALUES('single-brain-contract-enforcement-v1',?)",(objectives.now(),))
     # A deleted verifier invalidates completion, not just its display.
     db.execute("""CREATE TRIGGER IF NOT EXISTS brain_verify_receipt_removed BEFORE DELETE ON action_receipts BEGIN
@@ -167,8 +169,9 @@ def policy(db,goal):
     sealed=db.execute("SELECT sealed FROM brain_objective_review WHERE objective_id=?",(goal,)).fetchone()
     from .scheduler import status as schedule_status
     from .plan_jobs import status as plan_status
+    from .progression import status as replan_status
     parent=db.execute("SELECT parent_id FROM brain_objective_hierarchy WHERE child_id=?",(goal,)).fetchone()
-    return {"parent_id":parent[0] if parent else None,"children":[r[0] for r in db.execute("SELECT child_id FROM brain_objective_hierarchy WHERE parent_id=? ORDER BY child_id",(goal,))],"schedule":schedule_status(db,goal),"scheduled_plans":plan_status(db,goal),"criteria_sealed":bool(sealed and sealed[0]),"priority":p[0] if p else 0,"dependencies":[r[0] for r in db.execute("SELECT requires_id FROM brain_objective_dependencies WHERE objective_id=?",(goal,))],
+    return {"parent_id":parent[0] if parent else None,"children":[r[0] for r in db.execute("SELECT child_id FROM brain_objective_hierarchy WHERE parent_id=? ORDER BY child_id",(goal,))],"schedule":schedule_status(db,goal),"scheduled_plans":plan_status(db,goal),"replan":replan_status(db,goal),"criteria_sealed":bool(sealed and sealed[0]),"priority":p[0] if p else 0,"dependencies":[r[0] for r in db.execute("SELECT requires_id FROM brain_objective_dependencies WHERE objective_id=?",(goal,))],
             "blocked_by":blockers(db,goal),"criteria":query_rows(db,"SELECT * FROM brain_objective_criteria WHERE objective_id=? ORDER BY rowid",(goal,))}
 
 def ready(db,session=None):
@@ -482,6 +485,11 @@ def bind_proposal(db,pid):
         serialized=json.dumps(plan,default=str)
         db.execute("UPDATE agent_proposals SET plan_json=? WHERE id=?",(serialized,pid))
         row=(row[0],serialized)
+    from . import progression
+    worker=progression.ACTIVE.get()
+    plan=json.loads(row[1])
+    if worker and worker["kind"]=="replan":progression.bind_draft(db,current,pid,plan)
+    elif plan.get("brain_replan"):raise ValueError("Autonomous draft requires its exact live lease")
     if current.origin=="direct":
         steps=json.loads(row[1]).get("steps",[])
         if len(steps)!=1 or tuple(call_key(step["tool"],step["args"]) for step in steps)!=current.exact:raise ValueError("Direct proposal does not match reviewed operation")
@@ -538,6 +546,9 @@ def validate_scope(db,tool,session,mutating,args=None):
     if not installed(db):return "Brain execution contract schema unavailable."
     if not isinstance(current,ExecutionContract) or current.origin not in ORIGINS or current.mode not in MODES:return "Missing validated cognitive execution contract."
     if current.session!=session_key(session):return "Cognitive contract belongs to a different session."
+    from . import progression
+    reason=progression.scope_reason(db,current,tool)
+    if reason:return reason
     from . import unattended
     reason=unattended.validate(db,current,tool,args or {},mutating)
     if reason:return reason

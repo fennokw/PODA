@@ -495,3 +495,30 @@ def brain_objective_parent(identifier:str,body:ObjectiveParent):
             version=execution.configure_parent(db,identifier,body.expected_version,body.parent_id,body.parent_version)
             return {"version":version,**execution.policy(db,identifier)}
     except (ValueError,KeyError) as exc:raise HTTPException(409,str(exc)) from exc
+
+
+class ReplanSchedule(BaseModel):
+    expected_version:int=Field(ge=1)
+    due_at:str
+    deadline:str
+    interval_seconds:int=Field(default=300,ge=60,le=86400)
+    max_attempts:int=Field(default=3,ge=1,le=5)
+    confirm:bool=False
+
+@router.post("/objectives/{identifier}/schedule-replanning")
+def schedule_replanning(identifier:str,body:ReplanSchedule):
+    from . import progression
+    try:
+        with closing(connect()) as db,db:
+            db.execute("BEGIN IMMEDIATE")
+            progression.configure(db,identifier,body.expected_version,body.due_at,body.deadline,body.interval_seconds,body.max_attempts,body.confirm)
+            return {"replan":progression.status(db,identifier)}
+    except (ValueError,KeyError) as exc:raise HTTPException(409,str(exc)) from exc
+
+@router.delete("/objectives/{identifier}/schedule-replanning")
+def cancel_replanning(identifier:str):
+    from . import progression
+    with closing(connect()) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        progression.cancel(db,identifier)
+        return {"replan":progression.status(db,identifier)}

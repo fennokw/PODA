@@ -99,8 +99,11 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
          allowed_tools: set[str] | None = None, unattended_authorizer: Callable[[str, dict], tuple[bool, str]] | None = None,
          tool_guard: Callable[[str, dict], tuple[bool, str]] | None = None,
          execution_context: str = "", require_tool_attempt: bool = False,
-         workflow_mode: str = "", native_requested: bool = False, brain_resolution=None) -> dict[str, Any]:
+         workflow_mode: str = "", native_requested: bool = False, brain_resolution=None, draft_only: bool=False) -> dict[str, Any]:
     """Return {needs_tools, steps, rationale, executed:[{step, receipt, result}], flagged:[...], proposal_id|None}."""
+    from ..brain import progression
+    worker=progression.ACTIVE.get()
+    if draft_only!=bool(worker and worker["kind"]=="replan"):raise ValueError("Draft mode requires the authorized autonomous worker")
     if brain_resolution is None:
         from ..brain.context import resolve
         brain_resolution=resolve(message,message,session_id or "",use_memory=not unattended,ephemeral=unattended,classify=False)
@@ -116,6 +119,7 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
             if selected is None:raise ValueError("Selected plugin is no longer available")
             allowed_tools=set(selected.tools) if allowed_tools is None else set(allowed_tools)&set(selected.tools)
             tool_guard=selected.guard
+    if draft_only and (native_requested or unattended):raise ValueError("Native and unattended execution cannot enter draft replanning")
     if native_requested and not unattended:
         from . import native_workflow
         return native_workflow.plan(message,session_id,profile_model,emit,stop,continuation_of,previous_steps,brain_resolution=brain_resolution)
@@ -237,7 +241,7 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
                                        "Use account_id exactly as shown in the approved scopes for email changes.")
         except Exception:
             pass
-    for _round in range(MAX_UNATTENDED_ROUNDS if unattended else MAX_PLAN_ROUNDS):
+    for _round in range(2 if draft_only else MAX_UNATTENDED_ROUNDS if unattended else MAX_PLAN_ROUNDS):
         if stop and stop.is_set():
             return out
         # Refresh the same persisted plan each round, including newly observed
@@ -407,7 +411,7 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
             step = {"tool": name, "args": args, "summary": tools.summarize_args(name, args), "requires_confirmation": bool(spec["requires_confirmation"]), "mutating": bool(spec["mutating"])}
             if binding:step["brain_subgoal"]=list(binding)
             # A read after a queued mutation must not inspect pre-mutation state.
-            if pending_mutations and not unattended:
+            if (pending_mutations or draft_only) and not unattended:
                 pending_mutations.append(step)
                 tool_results_for_model.append({"role":"tool","content":"Queued after the preceding reviewed action."})
                 continue
@@ -461,7 +465,7 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
     out["steps"] = pending_mutations
     route=brain_resolution.route
     compound=bool(route and (route.mail_compound or len(route.actions)>1)) or len(out["executed"])+len(pending_mutations)>1
-    if brain_resolution.objective_id and not unattended and not pending_mutations:
+    if brain_resolution.objective_id and not unattended and not pending_mutations and not draft_only:
         conn=connect()
         try:
             with conn:planning.materialize_concrete(conn,brain_resolution.objective_id,brain_resolution.request_id,compound=compound)
@@ -480,6 +484,7 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
                                      "calendar_binding": calendar_service._expected.get() or calendar_service.binding(),
                                      "rationale": out["rationale"], "model": model,
                                      "continuation_of": continuation_of,
+                                     **({"brain_replan":worker["job"]["lease_token"]} if draft_only else {}),
                                  }, default=str), "[]"))
             if saved.rowcount:
                 from ..brain.execution import bind_proposal
@@ -603,9 +608,13 @@ def reject(proposal_id: str) -> dict[str, Any]:
 @approved_plan
 def approve(proposal_id: str, *, auto_ok: bool = False, delegated: bool = False, foreground: bool = False, local_approval: str = "once", master: bool = False) -> dict[str, Any]:
     """Atomically claim the exact reviewed plan and stop at its first failure."""
+    from ..brain import progression
+    worker=progression.ACTIVE.get()
+    if worker and worker["kind"]=="replan":raise ValueError("Draft worker cannot approve a proposal")
     prop = get_proposal(proposal_id)
     if not prop:
         raise KeyError("proposal not found")
+    if prop["plan"].get("brain_replan") and (master or delegated or auto_ok):raise ValueError("Autonomous drafts require individual review")
     native_steps=prop["plan"].get("steps",[])
     if master:
         from . import approval_policy
