@@ -1,6 +1,6 @@
 # PODA Single Brain — implementation milestone tracker
 
-**Progress: 9 of 20 certified. Next: 10. Overall release: HOLD.**
+**Progress: 10 of 20 certified. Next: 11. Overall release: HOLD.**
 
 This tracker operationalizes the original Single Brain implementation specification and handoff; it does not supersede or narrow them. Keep existing implementation and independent security controls. Work on `feat/single-brain-core`; do not merge into main or deploy adapters without authorization.
 
@@ -21,8 +21,8 @@ On each continuation, complete the earliest unfinished milestone. Implement, int
 | 7 | Other cognitive entry points | Daily automations, projects, voice and remaining entry points consume unified brain; unattended permissions remain independent | PASS — occurrence-bound unattended authority, exact project/voice/record effects, Linux and macOS gates |
 | 8 | Persistent generalized planning | Complex requests become durable objectives, subgoals and actionable dependencies | PASS — persistent semantic and exact action graphs, revision and dependency enforcement, Linux/macOS gates |
 | 9 | Autonomous progression | Multiple objectives progress with prioritization, resource arbitration and bounded replanning across failures and interruptions | PASS — unified admission, concurrent reviewed work, bounded recovery drafts, Linux/macOS gates |
-| 10 | Outcome verification and recovery | Valid end-state evidence required; no replay of uncertain mutations or stale approvals | Next |
-| 11 | Context and generic computer use | Actual-model reference resolution and unfamiliar application fixtures pass without app-name hardcoding | Pending |
+| 10 | Outcome verification and recovery | Valid end-state evidence required; no replay of uncertain mutations or stale approvals | PASS — typed comparison evidence, exact recovery inspection, stale-approval fencing, Linux/macOS gates |
+| 11 | Context and generic computer use | Actual-model reference resolution and unfamiliar application fixtures pass without app-name hardcoding | Next |
 | 12 | Unified experience and memory | Retained chronology, committed graph-edit influence, temporal retrieval, associative regions and bounded context verified | Pending |
 | 13 | Procedural learning and Sleep | Verified experiences form durable, reviewed reusable procedures with provenance | Pending |
 | 14 | Sequential continual neural learning | Actual successive cycles demonstrate new learning, prior retention and source-retirement enforcement | Pending |
@@ -361,3 +361,35 @@ Certified **code baseline**: `c703c2add6c2d84cc0f4af3b662b1d035b9536ec`. Three i
 Milestone 9 acceptance is met for implemented persistent progression and automated regression gates. Resource reservations are conservative by domain, with two scheduled workers. New replans remain drafts requiring fresh exact review; this is an intentional preservation of existing authorization rather than blanket autonomous mutation authority. Native/unsupported operations require fresh interactive access. Tests exercise real isolated local effects and controlled model replies; arbitrary actual-model planning quality, live personal-account operation and physical-user Mac validation are not claimed. Generalized end-state verification, recovery from uncertain effects and the remaining milestones remain independently required. Overall release remains HOLD.
 
 Proceed with **Milestone 10: Outcome verification and recovery**. Continue implementation, test, repair, push and audit through the full milestone.
+
+
+## Milestone 10 — PASS (2026-12-11 EST / UTC)
+
+Starting revision: `0be08c18a99b94d42acab64bd83cfb14c0c85229` (Milestone 9 certification).
+
+Certified **code baseline**: `8c731cf776b43e6ab391ee23dfec8dbda9a1c22e`. Three implementation and repair commits across 22 changed files relative to the starting revision. This certification changes only the tracker. No merge or deployment.
+
+### Implementation and completion audit
+
+| Requirement | Delivered and tested |
+|---|---|
+| Valid end-state evidence | Durable typed comparison proofs bind exact readback criteria, receipt, objective revision, comparison digest, match result and verification batch. Successful receipt strings or manually linked receipts cannot independently certify completion. Multi-condition objectives require one fresh reviewed readback batch; unresolved semantic subgoals and recovery effects block automated completion. Native terminal observations require trusted typed results for the exact window identity or verified track/playhead. |
+| Freshness and authorization | Actual dispatch claims are sequenced, with persistent objective and resource-domain mutation watermarks. A later conflicting write invalidates an uncommitted observation, including if its receipt is removed. Deleting supporting evidence reopens verified completion. Pinned objective revisions fence stale planning, readback, proposal creation and approval. Historical proposal reconciliation cannot block or pause a newer user revision. |
+| Recovery and replay | Persist mutation intent before effect; materialized file hashes are bound to actual approved writes, and exact file readback mismatches cannot be reported as successful. Lost responses and interrupted effects retain their original receipts and unresolved recovery state. Explicit bounded read-only inspection compares supported stable targets, including file bytes, calendar identity/state, mail flags and workload fields. An exact match reconciles observed state without rewriting historical receipts or permitting replay of the original operation; a mismatch, unavailable observation or unsupported target remains uncertain. Manual review is separately recorded and does not establish verified completion. |
+| Objective continuation | Explicit resume after supported reconciled effects can create a fresh plan, not restore a stale approval. Autonomous replanning consumes the same recovery evidence and remains inspection-only while uncertainty persists. Native no-input recovery may advance the pinned resolution only for its exact recorded internal block after existing driver checks; a competing user revision stops recovery. No new mutation authority is introduced. |
+| UI and integration | Brain objective inspector displays recovery cases, exact readback descriptors, comparison history, review actions and verified versus user-recorded completion basis. Local API enforces explicit consent, revision checks, exact inspection target and bounded attempts. Legacy unresolved effects are migrated conservatively; restart retains uncertain state. |
+
+### Exact-revision verification
+
+- [Linux architecture/integration 48718760148](https://github.com/fennokw/PODA/actions/runs/48718760148): both jobs completed **success**. **531 passed, 2 skipped, 0 failed** in the main integration invocation; separate **8 memory-pairing tests passed**. Architecture vetted 363 source files; 150 Brain unit test executions (2 skipped), 10 native-routing, 3 semantic-selection and 5 provider-verification test executions passed their gates. Compilation, SQLCipher availability, static execution inventory (zero violations), JavaScript syntax and the 100k-node indexed recall benchmark passed.
+- [macOS desktop 48718760171](https://github.com/fennokw/PODA/actions/runs/48718760171): both jobs completed **success**. Source-preflight, native Swift compilation/smoke, signed Apple Silicon packaging/launch, **5 packaged-backend smoke tests passed**, **643 Python tests passed, 19 skipped, 0 failed, 8 subtests passed**, separate **8 memory-pairing tests passed**, JavaScript regression stage passed, and **1 managed Hindsight test passed (6 deselected)**. Apple Silicon artifact uploaded (16489511778).
+- Independent local reproduction: 332 compared source, test and tool files matched the exact CI archive byte-for-byte. Eight new targeted recovery/evidence tests passed; 150 local architecture unit executions passed. All five native preflight regressions exposed by the intermediate CI passed after repair. Separate local smoke tests passed for a mocked mail provider and a competing user revision during native no-input recovery. The latter two smoke tests were run independently, not added to the CI count.
+- Actual isolated encrypted Step 9 profile upgrade: preserved file bytes, original failed receipt, unresolved effect and exact replay fence. The legacy sandbox effect remained manual-review-only rather than guessing transformed bytes; repeated initialization preserved one case. SQLCipher integrity and foreign-key checks passed. No personal profile or live account accessed.
+- Full local invocation: **649 passed, 20 skipped, 1 failed, 8 subtests passed**. The scanned-PDF OCR failure reproduced on the unchanged Step 9 baseline in this container, which lacks RapidOCR/ONNX Runtime; the provisioned final macOS suite passed it. Separate local memory-pairing invocation: 8 passed. Eight local desktop/chat recovery JavaScript tests passed; the calendar frontend test could not load locally because `jsdom` is unavailable. The provisioned macOS JavaScript stage passed. No tests removed or waived; counts overlap, not unique totals.
+- Intermediate integration failures were repaired before certification: the native recovery revision conflict was resolved by recording the exact internal failed-dispatch block, not bypassing revision checks. Tests distinguish matched readback from uncertain effects and preserve original receipt/replay assertions.
+
+### Scope and next step
+
+Milestone 10 acceptance is met for the reviewed implementation and automated regression gates. Readback is a comparison of observable state, not proof of causation or a cross-service atomic transaction. Unsupported or ambiguous effects (including legacy transformed writes with no trustworthy materialized identity) require manual inspection. No blanket autonomous retry was introduced. Native and external provider grants remain independent. Actual-model generalized reference resolution, unfamiliar-app performance, live-account and physical-user Mac validation remain later requirements. The original standalone specification was not available in the retrieved project sources during this continuation; the repository milestone tracker and existing implementation defined this milestone's reviewed acceptance criteria. Overall release remains HOLD.
+
+Proceed with **Milestone 11: Context and generic computer use**. Continue implementation, test, repair, push and audit through the full milestone.
