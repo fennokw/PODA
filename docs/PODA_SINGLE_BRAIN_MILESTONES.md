@@ -1,6 +1,6 @@
 # PODA Single Brain — implementation milestone tracker
 
-**Progress: 10 of 20 certified. Next: 11. Overall release: HOLD.**
+**Progress: 11 of 20 certified. Next: 12. Overall release: HOLD.**
 
 This tracker operationalizes the original Single Brain implementation specification and handoff; it does not supersede or narrow them. Keep existing implementation and independent security controls. Work on `feat/single-brain-core`; do not merge into main or deploy adapters without authorization.
 
@@ -22,7 +22,7 @@ On each continuation, complete the earliest unfinished milestone. Implement, int
 | 8 | Persistent generalized planning | Complex requests become durable objectives, subgoals and actionable dependencies | PASS — persistent semantic and exact action graphs, revision and dependency enforcement, Linux/macOS gates |
 | 9 | Autonomous progression | Multiple objectives progress with prioritization, resource arbitration and bounded replanning across failures and interruptions | PASS — unified admission, concurrent reviewed work, bounded recovery drafts, Linux/macOS gates |
 | 10 | Outcome verification and recovery | Valid end-state evidence required; no replay of uncertain mutations or stale approvals | PASS — typed comparison evidence, exact recovery inspection, stale-approval fencing, Linux/macOS gates |
-| 11 | Context and generic computer use | Actual-model reference resolution and unfamiliar application fixtures pass without app-name hardcoding | Next |
+| 11 | Context and generic computer use | Actual-model reference resolution and unfamiliar application fixtures pass without app-name hardcoding | PASS — 20/20 exact reference identities, zero wrong targets, both unfamiliar UI fixtures and regression gates passed |
 | 12 | Unified experience and memory | Retained chronology, committed graph-edit influence, temporal retrieval, associative regions and bounded context verified | Pending |
 | 13 | Procedural learning and Sleep | Verified experiences form durable, reviewed reusable procedures with provenance | Pending |
 | 14 | Sequential continual neural learning | Actual successive cycles demonstrate new learning, prior retention and source-retirement enforcement | Pending |
@@ -393,3 +393,34 @@ Certified **code baseline**: `8c731cf776b43e6ab391ee23dfec8dbda9a1c22e`. Three i
 Milestone 10 acceptance is met for the reviewed implementation and automated regression gates. Readback is a comparison of observable state, not proof of causation or a cross-service atomic transaction. Unsupported or ambiguous effects (including legacy transformed writes with no trustworthy materialized identity) require manual inspection. No blanket autonomous retry was introduced. Native and external provider grants remain independent. Actual-model generalized reference resolution, unfamiliar-app performance, live-account and physical-user Mac validation remain later requirements. The original standalone specification was not available in the retrieved project sources during this continuation; the repository milestone tracker and existing implementation defined this milestone's reviewed acceptance criteria. Overall release remains HOLD.
 
 Proceed with **Milestone 11: Context and generic computer use**. Continue implementation, test, repair, push and audit through the full milestone.
+
+## Milestone 11 — PASS (2026-12-11)
+
+Starting code revision: `8c731cf776b43e6ab391ee23dfec8dbda9a1c22e` (Milestone 10).
+
+Certified **code and qualification baseline**: `8bfac3514f679e14e63e66cad87e2522b69c46df`. This certification changes documentation only. No merge, adapter deployment, or access to personal data.
+
+### Implementation and completion audit
+
+| Requirement | Delivered and verified |
+|---|---|
+| Canonical reference resolution | The shared Brain resolver supplies bounded retained cross-stream user candidates; the actual local classifier selects only numbered canonical evidence and classifies intent separately. Historical text supplies identity evidence, not executable instructions or authority. Literal requests and ambiguous references preserve existing deterministic controls. |
+| Implicit objective continuation | A local classification of outstanding work can resolve a unique linked persistent objective across streams. It does not restore an old proposal or approval. Independent advice, deleted records, disabled memory, and ambiguous app identity are covered by qualification cases. |
+| Generic native control | Fresh exact application, PID and window observations flow through the Brain-native planner. Unfamiliar accessibility and graphical fixtures exercised real local inference, reviewed connection and action proposals, scoped input, fresh observations and factual terminal responses; no duplicate input. No fixture/app-name routing shortcuts in the generic planner or name resolver. Existing optional explicit provider adapters remain separate. |
+| Qualification integrity | The original 20-case corpus incorrectly reused subsequent gold records as distractors; its 9/20 exact-record result had 11 selections of duplicate records for the correct application. The repaired corpus uses 20 unique gold identities and 20 distinct semantically related distractors with unique task descriptions. Exact evidence-ID matching, actual-model-call requirements, the 95% accuracy floor and zero-wrong-target gate are unchanged. Abstentions remain misses. |
+
+### Exact-revision verification
+
+- [Actual local model qualification 48870161952](https://github.com/fennokw/PODA/actions/runs/48870161952), job 150284169844: **success**, all **8 qualification groups passed** on the certified SHA. Pinned Qwen3-VL-4B-Instruct Q4_K_M with local llama.cpp CPU inference and verified model/runtime downloads; disposable encrypted synthetic profile, no inference stubs.
+- **20/20 (100%)** exact historical event and application identities, **0 wrong targets**, **0 abstentions**, two actual model calls per benchmark case. Minimum required: 19/20 (95%), zero wrong targets. All five additional context/ambiguity/privacy/objective cases passed.
+- Unfamiliar Aster Bench AX fixture: one authorized Diagnostics input, fresh observation `Calibration status: READY`, no repeated action. Unfamiliar Copper Console graphical fixture: one authorized background point input, actual screenshots and fresh observation `Inspection complete`, no foreground fallback or repeated action. Independent fixture transport rejected unexpected target, window, operation, coordinates or action order. Neither generic factual response was accepted as sufficient typed evidence to seal the persistent objective; both objective states remained active, as required by the verification boundary. The fixture OS transport is simulated; the local models, planner, authorization/dispatch path and encrypted profile are real.
+- Qualification report artifact 16567977769 (ZIP SHA-256 `304bcaf9053f75b2cd7e28e183364f168a3cd6dd576273bf81bfbbad39a76f4e`). Prior [failed qualification 48865241853](https://github.com/fennokw/PODA/actions/runs/48865241853) retained for traceability; its other seven groups passed. The corrected run was executed and inspected, not presumed successful.
+- [Linux architecture/integration 48870161883](https://github.com/fennokw/PODA/actions/runs/48870161883): both jobs **success** on the certified SHA. **533 passed, 2 skipped, 0 failed** in the main integration invocation; separate **8 passed** memory-pairing tests. Source audit vetted 365 files, compilation and static execution inventory passed (zero violations); 100,000-node indexed recall returned 24/24 correct top-1 (median 51.274 ms, p95 53.401 ms). This static inventory is not a universal security proof.
+- [Apple Silicon desktop 48865241858](https://github.com/fennokw/PODA/actions/runs/48865241858): both jobs **success** on `2bc6ddd8093dc7a93b66f66c097152ad29e470ae`, the production-identical preceding revision. Swift native compilation, packaged-backend smoke (**5 passed**), full Python suite (**645 passed, 19 skipped, 8 subtests passed**), separate memory pairing (**8 passed**), managed Hindsight (**1 passed, 6 deselected**), and artifact upload (16566027153) succeeded. GitHub compare confirms the sole difference between that revision and the certified SHA is the qualification corpus in `tools/brain_context_native_acceptance.py` (28 additions, one deletion). [Latest desktop run 48870161889](https://github.com/fennokw/PODA/actions/runs/48870161889) source preflight passed; its full Apple Silicon job was queued when this evidence was assembled. This is not a claim that the latest packaging job completed. Final-revision packaging remains Milestone 20.
+
+### Scope and next step
+
+Milestone 11's actual-model reference and unfamiliar-application fixture gates, and the integration regression gates, are satisfied. The benchmark is a finite synthetic test, not a guarantee of 100% accuracy on real personal history; the two unfamiliar fixtures are not physical Mac or live VirtualDJ/Electron tests. The original specification's Step 11 acceptance requirements were recovered from prior project context and the repository tracker; the full standalone source file was not directly available. No live personal accounts or applications were accessed, no authorization/replay gates were waived, and no subsequent milestone is certified here. Overall release remains HOLD.
+
+Proceed with **Milestone 12: Unified experience and memory**.
+
