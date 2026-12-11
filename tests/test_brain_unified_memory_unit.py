@@ -107,5 +107,40 @@ class UnifiedMemoryTests(unittest.TestCase):
         self.assertTrue(associative.allowed(self.db,"region:"+coarse,"s",False,()))
         self.assertFalse(associative.allowed(self.db,"region:missing","s",False,()))
 
+    def test_historical_version_as_of_and_exact_reply_parent(self):
+        import json
+        lineage.install(self.db)
+        self.f.msg("june","Address was Cedar Street",at="2026-06-01T15:00:00Z")
+        self.f.msg("other","Another request")
+        self.db.execute("INSERT INTO messages VALUES(?,?,?,?,?,?,?)",
+            ("answer","s","assistant","Cedar Street answer","2026-06-01T15:01:00Z","chat",json.dumps({"reply_to_event_id":"june"})))
+        self.assertEqual(tuple(self.db.execute("SELECT child_id,parent_id,kind FROM brain_event_relations").fetchone()),("answer","june","REPLY_TO"))
+        self.db.execute("UPDATE messages SET content='Address is Birch Avenue' WHERE id='june'")
+        self.db.execute("UPDATE brain_event_versions SET recorded_at='2026-07-01T12:00:00Z' WHERE event_id='june'")
+        q="What address did we discuss as of 2026-06?"
+        r=context.resolve_db(self.db,q,q,"s",now=datetime(2026,12,8,tzinfo=timezone.utc))
+        self.assertIn("Cedar Street",r.prompt())
+        self.assertNotIn("Birch Avenue",r.prompt())
+        q="What address did we discuss as of 2026-07?"
+        self.assertIn("Birch Avenue",context.resolve_db(self.db,q,q,"s").prompt())
+        experiences.forget(self.db,"june")
+        self.assertEqual(self.db.execute("SELECT count(*) FROM brain_event_version_fts").fetchone()[0],0)
+
+    def test_region_anchor_repair_keeps_locked_label(self):
+        import json
+        regions.install(self.db)
+        for key in ("anchor","survivor"):
+            self.f.msg(key,"Optics laboratory")
+            h=regions.digest("Optics laboratory")
+            self.db.execute("INSERT INTO brain_event_vectors VALUES(?,?,?,?)",(key,"test",h,json.dumps([1,0,0])))
+            assigned=regions.assign(self.db,"event:"+key,"test",[1,0,0],"Optics laboratory",h)
+        coarse=assigned[0]
+        regions.rename(self.db,coarse,1,"My optics region",True)
+        experiences.forget(self.db,"anchor")
+        self.assertFalse(associative.allowed(self.db,"region:"+coarse,"s",False,()))
+        regions.repair(self.db,"test")
+        row=self.db.execute("SELECT label,locked,anchor_id FROM brain_regions WHERE id=?",(coarse,)).fetchone()
+        self.assertEqual(tuple(row),("My optics region",1,"event:survivor"))
+        self.assertTrue(associative.allowed(self.db,"region:"+coarse,"s",False,()))
 
 if __name__=="__main__":unittest.main()

@@ -39,6 +39,8 @@ jobs:
           python -m unittest discover -s tests -p 'test_brain_execution_inventory.py' -v
           python -m unittest discover -s tests -p 'test_brain_semantic_selection.py' -v
           python -m unittest discover -s tests -p 'test_brain_verification_providers.py' -v
+      - name: Reconstruct 100000 canonical retained experiences
+        run: python tools/brain_chronology_benchmark.py
       - name: Measure large-profile indexed recall
         run: |
           set -o pipefail

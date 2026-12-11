@@ -3,7 +3,7 @@ from .graph import activate
 from datetime import datetime,timezone
 VERSION="single-brain-association-walk-v1"
 NEGATIVE={"inhibits","contradicts","corrects","supersedes"}
-POLICY={"next":.6,"has_experience":1.,"evidenced_by":1.,"member_of":.42,"checkpoint":.8,"subject":.85,"object":.85,"trained_for":.5,"continues":.8,"subregion":.55}
+POLICY={"next":.6,"has_experience":1.,"evidenced_by":1.,"member_of":.42,"checkpoint":.8,"subject":.85,"object":.85,"trained_for":.5,"continues":.8,"subregion":.55,"reply_to":.85,"branched_from":.7}
 
 def install(db):
     for stmt in (
@@ -34,6 +34,8 @@ def adjacent(db,node):
     if kind=="event":
         add("SELECT previous_event_id FROM brain_events WHERE id=? AND state!='deleted'",(key,),lambda r:"event:"+r[0] if r[0] else None,fixed,"NEXT")
         add("SELECT id FROM brain_events WHERE previous_event_id=? AND state!='deleted' LIMIT 8",(key,),fixed,lambda r:"event:"+r[0],"NEXT")
+        if _has(db,"brain_event_relations"):
+            add("SELECT child_id,parent_id,kind FROM brain_event_relations WHERE child_id=? OR parent_id=? LIMIT 24",(key,key),lambda r:"event:"+r[0],lambda r:"event:"+r[1],lambda r:r[2])
         add("SELECT id FROM memory_nodes WHERE source_message_id=? OR response_message_id=? LIMIT 12",(key,key),lambda r:"memory:"+r[0],fixed,"EVIDENCED_BY")
         add("SELECT objective_id FROM brain_objective_events WHERE event_id=? LIMIT 12",(key,),lambda r:"objective:"+r[0],fixed,"HAS_EXPERIENCE")
         add("SELECT id FROM brain_procedures WHERE id=? AND state='approved'",(key,),lambda r:"procedure:"+r[0],fixed,"EVIDENCED_BY")
@@ -100,7 +102,7 @@ def allowed(db,node,session_id,global_history,excluded):
     if kind=="procedure":return bool(db.execute("SELECT 1 FROM brain_procedures WHERE id=? AND state='approved'",(key,)).fetchone())
     if kind=="fact":return bool(db.execute("SELECT 1 FROM current_knowledge_facts WHERE id=?",(key,)).fetchone())
     if kind=="adapter":return bool(db.execute("SELECT 1 FROM brain_adapters WHERE id=? AND state='deployed'",(key,)).fetchone())
-    if kind=="region":return bool(db.execute("SELECT 1 FROM brain_regions WHERE id=?",(key,)).fetchone())
+    if kind=="region":return bool(db.execute("SELECT 1 FROM brain_regions WHERE id=? AND anchor_id!=''",(key,)).fetchone())
     return kind=="entity"
 
 def walk(db,seeds,session_id=None,global_history=False,excluded=(),max_nodes=128,hops=3):

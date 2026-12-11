@@ -15,6 +15,7 @@ import re
 import uuid
 
 VERSION="single-brain-regions-v1"
+REPAIR_VERSION="single-brain-regions-repair-v2"
 SCHEMA=(
     """CREATE TABLE IF NOT EXISTS brain_event_vectors(
         event_id TEXT PRIMARY KEY REFERENCES brain_events(id) ON DELETE CASCADE,
@@ -34,32 +35,46 @@ SCHEMA=(
         WHEN NEW.state='deleted' BEGIN
         DELETE FROM brain_region_members WHERE node_id='event:'||NEW.id;
         DELETE FROM brain_event_vectors WHERE event_id=NEW.id;
-        DELETE FROM brain_regions WHERE anchor_id='event:'||NEW.id;
+        UPDATE brain_regions SET anchor_id='',centroid_json='[]',label=CASE WHEN locked=1 THEN label ELSE 'Pending semantic repair' END WHERE anchor_id='event:'||NEW.id;
         END""",
-    """CREATE TRIGGER IF NOT EXISTS brain_region_event_edit AFTER UPDATE OF content ON messages BEGIN
+    """CREATE TRIGGER IF NOT EXISTS brain_region_event_edit AFTER UPDATE OF content ON messages WHEN OLD.content IS NOT NEW.content BEGIN
         DELETE FROM brain_region_members WHERE node_id='event:'||NEW.id;
         DELETE FROM brain_event_vectors WHERE event_id=NEW.id;
-        DELETE FROM brain_regions WHERE anchor_id='event:'||NEW.id;
+        UPDATE brain_regions SET anchor_id='',centroid_json='[]',label=CASE WHEN locked=1 THEN label ELSE 'Pending semantic repair' END WHERE anchor_id='event:'||NEW.id;
         END""",
     """CREATE TRIGGER IF NOT EXISTS brain_region_archive_redaction AFTER UPDATE OF archived_content ON brain_events
         WHEN NEW.state='archived' AND NEW.redacted=1 BEGIN
         DELETE FROM brain_region_members WHERE node_id='event:'||NEW.id;
         DELETE FROM brain_event_vectors WHERE event_id=NEW.id;
-        DELETE FROM brain_regions WHERE anchor_id='event:'||NEW.id;
+        UPDATE brain_regions SET anchor_id='',centroid_json='[]',label=CASE WHEN locked=1 THEN label ELSE 'Pending semantic repair' END WHERE anchor_id='event:'||NEW.id;
         END""",
     """CREATE TRIGGER IF NOT EXISTS brain_region_memory_delete AFTER DELETE ON memory_nodes BEGIN
         DELETE FROM brain_region_members WHERE node_id='memory:'||OLD.id;
-        DELETE FROM brain_regions WHERE anchor_id='memory:'||OLD.id;
+        UPDATE brain_regions SET anchor_id='',centroid_json='[]',label=CASE WHEN locked=1 THEN label ELSE 'Pending semantic repair' END WHERE anchor_id='memory:'||OLD.id;
         END""",
     """CREATE TRIGGER IF NOT EXISTS brain_region_memory_edit AFTER UPDATE OF title,summary,content ON memory_nodes BEGIN
         DELETE FROM brain_region_members WHERE node_id='memory:'||NEW.id;
-        DELETE FROM brain_regions WHERE anchor_id='memory:'||NEW.id;
+        UPDATE brain_regions SET anchor_id='',centroid_json='[]',label=CASE WHEN locked=1 THEN label ELSE 'Pending semantic repair' END WHERE anchor_id='memory:'||NEW.id;
         END""",
 )
 
 def install(db):
-    for sql in SCHEMA:db.execute(sql)
-    return bool(db.execute("INSERT OR IGNORE INTO schema_migrations VALUES (?,?)",(VERSION,stamp())).rowcount)
+    migrated=db.execute("SELECT 1 FROM schema_migrations WHERE version=?",(REPAIR_VERSION,)).fetchone()
+    if not migrated:
+        for name in ("brain_region_event_forget","brain_region_event_edit","brain_region_archive_redaction","brain_region_memory_delete","brain_region_memory_edit"):
+            db.execute("DROP TRIGGER IF EXISTS "+name)
+    # Lightweight fixtures do not have the full memory schema.
+    cols={r[1] for r in db.execute("PRAGMA table_info(memory_nodes)")}
+    fields=[c for c in ("title","summary","content","tags_json","reference_triggers") if c in cols]
+    for sql in SCHEMA:
+        if "brain_region_memory_edit AFTER" in sql:
+            sql=sql.replace("UPDATE OF title,summary,content ON memory_nodes BEGIN",
+               "UPDATE OF "+",".join(fields)+" ON memory_nodes WHEN "+" OR ".join("OLD."+c+" IS NOT NEW."+c for c in fields)+" BEGIN")
+        db.execute(sql)
+    db.execute("CREATE INDEX IF NOT EXISTS brain_region_anchor ON brain_regions(anchor_id)")
+    for version in (VERSION,REPAIR_VERSION):
+        db.execute("INSERT OR IGNORE INTO schema_migrations VALUES (?,?)",(version,stamp()))
+    return not bool(migrated)
 
 def stamp():return datetime.now(timezone.utc).isoformat()
 
@@ -89,6 +104,33 @@ def source(db,identifier):
         return "\n".join(x or "" for x in row) if row else None
     return None
 
+def repair(db,model):
+    """Re-anchor pending regions only to a surviving, source-valid member.
+    Locked user labels and stable region IDs survive a repair.
+    """
+    has_memory_vectors=db.execute("SELECT 1 FROM sqlite_master WHERE name='memory_embeddings'").fetchone()
+    for region in list(db.execute("SELECT * FROM brain_regions WHERE model=? AND anchor_id='' ORDER BY level,id",(model,))):
+        for member in db.execute("SELECT node_id,source_hash FROM brain_region_members WHERE region_id=? ORDER BY membership DESC,node_id LIMIT 64",(region["id"],)):
+            identifier=member[0]
+            kind,_,key=identifier.partition(":")
+            if kind=="event":
+                vector=db.execute("SELECT vector_json,content_hash FROM brain_event_vectors WHERE event_id=? AND model=?",(key,model)).fetchone()
+                current=source(db,identifier)
+                valid=current is not None and vector and vector[1]==digest(current)==member[1]
+            elif kind=="memory" and has_memory_vectors:
+                vector=db.execute("SELECT v.vector_json,v.text_hash FROM memory_embeddings v JOIN memory_nodes n ON n.id=v.node_id WHERE v.node_id=? AND v.model=? AND n.superseded_by IS NULL AND n.valid_until IS NULL",(key,model)).fetchone()
+                current=source(db,identifier)
+                valid=current is not None and vector and vector[1]==member[1]
+            else:continue
+            if not valid:continue
+            db.execute("UPDATE brain_regions SET anchor_id=?,centroid_json=?,label=CASE WHEN locked=1 THEN label ELSE ? END,revision=revision+1,updated_at=? WHERE id=?",
+                       (identifier,json.dumps(unit(json.loads(vector[0]))),label(current),stamp(),region["id"]))
+            break
+    db.execute("DELETE FROM brain_regions WHERE locked=0 AND anchor_id=''")
+    # Fixtures and older profiles may not have foreign-key cascades enabled.
+    db.execute("DELETE FROM brain_region_members WHERE region_id NOT IN (SELECT id FROM brain_regions)")
+
+
 def assign(db,node_id,model,vector,text,source_hash):
     """Two-level overlapping membership; stable anchor-based region IDs.
     Reassignment changes derived memberships, never original vectors.
@@ -98,7 +140,7 @@ def assign(db,node_id,model,vector,text,source_hash):
     assigned=[]
     parent=None
     for level,threshold,cap in ((0,.55,64),(1,.76,128)):
-        regions=[dict(r) for r in db.execute("SELECT * FROM brain_regions WHERE model=? AND level=?",(model,level))]
+        regions=[dict(r) for r in db.execute("SELECT * FROM brain_regions WHERE model=? AND level=? AND anchor_id!=''",(model,level))]
         ranked=sorted(((cos(v,json.loads(r["centroid_json"])),r) for r in regions),key=lambda x:(-x[0],x[1]["id"]))
         matches=[(s,r) for s,r in ranked if s>=threshold][:3]
         if not matches and len(regions)<cap:
@@ -138,6 +180,7 @@ def refresh(limit=16):
     count=0
     with closing(connect()) as db,db:
         db.execute("BEGIN IMMEDIATE")
+        repair(db,model)
         for e,v in zip(events,vectors):
             current=source(db,"event:"+e["id"])
             if current!=e["content"]:continue
@@ -153,6 +196,15 @@ def refresh(limit=16):
             latest=db.execute("SELECT text_hash FROM memory_embeddings WHERE node_id=? AND model=?",(m["id"],model)).fetchone()
             if current!=expected or not latest or latest[0]!=m["text_hash"]:continue
             assign(db,identifier,model,json.loads(m["vector_json"]),redact_text(current),m["text_hash"]);count+=1
+        # Regions invalidated before this migration can leave valid cached
+        # event vectors without memberships. Reuse the vectors, never fabricate.
+        for row in list(db.execute("""SELECT v.event_id,v.vector_json,v.content_hash,e.content
+            FROM brain_event_vectors v JOIN brain_experience_view e ON e.id=v.event_id
+            WHERE v.model=? AND e.state!='deleted' AND NOT EXISTS(
+                SELECT 1 FROM brain_region_members m WHERE m.node_id='event:'||v.event_id)
+            ORDER BY e.sequence_no LIMIT ?""",(model,limit))):
+            if row[3] is not None and digest(row[3])==row[2]:
+                assign(db,"event:"+row[0],model,json.loads(row[1]),redact_text(row[3]),row[2]);count+=1
         from . import vector_index
         vector_index.backfill(db,128)
         db.execute("DELETE FROM brain_regions WHERE locked=0 AND NOT EXISTS(SELECT 1 FROM brain_region_members m WHERE m.region_id=brain_regions.id)")
@@ -164,14 +216,14 @@ def neighbors(db,node_ids,limit=96):
     marks=",".join("?" for _ in node_ids)
     return [dict(r) for r in db.execute(f"""SELECT a.node_id AS src,b.node_id AS dst,
         MAX(a.membership*b.membership) AS weight FROM brain_region_members a
-        JOIN brain_region_members b ON b.region_id=a.region_id
-        WHERE a.node_id IN ({marks}) AND a.node_id!=b.node_id
+        JOIN brain_region_members b ON b.region_id=a.region_id JOIN brain_regions r ON r.id=a.region_id
+        WHERE r.anchor_id!='' AND a.node_id IN ({marks}) AND a.node_id!=b.node_id
         GROUP BY a.node_id,b.node_id ORDER BY weight DESC,src,dst LIMIT ?""",(*node_ids,limit))]
 
 def list_regions(db):
     return [dict(r) for r in db.execute("""SELECT r.id,r.label,r.level,r.parent_id,r.locked,r.revision,r.anchor_id,r.model,
         (SELECT COUNT(*) FROM brain_region_members m WHERE m.region_id=r.id) AS members
-        FROM brain_regions r ORDER BY level,label LIMIT 192""")]
+        FROM brain_regions r WHERE r.anchor_id!='' ORDER BY level,label LIMIT 192""")]
 
 def rename(db,rid,revision,name,locked):
     if not name.strip() or len(name)>120:raise ValueError("Invalid region label")
