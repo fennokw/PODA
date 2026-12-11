@@ -1,0 +1,44 @@
+name: PODA actual unified memory qualification (milestone 12)
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/single-brain-core]
+    paths:
+      - tools/brain_memory_acceptance.py
+      - poda_app/brain/**
+      - poda_app/memory/**
+      - poda_app/runtime/db.py
+      - .github/workflows/brain-memory-qualification.yml
+permissions:
+  contents: read
+concurrency:
+  group: brain-memory-qualification-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  actual-local-embeddings:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      PODA_DB_KEY_HEX: '0000000000000000000000000000000000000000000000000000000000000001'
+      HF_HUB_DISABLE_TELEMETRY: '1'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Isolate the synthetic profile
+        run: echo "PODA_DATA_DIR=$RUNNER_TEMP/poda-memory-qualification" >> "$GITHUB_ENV"
+      - name: Install PODA runtime
+        run: python -m pip install -r requirements.txt
+      - name: Prepare pinned local runtime and embedding model
+        run: python tools/brain_memory_acceptance.py --prepare --report "$RUNNER_TEMP/memory-report.json"
+      - name: Qualify real semantic regions and committed recall
+        run: |
+          export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+          python tools/brain_memory_acceptance.py --report "$RUNNER_TEMP/memory-report.json"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: unified-memory-qualification-report
+          path: ${{ runner.temp }}/memory-report.json
+          if-no-files-found: error
