@@ -147,6 +147,10 @@ def explicit_mode(message):
     actions=requested_action_intents(message)
     if actions & _MUTATIONS or is_compound_request(message):return "mutate"
     if mail_read(message):return "read"
+    from ..agent.native_routing import literal_application_label
+    # A literal request to open an application is itself an action; whether
+    # the named program exists is separately established by native discovery.
+    if literal_application_label(message):return "mutate"
     return None
 
 def independent_instruction(message,mode):

@@ -78,7 +78,9 @@ def explicit_launch_target(message):
     text=launch_text(message)
     m=re.match(r"^\s*(?:please\s+)?(?:open|launch|start|switch to)\s+(?:up\s+)?(?:the\s+)?([^/\n]{1,100}?)(?=\s+(?:and\b|then\b|using\b|via\b|with\b|from\b|in\b)|[.!?,;]|$)",text,re.I)
     if not m: return ""
-    name=re.sub(r"\s+(?:app|application|program|software)$","",m.group(1).strip(),flags=re.I).strip("\"“”' ")
+    raw=m.group(1).strip().strip("\"“”' ")
+    if _generic_application_label(raw):return ""
+    name=re.sub(r"\s+(?:app|application|program|software)$","",raw,flags=re.I).strip("\"“”' ")
     if re.search(r"\b(?:file|folder|document|website|browser tab|link|email|calendar|settings|menu|page|track|song|deck|it|this|that)\b",name,re.I): return ""
     return name
 
@@ -165,9 +167,13 @@ def needs_visual_refinement(proposal,progress):
 
 
 # Generic noun phrases are references, never application names or PID grants.
-_GENERIC_LABEL=re.compile(r"^(?:(?:the|that|this|same|other|previous)\s+)*(?:app(?:lication)?|program|software|window)(?:\b.*)?$",re.I)
+_GENERIC_LABEL=re.compile(r"^(?:(?:the|that|this|same|other|previous|last|earlier|prior|original|another)\s+)*(?:app(?:lication)?|program|software|window)(?:\b.*)?$",re.I)
+_DEICTIC_LABEL=re.compile(r"^(?:(?:the|that|this)\s+)?(?:it|that|this|other|one|previous|last|earlier|prior|same|original|another)$",re.I)
+
+def _generic_application_label(label):
+    return bool(_GENERIC_LABEL.fullmatch(label.strip()) or _DEICTIC_LABEL.fullmatch(label.strip()))
 
 def literal_application_label(message):
     """Return a literal user-authored launch label, never a historical pronoun."""
     label=launcher_app_name(message) or explicit_launch_target(message)
-    return label if label and not _GENERIC_LABEL.match(label) else ""
+    return label if label and not _generic_application_label(label) else ""

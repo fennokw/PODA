@@ -61,6 +61,18 @@ def finalize(db,res,allow_history=True):
         elif len(labels)>1:res.unresolved_references.append("competing application references")
     # Never silently select the last active native grant for an unresolved
     # historical application reference. A literal newly named app wins.
+    # An unqualified cross-chat "previous program" has no well-defined
+    # global target even if a small model guessed one of several records.
+    # A distinguishing task phrase, named source, or exact current stream
+    # can disambiguate; global recency alone cannot.
+    if not explicit and re.fullmatch(r"\s*(?:please\s+)?(?:open|launch|reopen|switch to|use|inspect|control)\s+(?:the\s+)?(?:previous|last|other|same|earlier)\s+(?:app(?:lication)?|program|window|software)[.!?]?\s*",res.original,re.I):
+        local={native_routing.literal_application_label(r["content"]) for r in res.evidence if r["role"]=="user" and r["stream_id"]=="session:"+res.session_id}
+        candidates={native_routing.literal_application_label(r["content"]) for r in res.evidence+res.classifier_candidates if r["role"]=="user"}
+        local.discard("");candidates.discard("")
+        if len(local)!=1 and len(candidates)>1:
+            res.target_label="";res.target_bundle="";res.routing_hint=""
+            res.selected_objective_ids=[]
+            res.unresolved_references.append("competing application references")
     if REFERENCE_APP.search(res.original) and not explicit and not res.target_label and not res.selected_objective_ids:
         if res.operation_mode!="answer" and (res.resolved_intent in FOLLOWUP or re.search(r"\b(?:open|launch|reopen|switch to|control|click|inspect|use)\b",res.original,re.I)):
             res.unresolved_references.append("application identity requires a unique retained user reference")

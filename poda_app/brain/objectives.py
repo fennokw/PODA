@@ -148,7 +148,9 @@ def refresh_native(db,goal,session_id):
     """Extract identity, never an executable step or old ticket.
     Cross-chat/uncertain native work can only enter a new observation flow."""
     from ..agent import native_routing
-    label=native_routing.launcher_app_name(goal["goal"]) or native_routing.explicit_launch_target(goal["goal"])
+    from .execution import installed
+    if not installed(db):return None
+    label=native_routing.literal_application_label(goal["goal"])
     bundle=""
     for cp in goal["checkpoints"]:
         row=db.execute("""SELECT p.plan_json,c.plan_hash,p.receipt_ids_json,c.request_id

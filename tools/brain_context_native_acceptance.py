@@ -224,7 +224,17 @@ def main():
         report["runtime"]=inference.status()
         report["model_manifest"]={"repo":model_catalog.CATALOG[MODEL].repository,"revision":model_catalog.CATALOG[MODEL].revision,
             "weights_sha256":model_catalog.CATALOG[MODEL].weights.digest,"projector_sha256":model_catalog.CATALOG[MODEL].projector.digest}
-        qualify(report,MODEL)
+        actual_chat=inference.chat
+        report["model_calls"]=[]
+        def audited_chat(messages,model,**kwargs):
+            start=time.monotonic()
+            result=actual_chat(messages,model,**kwargs)
+            report["model_calls"].append({"model":model,"elapsed_s":round(time.monotonic()-start,3),
+                "image_count":sum(len(m.get("images",[])) for m in messages),
+                "output":(result.get("message") or {}).get("content","")[:3000]})
+            return result
+        with patch.object(inference,"chat",side_effect=audited_chat):
+            qualify(report,MODEL)
         report["passed"]=len(report["cases"])==7 and all(x["passed"] for x in report["cases"])
     except Exception as exc:
         report["error"]=type(exc).__name__+": "+str(exc)[:1500]
