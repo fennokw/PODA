@@ -1,6 +1,6 @@
 # PODA Single Brain — implementation milestone tracker
 
-**Progress: 11 of 20 certified. Next: 12. Overall release: HOLD.**
+**Progress: 12 of 20 certified. Next: 13. Overall release: HOLD.**
 
 This tracker operationalizes the original Single Brain implementation specification and handoff; it does not supersede or narrow them. Keep existing implementation and independent security controls. Work on `feat/single-brain-core`; do not merge into main or deploy adapters without authorization.
 
@@ -23,7 +23,7 @@ On each continuation, complete the earliest unfinished milestone. Implement, int
 | 9 | Autonomous progression | Multiple objectives progress with prioritization, resource arbitration and bounded replanning across failures and interruptions | PASS — unified admission, concurrent reviewed work, bounded recovery drafts, Linux/macOS gates |
 | 10 | Outcome verification and recovery | Valid end-state evidence required; no replay of uncertain mutations or stale approvals | PASS — typed comparison evidence, exact recovery inspection, stale-approval fencing, Linux/macOS gates |
 | 11 | Context and generic computer use | Actual-model reference resolution and unfamiliar application fixtures pass without app-name hardcoding | PASS — 20/20 exact reference identities, zero wrong targets, both unfamiliar UI fixtures and regression gates passed |
-| 12 | Unified experience and memory | Retained chronology, committed graph-edit influence, temporal retrieval, associative regions and bounded context verified | Pending |
+| 12 | Unified experience and memory | Retained chronology, committed graph-edit influence, temporal retrieval, associative regions and bounded context verified | PASS — exact 100,000-event reconstruction, real local embeddings, reversible recall influence, temporal and lineage regressions, Linux/macOS gates |
 | 13 | Procedural learning and Sleep | Verified experiences form durable, reviewed reusable procedures with provenance | Pending |
 | 14 | Sequential continual neural learning | Actual successive cycles demonstrate new learning, prior retention and source-retirement enforcement | Pending |
 | 15 | Generalization, preservation, identity | Independent reasoning, coding, communication and transfer tests; baseline/retrieval/neural/combined comparisons | Pending |
@@ -424,3 +424,32 @@ Milestone 11's actual-model reference and unfamiliar-application fixture gates, 
 
 Proceed with **Milestone 12: Unified experience and memory**.
 
+## Milestone 12 — PASS (2026-12-11)
+
+Starting revision: `713ae32b384c287d685ae53f251c29f33001ea4f` (Milestone 11 certification).
+
+Certified **code baseline**: `c85606c48836e179f7a4dd521597b1e78d3aaa13`. This tracker-only certification commit does not alter the tested implementation. The original 706-line Single Brain specification was recovered and used for this milestone.
+
+### Implementation and repaired defects
+
+- Canonical retained chronology uses exact stream sequences and predecessor/successor identities, independently of semantic topology. Paginated seek traversal preserves live/archived text, deletion slots, timestamp offsets, recorded provenance, and explicit reply/branch source relationships; the latter are derived only from recorded metadata, not guessed from proximity. Assistant response metadata now explicitly records its request identity.
+- Preserve prior source content versions and retrieve the historical revision valid at the selected cutoff. Redacted and forgotten sources remove their prior content and revision search entries. Temporal queries use UTC-normalized date intervals, explicit month/year as-of boundaries and exact sequence boundaries for unique relative-event anchors, including equal timestamps. Ambiguous anchors and invalid dates cannot fall back to unrelated current memory.
+- Canonical and revision FTS updates use stable integer search identities rather than mutable SQLite rowids. Rebuildable indexes are migrated transactionally, preserve search after VACUUM, and use indexed pagination. Added migration backup coverage for new schema markers.
+- Historical context suppresses unrelated observations, checkpoints, imported references, semantic fallback and unscoped recent turns; character-budget checks preserve whole evidence entries. The actual inference runtime retains its existing tokenizer-based context fitting. Fixed prompt assembly's shadowed context-engine import.
+- Region membership and parent-child edges participate in bounded associative traversal. Real embedding-derived overlapping regions repair an invalidated anchor using a surviving source-valid member while preserving a locked label and identity. Pending regions do not influence recall; position-only graph edits no longer invalidate embeddings or memberships. Committed graph strength changes alter activation, and rollback restores it.
+- Added a 100,000-event chronology gate, expanded unit tests and a real local embedding qualification through the production memory transaction and recall APIs. No existing acceptance assertion was relaxed. Added Step 11 workflow triggers for the underlying memory/context modules.
+
+### Reproducible evidence (all exact code revision above)
+
+- [Architecture and integration 48878104842](https://github.com/fennokw/PODA/actions/runs/48878104842): both jobs succeeded. 167 Brain unit tests run (2 skipped), 10 native routing, 4 semantic selection, 5 verification provider tests and static inventory pass; **550 integration tests passed, 2 skipped, 2 warnings**; separate **8 memory-pairing tests passed**. Counts overlap; do not add as a unique-test total. Execution audit reports no violations in its static scope.
+- Canonical chronology benchmark: **100,000/100,000** exact retained text, IDs, sequence and adjacent link identities, including 1,000 archived/compacted messages. Four synthetic streams, in-memory SQLite; 5.756 s ingestion, 0.067 s archival, 0.725 s full pagination, 43,188,224 bytes of SQLite pages; earliest retained event recalled and prompt budget enforced.
+- Synthetic 100,000-vector retrieval benchmark: indexed top-1 24/24, candidate coverage 24/24, 64-dimensional synthetic embeddings, median 61.222 ms / p95 64.711 ms vs baseline median 117.767 ms / p95 123.472 ms. Not a benchmark of 100,000 real Nomic embeddings.
+- [Actual unified memory qualification 48878104868](https://github.com/fennokw/PODA/actions/runs/48878104868), artifact 16571236885: real local llama.cpp CPU inference with pinned `nomic-embed-text-v1.5-f16` (768 dimensions), isolated encrypted synthetic profile. Two overlapping region memberships across conversations, scope isolation, locked region repair, forgotten event exclusion, exact preserved embedding/chronology/membership snapshots. Production graph movement increased geometry affinity 0.490 → 0.716 and overall recall score 1.3340 → 1.4059; text cosine remained 0.868. Uncommitted draft unchanged, reversal restored geometry affinity 0.490. No model stubs.
+- [Actual Step 11 regression 48878104853](https://github.com/fennokw/PODA/actions/runs/48878104853), artifact 16571890510: 8/8 groups pass, 20/20 exact held-out reference identities and zero wrong targets, both unfamiliar application fixtures pass. Synthetic OS transport; real local model.
+- [Desktop macOS 48878104855](https://github.com/fennokw/PODA/actions/runs/48878104855), artifact 16570108928: source preflight, native Swift compile/smoke, build/sign/launch, packaged backend **5 passed**, full Python suite **662 passed, 19 skipped, 8 subtests passed**, separate memory-pairing **8 passed**, JavaScript regressions and managed Hindsight **1 passed (6 deselected)**. Both jobs succeeded.
+
+### Completion and scope
+
+Every Step 12 tracker criterion passes. Chronology and relative-event retrieval operate over retained evidence; unavailable pre-migration messages are not invented, and redaction/deletion may intentionally remove text. Date cutoffs and source versions are bounded evidence, not a claim of exhaustive historical knowledge. Explicit source branch links are retained where supplied; full branch/history UI and end-to-end editor interactions remain in the later UI milestone. All qualification data are synthetic; actual personal-profile, live account and physical Mac acceptance remain separate. Full privacy/migration/recovery qualification, whole-system model benchmarks, procedural learning and release acceptance remain their own later milestones. No merge or adapter deployment performed.
+
+**Post-push acceptance audit:** canonical chronological reconstruction, committed recall influence, temporal retrieval and historical revisions, region overlap and scoped traversal, bounded context, regression and desktop gates passed on the certified baseline. Step 13 is next; overall release remains HOLD.
