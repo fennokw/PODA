@@ -1105,7 +1105,9 @@ def _visual_once(key,objective,read_only=False,attempt=0):
             proposal["x"],proposal["y"]=indexed[target]["center"]
             anchor={"text":indexed[target]["text"],"x":proposal["x"],"y":proposal["y"]}
         point=Point(visual_id=shot["visual_id"],x=proposal.get("x"),y=proposal.get("y"),reason=str(proposal.get("reason",""))[:400],
-                    gesture=proposal["action"],x2=proposal.get("x2"),y2=proposal.get("y2"),delta=proposal.get("delta") or 0,
+                    gesture=proposal["action"],x2=proposal.get("x2") if proposal["action"]=="drag" else None,
+                    y2=proposal.get("y2") if proposal["action"]=="drag" else None,
+                    delta=(proposal.get("delta") or 0) if proposal["action"]=="scroll" else 0,
                     key=proposal.get("key") if proposal["action"]=="key" else None,text=proposal.get("text") if proposal["action"]=="type" else None)
         if not _valid_point(point):
             raise ValueError("Vision action has invalid coordinates or scroll amount.")

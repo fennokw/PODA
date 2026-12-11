@@ -185,7 +185,8 @@ def qualify(report,model):
             expected="desktop_native_action" if kind=="ax" else "desktop_native_point"
             assert next_plan["proposal_id"] and next_plan["steps"][0]["tool"]==expected,next_plan
             assert not fixture.inputs,fixture.calls
-            accepted=orchestrator.approve(next_plan["proposal_id"]);assert accepted["status"]=="executed",accepted
+            accepted=orchestrator.approve(next_plan["proposal_id"])
+            assert accepted["status"]=="executed",{"status":accepted.get("status"),"results":accepted.get("results"),"driver_calls":fixture.calls,"inputs":fixture.inputs}
             assert fixture.state==1 and len(fixture.inputs)==1,fixture.inputs
             final=native_workflow.plan(request,sid,model,continuation_of=next_plan["proposal_id"],previous_steps=history+next_plan["steps"],brain_resolution=r)
             assert not final["proposal_id"] and len(fixture.inputs)==1,final

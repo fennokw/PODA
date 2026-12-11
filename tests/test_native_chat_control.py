@@ -117,6 +117,25 @@ def test_chat_direct_native_untitled_window_no_dashboard(client,driver,monkeypat
     assert "Local visual observation" in get_event(third,"done")["answer"]
     assert len([x for x in driver if x["op"]=="point"])==1
 
+def test_model_click_normalizes_inapplicable_drag_scroll_fields(client,driver,monkeypatch):
+    # Real vision models can fill optional fields even for click. Normalize
+    # before the proposal is reviewed; never discard approved wire differences.
+    def vision(messages,model,**kw):
+        return {"message":{"content":json.dumps({"action":"click","x":.5,"y":.6,
+            "x2":.5,"y2":.6,"delta":1,"reason":"Press the visible Play button"})}}
+    monkeypatch.setattr(inference,"chat",vision)
+    sid=work(client)
+    first=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":PROMPT})),"proposal")
+    assert client.post("/agent/proposals/"+first["proposal_id"]+"/approve").json()["status"]=="executed"
+    second=get_event(events(client.post("/chat/stream",json={"session_id":sid,"message":"Continue","continuation_of":first["proposal_id"],"resume_workflow":True})),"proposal")
+    args=second["steps"][0]["args"]
+    assert args["gesture"]=="click" and args.get("x2") is None and args.get("y2") is None and args["delta"]==0
+    assert not any(c["op"]=="point" for c in driver)
+    accepted=client.post("/agent/proposals/"+second["proposal_id"]+"/approve").json()
+    assert accepted["status"]=="executed",accepted
+    inputs=[c for c in driver if c["op"]=="point"]
+    assert len(inputs)==1 and "x2" not in inputs[0] and "y2" not in inputs[0] and inputs[0]["delta"]==0
+
 def test_stop_invalidates_pending_application_grant(client,driver):
     sid=work(client)
     first=events(client.post("/chat/stream",json={"session_id":sid,"message":PROMPT}))
