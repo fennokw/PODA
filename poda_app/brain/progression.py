@@ -363,12 +363,15 @@ def _run_replan(work):
         if previous.get("native"):raise ValueError("Native target requires interactive refresh")
         uncertain=_uncertain(db,goal)
         evidence=planning.details(db,goal,limit=20)
+        from .outcomes import details as recovery_details
+        evidence.update(recovery_details(db,goal))
         evidence["outcomes"]=[dict(r) for r in db.execute("""SELECT r.tool,r.outcome,r.verification,r.error FROM action_receipts r
             JOIN brain_objective_receipts l ON l.receipt_id=r.id WHERE l.objective_id=? ORDER BY r.rowid DESC LIMIT 20""",(goal,))]
     if previous.get("calendar_binding") and not calendar.matches(previous["calendar_binding"]):
         raise ValueError("Calendar destination changed; review the objective interactively")
     res=context.resolve(message,message,session,request_id=job["source_event"],classify=False)
     res.objective_id=goal
+    res.objective_revision=job["objective_version"]
     if res.unresolved_references:raise ValueError("Target ambiguity requires fresh user input")
     routing.decide(res,message,plugin=previous.get("brain_plugin"),resume=True)
     if res.route.native:raise ValueError("Native target requires interactive refresh")

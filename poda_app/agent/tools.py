@@ -483,7 +483,13 @@ def _invoke_handler_impl(name, clean, spec, rid):
     with closing(connect()) as db:
         uncertain=db.execute("""SELECT 1 FROM brain_provider_dispatches p JOIN action_receipts r ON p.receipt_id=r.id
                                 WHERE p.parent_receipt_id=? AND r.outcome IN ('running','unverified') LIMIT 1""",(rid,)).fetchone()
-    if uncertain:
+    from ..brain.outcomes import mutation_result_matches
+    with closing(connect()) as db:
+        mismatch=bool(spec["mutating"] and result.get("ok") and mutation_result_matches(db,rid,result) is False)
+    if mismatch:
+        result={**result,"ok":False,"error":"Exact materialized file readback differs from intended bytes","verification":"Readback mismatch"}
+        outcome="unverified"
+    elif uncertain:
         result={**result,"ok":False,"error":result.get("error") or "Provider effect unverified; inspect before retrying.","verification":"Provider effect unverified"}
         outcome="unverified"
     elif spec["mutating"] and isinstance(result.get("result"),dict) and (result["result"].get("timed_out") or (result.get("ok") and result["result"].get("verified") is False and not result["result"].get("submitted"))):

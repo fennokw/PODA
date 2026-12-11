@@ -211,7 +211,16 @@ def test_uncertain_mutation_replanning_is_inspection_only(tick,monkeypatch):
     assert orchestrator.approve(job['proposal_id'])['status']=='executed'
     assert tick('replan') is None
     assert objectives.call(progression.status,goal)['state']=='blocked'
-    assert objectives.call(progression._uncertain,goal)
+    # The exact intended bytes were independently observed after the lost
+    # response. Reconcile the historical effect, but never rewrite its receipt
+    # or repeat the original mutation.
+    from poda_app.brain import outcomes
+    assert not objectives.call(progression._uncertain,goal)
+    cases=objectives.call(outcomes.details,goal)['recoveries']
+    assert len(cases)==1 and cases[0]['state']=='matched' and cases[0]['proof_receipt']
+    original=orchestrator.get_proposal(pid)['receipt_ids'][0]
+    assert cases[0]['receipt_id']==original
+    assert objectives.call(outcomes.mutation_reason,goal,'sandbox_write',{'path':name,'content':'once'},True)
     assert sandbox_files.read_bytes(name)==b'once'
 
 

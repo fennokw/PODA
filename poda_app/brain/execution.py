@@ -174,7 +174,8 @@ def policy(db,goal):
     from .progression import status as replan_status
     from .outcomes import details as outcome_details
     parent=db.execute("SELECT parent_id FROM brain_objective_hierarchy WHERE child_id=?",(goal,)).fetchone()
-    return {"parent_id":parent[0] if parent else None,"children":[r[0] for r in db.execute("SELECT child_id FROM brain_objective_hierarchy WHERE parent_id=? ORDER BY child_id",(goal,))],"schedule":schedule_status(db,goal),"scheduled_plans":plan_status(db,goal),"replan":replan_status(db,goal),"criteria_sealed":bool(sealed and sealed[0]),"priority":p[0] if p else 0,"dependencies":[r[0] for r in db.execute("SELECT requires_id FROM brain_objective_dependencies WHERE objective_id=?",(goal,))],
+    rev=db.execute("SELECT version FROM brain_objectives WHERE id=?",(goal,)).fetchone()
+    return {"objective_version":rev[0] if rev else None,"parent_id":parent[0] if parent else None,"children":[r[0] for r in db.execute("SELECT child_id FROM brain_objective_hierarchy WHERE parent_id=? ORDER BY child_id",(goal,))],"schedule":schedule_status(db,goal),"scheduled_plans":plan_status(db,goal),"replan":replan_status(db,goal),"criteria_sealed":bool(sealed and sealed[0]),"priority":p[0] if p else 0,"dependencies":[r[0] for r in db.execute("SELECT requires_id FROM brain_objective_dependencies WHERE objective_id=?",(goal,))],
             "blocked_by":blockers(db,goal),"criteria":query_rows(db,"SELECT * FROM brain_objective_criteria WHERE objective_id=? ORDER BY rowid",(goal,)),**outcome_details(db,goal)}
 
 def ready(db,session=None):
@@ -191,6 +192,7 @@ READBACK={"fs_read":("path",{"sha256"}),"sandbox_read":("path",{"sha256"}),
           "notion_calendar_read":("page_id",{"event"}),
           "github_read_file":("path",{"blob"}),
           "project_manager_detail":("project_id",{"task"}),
+          "workload_details":("item_id",{"fields"}),
           "daily_updates_list":(None,{"schedule"}),
           "messages_read":("conversation_id",{"message"})}
 
@@ -298,9 +300,9 @@ def scope(resolution=None,goal=None,session=None):
         if occurrence and (resolution.session_id!=occurrence.session or resolution.original!=occurrence.command or resolution.history_allowed or resolution.objective_id):
             raise PermissionError("Unattended resolution differs from its authenticated request")
         value=ExecutionContract(uuid.uuid4().hex,session_key(resolution.session_id),resolution.objective_id,
-            resolution.operation_mode,"resolved",resolution.request_id,bool(resolution.unresolved_references),plugin=getattr(resolution.route,"plugin",None),unattended=occurrence.identity if occurrence else ("unbound" if resolution.unattended else None))
+            resolution.operation_mode,"resolved",resolution.request_id,bool(resolution.unresolved_references),objective_version=resolution.objective_revision,plugin=getattr(resolution.route,"plugin",None),unattended=occurrence.identity if occurrence else ("unbound" if resolution.unattended else None))
         existing=ACTIVE.get()
-        if existing and existing.origin=="resolved" and (existing.session,existing.objective,existing.mode,existing.request,existing.unresolved,existing.plugin,existing.unattended)==(value.session,value.objective,value.mode,value.request,value.unresolved,value.plugin,value.unattended):
+        if existing and existing.origin=="resolved" and (existing.session,existing.objective,existing.mode,existing.request,existing.unresolved,existing.plugin,existing.unattended,existing.objective_version)==(value.session,value.objective,value.mode,value.request,value.unresolved,value.plugin,value.unattended,value.objective_version):
             value=existing
     elif goal and session:
         value=ExecutionContract(uuid.uuid4().hex,session_key(session),goal,"read","verification")
@@ -475,6 +477,7 @@ def bind_proposal(db,pid):
     """Commit the contract together with the exact plan, before emitting a proposal."""
     current=ACTIVE.get()
     if not installed(db) or not current or current.origin not in {"resolved","direct"}:raise ValueError("Proposal lacks resolved cognitive contract")
+    if current.objective and current.objective_version is not None and not db.execute("SELECT 1 FROM brain_objectives WHERE id=? AND version=? AND state IN ('active','blocked')",(current.objective,current.objective_version)).fetchone():raise ValueError("Objective revision changed while planning")
     row=db.execute("SELECT session_id,plan_json FROM agent_proposals WHERE id=?",(pid,)).fetchone()
     if not row or session_key(row[0])!=current.session:raise ValueError("Proposal session mismatch")
     if current.unattended:raise ValueError("Unattended request cannot create an interactive proposal")
@@ -662,8 +665,9 @@ def observe(db,rid,tool,args,result,mutating):
     if not installed(db):return
     row=db.execute("SELECT objective_id FROM brain_dispatch WHERE receipt_id=?",(rid,)).fetchone()
     if not row:return
-    dispatch=db.execute("SELECT tool,args_hash,mutating,state FROM brain_dispatch_contracts WHERE receipt_id=?",(rid,)).fetchone()
-    if not dispatch or tuple(dispatch)!=(tool,args_hash(args),int(mutating),"dispatched"):return
+    current=ACTIVE.get()
+    dispatch=db.execute("SELECT tool,args_hash,mutating,state,contract_id,session_id,objective_id FROM brain_dispatch_contracts WHERE receipt_id=?",(rid,)).fetchone()
+    if not current or not dispatch or tuple(dispatch)!=(tool,args_hash(args),int(mutating),"dispatched",current.id,current.session,current.objective):return
     goal=row[0]
     from . import outcomes
     receipt=db.execute("SELECT outcome,verification FROM action_receipts WHERE id=?",(rid,)).fetchone()

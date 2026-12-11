@@ -92,6 +92,7 @@ class Resolution:
     activated_nodes: list = field(default_factory=list)
     prompt_budget: dict = field(default_factory=dict)
     goal_policy: dict = field(default_factory=dict)
+    objective_revision: int | None = None
     references: list = field(default_factory=list)
     classifier_candidates: list = field(default_factory=list)
     # Request-local receipted native name observations, never persisted as

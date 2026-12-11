@@ -48,6 +48,10 @@ def audit(root=ROOT):
                 violations.append({"file":rel,"line":n.lineno,"reason":"Unreviewed unattended message entry"})
             if name in {"plan_jobs.run_claimed","scheduler.run_claimed"} and rel!="poda_app/brain/progression.py":
                 violations.append({"file":rel,"line":n.lineno,"reason":"Scheduled job bypasses shared resource admission"})
+            if name=="outcomes.claim_effect" and rel!="poda_app/brain/execution.py":
+                violations.append({"file":rel,"line":n.lineno,"reason":"Unbound recovery intent"})
+            if name=="outcomes.observe_recovery" and rel!="poda_app/brain/execution.py":
+                violations.append({"file":rel,"line":n.lineno,"reason":"Unreviewed outcome observation"})
             if tail=="execute_direct" and rel not in DIRECT:
                 violations.append({"file":rel,"line":n.lineno,"reason":"Unreviewed direct typed command entry"})
             if (tail=="_invoke_handler_impl" or name=="spec['handler']") and rel not in RAW:

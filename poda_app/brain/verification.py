@@ -24,6 +24,13 @@ def validate_typed(tool,args,field,expected):
         if not _string(expected["title"]) or type(expected["archived"]) is not bool:raise ValueError("Invalid event criterion")
         _time(expected["start"])
         if expected["end"] is not None:_time(expected["end"])
+    elif tool=="workload_details":
+        if field!="fields" or not _string(args.get("item_id")) or not isinstance(expected,dict) or not expected or set(expected)-{"title","status","progress","deadline","user_minutes","actual_minutes"}:raise ValueError("Exact tracked item and typed fields required")
+        for k,v in expected.items():
+            if k in {"title","status"} and not _string(v):raise ValueError("Invalid task text")
+            if k=="progress" and (type(v) not in {int,float} or not 0<=v<=100):raise ValueError("Invalid progress")
+            if k in {"user_minutes","actual_minutes"} and (type(v) is not int or v<0):raise ValueError("Invalid minutes")
+            if k=="deadline" and v is not None:_time(v)
     elif tool=="github_read_file":
         if not _string(args.get("repo")) or not re.fullmatch(r"[0-9a-f]{40}",args.get("ref","")) or not isinstance(expected,str) or not re.fullmatch(r"[0-9a-f]{40}",expected):raise ValueError("Exact repository, commit SHA and blob SHA required")
     elif tool=="project_manager_detail":
@@ -39,12 +46,14 @@ def validate_typed(tool,args,field,expected):
     return True
 
 def compare_typed(tool,field,expected,args,payload):
-    if tool not in {"notion_calendar_read","github_read_file","project_manager_detail","daily_updates_list","messages_read"}:return None
+    if tool not in {"notion_calendar_read","github_read_file","project_manager_detail","daily_updates_list","messages_read","workload_details"}:return None
     try:
         validate_typed(tool,args,field,expected)
         if tool=="notion_calendar_read":
             if any(payload.get(k)!=args.get(k) for k in ("provider","data_source_id","page_id")):return False
             return payload.get("title")==expected["title"] and payload.get("archived") is expected["archived"] and _time(payload["start"])==_time(expected["start"]) and ((payload.get("end") is None and expected["end"] is None) or (payload.get("end") is not None and expected["end"] is not None and _time(payload["end"])==_time(expected["end"])))
+        if tool=="workload_details":
+            return payload.get("id")==args["item_id"] and all(k in payload and type(payload[k]) is type(v) and payload[k]==v for k,v in expected.items())
         if tool=="github_read_file":
             return all(payload.get(k)==args.get(k) for k in ("repo","path","ref")) and payload.get("blob")==expected
         if tool=="project_manager_detail":

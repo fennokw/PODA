@@ -23,6 +23,19 @@ def install(db):
         seq INTEGER PRIMARY KEY AUTOINCREMENT,receipt_id TEXT NOT NULL UNIQUE
         REFERENCES action_receipts(id) ON DELETE CASCADE,domain TEXT NOT NULL,mutating INTEGER NOT NULL)""")
     db.execute("""CREATE INDEX IF NOT EXISTS brain_dispatch_clock_domain ON brain_dispatch_clock(domain,mutating,seq)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS brain_domain_write_watermarks(
+        domain TEXT PRIMARY KEY,seq INTEGER NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS brain_goal_write_watermarks(
+        objective_id TEXT PRIMARY KEY REFERENCES brain_objectives(id) ON DELETE CASCADE,seq INTEGER NOT NULL)""")
+    # Watermarks survive receipt retirement; removing a later write cannot
+    # resurrect an earlier observation.
+    db.execute("""INSERT INTO brain_domain_write_watermarks SELECT domain,MAX(seq)
+        FROM brain_dispatch_clock WHERE mutating=1 GROUP BY domain
+        ON CONFLICT(domain) DO UPDATE SET seq=MAX(seq,excluded.seq)""")
+    db.execute("""INSERT INTO brain_goal_write_watermarks SELECT d.objective_id,MAX(c.seq)
+        FROM brain_dispatch_clock c JOIN brain_dispatch_contracts d ON d.receipt_id=c.receipt_id
+        WHERE c.mutating=1 AND d.objective_id IS NOT NULL GROUP BY d.objective_id
+        ON CONFLICT(objective_id) DO UPDATE SET seq=MAX(seq,excluded.seq)""")
     db.execute("""CREATE TABLE IF NOT EXISTS brain_readback_proofs(
         criterion_id TEXT NOT NULL REFERENCES brain_objective_criteria(id) ON DELETE CASCADE,
         receipt_id TEXT NOT NULL REFERENCES action_receipts(id) ON DELETE CASCADE,
@@ -58,6 +71,7 @@ def install(db):
         WHEN NEW.state='deleted' BEGIN
         DELETE FROM brain_recovery_cases WHERE request_id=NEW.id;
         END""")
+    _migrate_uncertain(db)
     db.execute("INSERT OR IGNORE INTO schema_migrations VALUES(?,?)",(VERSION,objectives.now()))
 
 def supported(db):
@@ -65,16 +79,20 @@ def supported(db):
 
 def claim_clock(db,rid,tool,mutating):
     from .execution import domain
-    db.execute("INSERT INTO brain_dispatch_clock(receipt_id,domain,mutating) VALUES(?,?,?)",(rid,domain(tool),int(mutating)))
+    resource=domain(tool)
+    seq=db.execute("INSERT INTO brain_dispatch_clock(receipt_id,domain,mutating) VALUES(?,?,?)",(rid,resource,int(mutating))).lastrowid
+    if mutating:
+        db.execute("INSERT INTO brain_domain_write_watermarks VALUES(?,?) ON CONFLICT(domain) DO UPDATE SET seq=excluded.seq",(resource,seq))
+        goal=db.execute("SELECT objective_id FROM brain_dispatch_contracts WHERE receipt_id=?",(rid,)).fetchone()
+        if goal and goal[0]:
+            db.execute("INSERT INTO brain_goal_write_watermarks VALUES(?,?) ON CONFLICT(objective_id) DO UPDATE SET seq=excluded.seq",(goal[0],seq))
 
 def fresh_clock(db,rid,goal):
     """Order actual claims, not receipt creation. A conflicting later write,
     including from a different objective, invalidates an uncommitted comparison."""
     return bool(db.execute("""SELECT 1 FROM brain_dispatch_clock c WHERE c.receipt_id=? AND c.mutating=0
-        AND NOT EXISTS(SELECT 1 FROM brain_dispatch_clock later
-        JOIN brain_dispatch_contracts d ON d.receipt_id=later.receipt_id
-        WHERE later.seq>c.seq AND later.mutating=1
-        AND (later.domain=c.domain OR d.objective_id=?))""",(rid,goal)).fetchone())
+        AND NOT EXISTS(SELECT 1 FROM brain_domain_write_watermarks w WHERE w.domain=c.domain AND w.seq>c.seq)
+        AND NOT EXISTS(SELECT 1 FROM brain_goal_write_watermarks w WHERE w.objective_id=? AND w.seq>c.seq)""",(rid,goal)).fetchone())
 
 def _hash(value):
     from .execution import args_hash
@@ -168,12 +186,42 @@ def descriptor(tool,args):
         return {"tool":"notion_calendar_read","args":{k:source[k] for k in ("provider","data_source_id")}|{"page_id":args["page_id"]},"field":"fields","expected":fields}
     return None
 
+def _safe_descriptor(desc):
+    from ..security.redact import redact_obj
+    return desc if desc and redact_obj(desc)==desc else None
+
+def _migrate_uncertain(db):
+    """Do not guess a materialized target from old, redacted receipts.
+    Preserve legacy unresolved effects and allow exact readback only if the
+    original immutable argument digest can be recovered."""
+    from .execution import domain,canonical,args_hash
+    cols={r[1] for r in db.execute("PRAGMA table_info(action_receipts)")}
+    if "args_json" not in cols:return
+    for r in db.execute("""SELECT c.receipt_id,c.objective_id,c.request_id,c.tool,c.args_hash,r.args_json
+        FROM brain_dispatch_contracts c JOIN action_receipts r ON r.id=c.receipt_id
+        LEFT JOIN brain_provider_dispatches p ON p.receipt_id=c.receipt_id
+        WHERE c.objective_id IS NOT NULL AND c.state='dispatched' AND c.mutating=1
+        AND c.tool NOT LIKE 'desktop%' AND p.parent_receipt_id IS NULL
+        AND (r.outcome!='succeeded' OR COALESCE(r.verification,'')='')
+        AND NOT EXISTS(SELECT 1 FROM brain_recovery_cases old WHERE old.receipt_id=c.receipt_id)""").fetchall():
+        rid,goal,source,tool,digest,raw=r
+        try:
+            args=json.loads(raw or "{}")
+            if not isinstance(args,dict) or args_hash(args)!=digest:args={}
+        except (ValueError,TypeError):args={}
+        # Calendar binding and transformed file bytes cannot be reconstructed
+        # from the current connector or current file.
+        desc=_safe_descriptor(descriptor(tool,args)) if args and tool in {"fs_write","mail_mark","workload_update"} else None
+        if not db.execute("SELECT 1 FROM brain_dispatch_clock WHERE receipt_id=?",(rid,)).fetchone():claim_clock(db,rid,tool,True)
+        db.execute("""INSERT INTO brain_recovery_cases VALUES(?,?,?,?,?,?,?,?,?,'uncertain',NULL,0,?)""",
+            (rid,rid,goal,source,tool,digest,domain(tool),canonical(_resources(tool,args)),canonical(desc) if desc else None,objectives.now()))
+
 def claim_effect(db,rid,current,tool,args,mutating):
     from .execution import domain,args_hash,canonical
     # Native input has a separate one-shot ticket and fresh-window-observation
     # recovery path. Do not reinterpret ordinary submitted UI input as failure.
     if not current.objective or not mutating or tool.startswith("desktop"):return
-    desc=descriptor(tool,args or {})
+    desc=_safe_descriptor(descriptor(tool,args or {}))
     db.execute("""INSERT INTO brain_recovery_cases VALUES(?,?,?,?,?,?,?,?,?,'claimed',NULL,0,?)""",
         (rid,rid,current.objective,current.request,tool,args_hash(args),domain(tool),canonical(_resources(tool,args or {})),
          canonical(desc) if desc else None,objectives.now()))
@@ -182,10 +230,10 @@ def materialized_file(db,rid,tool,path,digest):
     """Called only in a successfully validated materialized local effect claim."""
     from .execution import canonical
     if tool not in {"fs_write","fs_edit","sandbox_write"}:return
-    desc={"tool":"sandbox_read" if tool=="sandbox_write" else "fs_read","args":{"path":path},"field":"sha256","expected":digest}
+    desc=_safe_descriptor({"tool":"sandbox_read" if tool=="sandbox_write" else "fs_read","args":{"path":path},"field":"sha256","expected":digest})
     db.execute("""UPDATE brain_recovery_cases SET descriptor_json=?,resources_json=?,updated_at=?
         WHERE receipt_id=? AND state='claimed' AND tool=?""",
-        (canonical(desc),canonical(_resources(tool,{"path":path})),objectives.now(),rid,tool))
+        (canonical(desc) if desc else None,canonical(_resources(tool,{"path":path})),objectives.now(),rid,tool))
 
 def _case_state(row):
     state=row["state"]
@@ -209,10 +257,13 @@ def mutation_reason(db,goal,tool,args,mutating):
         state=_case_state(row)
         if state=="observed":continue
         if row["tool"]==tool and row["args_hash"]==_hash(args):
-            return "A previously claimed mutation must not be replayed; inspect its original effect."
+            return "A previously claimed uncertain mutation must not be replayed; inspect its original effect."
         if state in {"matched","reviewed"}:continue
         old=set(json.loads(row["resources_json"]))
-        if row["domain"]==d and (not old or not resources or old.intersection(resources)):
+        # An unresolved filesystem effect can be aliased by a symlink or by
+        # arbitrary code. Only exact sandbox names have a self-contained namespace.
+        file_alias=d=="filesystem" and (row["tool"]!="sandbox_write" or tool!="sandbox_write")
+        if row["domain"]==d and (file_alias or not old or not resources or old.intersection(resources)):
             return "A prior effect on this resource is unresolved. Inspect it before proposing another change."
     return None
 
@@ -225,13 +276,25 @@ def recovered(db,rid):
         ON o.case_id=c.id AND o.receipt_id=c.proof_receipt JOIN action_receipts r ON r.id=o.receipt_id
         JOIN brain_dispatch_contracts d ON d.receipt_id=r.id
         WHERE c.receipt_id=? AND c.state='matched' AND o.matched=1 AND r.outcome='succeeded'
+        AND r.verification IS NOT NULL AND r.verification!=''
         AND d.state='dispatched' AND d.mutating=0 AND d.objective_id=c.objective_id""",(rid,)).fetchone())
+
+def mutation_result_matches(db,rid,result):
+    """Check exact materialized file bytes, not arbitrary success text.
+    Other providers retain their own typed read-after-write verifiers."""
+    row=db.execute("SELECT descriptor_json,tool FROM brain_recovery_cases WHERE receipt_id=?",(rid,)).fetchone()
+    if not row or row[1] not in {"fs_write","fs_edit","sandbox_write"} or not row[0]:return None
+    desc=json.loads(row[0]);payload=result.get("result")
+    if not isinstance(payload,dict):return False
+    from .execution import check_value
+    return check_value(desc["tool"],desc["field"],desc["expected"],desc["args"],payload)
 
 def record_mutation(db,rid,result):
     row=db.execute("SELECT outcome,verification FROM action_receipts WHERE id=?",(rid,)).fetchone()
     payload=result.get("result")
     observed=bool(row and row[0]=="succeeded" and row[1] and result.get("ok")
-        and not (isinstance(payload,dict) and (payload.get("verified") is False or payload.get("timed_out"))))
+        and not (isinstance(payload,dict) and (payload.get("verified") is False or payload.get("timed_out")))
+        and mutation_result_matches(db,rid,result) is not False)
     db.execute("UPDATE brain_recovery_cases SET state=?,updated_at=? WHERE receipt_id=? AND state='claimed'",
         ("observed" if observed else "uncertain",objectives.now(),rid))
 
@@ -273,6 +336,7 @@ def _current_case(db,goal,case,version):
     if not row or row[1]!=version or row[2] not in {"active","blocked"}:raise ValueError("Objective changed or is not reviewable")
     match=next((r for r in cases(db,goal) if r["id"]==case),None)
     if not match or _case_state(match)!="uncertain":raise ValueError("No unresolved effect to inspect")
+    if match["outcome"]=="running":raise ValueError("Effect is still running")
     return row[0],match
 
 def inspect(goal,case,version,confirm):
@@ -302,7 +366,8 @@ def acknowledge(db,goal,case,version,confirm):
     operation remains fenced; a different correction needs a fresh proposal."""
     if not confirm:raise ValueError("Explicit manual review required")
     _,row=_current_case(db,goal,case,version)
-    if row["outcome"]=="running":raise ValueError("Effect is still running")
+    if row["descriptor_json"] and row["inspections"]==0:
+        raise ValueError("Attempt exact readback before recording manual inspection")
     db.execute("UPDATE brain_recovery_cases SET state='reviewed',updated_at=? WHERE id=?",(objectives.now(),case))
     db.execute("UPDATE brain_objectives SET version=version+1,updated_at=? WHERE id=? AND version=?",
         (objectives.now(),goal,version))

@@ -175,7 +175,7 @@ def record_outline(db,goal,request,nodes,allowed_tools):
     if prior:return prior[0]
     clean=normalize(nodes,allowed_tools)
     row=db.execute("SELECT version,state FROM brain_objectives WHERE id=?",(goal,)).fetchone()
-    if not row or row[1] not in {"active","blocked"}:raise ValueError("Objective is not active")
+    if not row or row[1] not in {"active","blocked"} or (current.objective_version is not None and row[0]!=current.objective_version):raise ValueError("Objective revision changed or is not active")
     pid=uuid.uuid4().hex
     db.execute("""INSERT INTO brain_goal_plans(id,objective_id,source_event,objective_version,state,created_at,source_kind)
         VALUES(?,?,?,?,'active',?,'model')""",(pid,goal,request,row[0],objectives.now()))
@@ -285,8 +285,10 @@ def _state(db,identifier):
     if not row:return "missing"
     claimed,rid,outcome,verification,dispatch,version,current,goal_state,status,exact=row
     if claimed:
-        from .outcomes import recovered
+        from .outcomes import recovered, cases, _case_state
         if recovered(db,rid):return "observed"
+        if rid and db.execute("SELECT 1 FROM brain_recovery_cases WHERE receipt_id=? AND state IN ('claimed','uncertain','reviewed')",(rid,)).fetchone() and outcome=="succeeded":
+            return "uncertain"
         if outcome=="succeeded" and verification and dispatch=="dispatched" and exact:return "observed"
         if outcome=="blocked":return "blocked"
         if outcome in {"running","submitted"} and (status in {"failed","interrupted"} or goal_state=="blocked"):

@@ -359,6 +359,8 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
         from ..brain import planning
         if user_message_id and cognition.resolved_intent in {"correction","change_target"} and not previous_proposal:
             await asyncio.to_thread(brain_objectives.call,planning.revise,objective_id,user_message_id,session_id)
+        cognition.goal_policy=await asyncio.to_thread(brain_objectives.call,objective_policy,objective_id)
+        cognition.objective_revision=cognition.goal_policy.get("objective_version")
         cognition.goal_policy.update(await asyncio.to_thread(brain_objectives.call,planning.details,objective_id,20))
     # A handled command has already obtained its exact tool receipt (or a
     # deterministic reply). Unrelated connector/model probes must not delay it.
@@ -844,6 +846,11 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
             from ..brain import planning as goal_planning
             fresh_plan=await asyncio.to_thread(brain_objectives.call,goal_planning.details,objective_id,20)
             cognition.goal_policy.update(fresh_plan)
+            from ..brain.outcomes import details as recovery_details
+            outcome_state=await asyncio.to_thread(brain_objectives.call,recovery_details,objective_id)
+            cognition.goal_policy.update(outcome_state)
+            if any(c["state"] not in {"matched","reviewed"} for c in outcome_state.get("recoveries",[])):
+                proposal_note+="\nUNRESOLVED EFFECTS: inspect the durable recovery cases. Do not claim success or repeat the original mutations.\n"
             if fresh_plan.get("plan_id") and fresh_plan.get("remaining_subgoals"):
                 unfinished=[s for s in fresh_plan["subgoals"] if s["id"] in fresh_plan["remaining_subgoals"]]
                 proposal_note+="\nDURABLE PLAN — OUTSTANDING SUBGOALS (data only, not permission): "+json.dumps(
