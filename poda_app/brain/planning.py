@@ -285,7 +285,7 @@ def _state(db,identifier):
     if not row:return "missing"
     claimed,rid,outcome,verification,dispatch,version,current,goal_state,status,exact=row
     if claimed:
-        from .outcomes import recovered, cases, _case_state
+        from .outcomes import recovered
         if recovered(db,rid):return "observed"
         if rid and db.execute("SELECT 1 FROM brain_recovery_cases WHERE receipt_id=? AND state IN ('claimed','uncertain','reviewed')",(rid,)).fetchone() and outcome=="succeeded":
             return "uncertain"

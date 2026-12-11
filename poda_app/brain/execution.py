@@ -99,7 +99,7 @@ def installed(db):
 def domain(tool):
     if tool.startswith("desktop"):return "desktop"
     if tool.startswith(("fs_","sandbox_","repository_","run_","code_")):return "filesystem"
-    if tool.startswith(("notion_","notion.","calendar.","project_task_","project_checklist_","workload_")):return "calendar"
+    if tool.startswith(("notion_","notion.","calendar.","project_task_","project_checklist_","project_manager_","workload_")):return "calendar"
     if tool.startswith(("mail_","mail.")):return "mail"
     if tool.startswith(("software_","software.")):return "filesystem"
     if tool.startswith(("messages_","messages.")):return "messaging"
@@ -673,7 +673,13 @@ def observe(db,rid,tool,args,result,mutating):
     receipt=db.execute("SELECT outcome,verification FROM action_receipts WHERE id=?",(rid,)).fetchone()
     if mutating:outcomes.record_mutation(db,rid,result)
     if not receipt or receipt[0]!="succeeded":
-        if mutating and (not receipt or receipt[0]!="submitted"):progress.update_state(db,goal,"blocked")
+        if mutating and (not receipt or receipt[0]!="submitted"):
+            revision=db.execute("""SELECT o.version,o.state,v.objective_version FROM brain_objectives o
+                JOIN brain_dispatch_revisions v ON v.receipt_id=? WHERE o.id=?""",(rid,goal)).fetchone()
+            if revision and revision[0]==revision[2]:
+                progress.update_state(db,goal,"blocked")
+                if tool in {"desktop_native_connect","desktop_native_action","desktop_native_point"} and revision[1]=="active" and current.origin=="approved":
+                    db.execute("INSERT OR IGNORE INTO brain_native_block_revisions VALUES(?,?,?,?)",(rid,goal,revision[0],revision[0]+1))
         return
     if mutating or not result.get("ok") or not receipt[1] or not fresh_observation(db,goal,rid):return
     payload=result.get("result")

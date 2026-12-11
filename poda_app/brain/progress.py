@@ -59,6 +59,10 @@ def reconcile(db,proposal):
         db.execute("""INSERT INTO brain_steps VALUES(?,?,?,?,?,?)
           ON CONFLICT(proposal_id,ordinal) DO UPDATE SET state=excluded.state,receipt_id=excluded.receipt_id""",
           (proposal,i,goal,step.get("tool","unknown"),state,rid if rc else None))
+    revision=db.execute("""SELECT v.objective_version,o.version FROM brain_proposal_revisions v
+        JOIN brain_objectives o ON o.id=? WHERE v.proposal_id=?""",(goal,proposal)).fetchone()
+    # Reconcile historical step evidence, but never block or pause a newer user revision.
+    if revision and revision[0]!=revision[1]:return
     if status in {"failed","interrupted"} or any_uncertain:update_state(db,goal,"blocked")
     elif status=="rejected":update_state(db,goal,"paused")
     # A proposal lifecycle update is not user authorization to resume a paused goal.

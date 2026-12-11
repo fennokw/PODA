@@ -497,6 +497,16 @@ def plan_until_checkpoint(message,session_id,model,emit=None,stop=None,continuat
             ax_failure=native.recoverable_semantic_failure(session_id,step["args"]["scope"]) if step["tool"]=="desktop_native_action" else None
             if failure or ax_failure or accepted.get("recoverable_preflight"):
                 failure=failure or ax_failure or {"detail":"Window identity changed before dispatch."}
+                if brain_resolution and brain_resolution.objective_id and brain_resolution.objective_revision is not None:
+                    from contextlib import closing
+                    from dataclasses import replace
+                    from ..brain.outcomes import native_recovery_revision
+                    receipts=accepted.get("receipts",[])
+                    with closing(connect()) as db:
+                        revision=native_recovery_revision(db,brain_resolution.objective_id,brain_resolution.objective_revision,pid,receipts[0]["id"]) if len(receipts)==1 else None
+                    if revision is None:
+                        return {"rationale":"Objective changed during native preflight recovery. Inspect the target and make a fresh request.","steps":[]}
+                    brain_resolution=replace(brain_resolution,objective_revision=revision)
                 history.insert(0,step)
                 continuation_of=pid
                 if emit: emit("status",{"message":"native_computer_access","detail":"Input was rejected before dispatch: "+failure.get("detail","unknown preflight")+". Replanning from a fresh observation."})

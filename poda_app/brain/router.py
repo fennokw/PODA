@@ -535,5 +535,8 @@ def inspect_recovery(identifier:str,case:str,body:ObjectiveReview):
 @router.post("/objectives/{identifier}/recoveries/{case}/acknowledge")
 def acknowledge_recovery(identifier:str,case:str,body:ObjectiveReview):
     from . import outcomes
-    try:return {"version":objectives.call(outcomes.acknowledge,identifier,case,body.expected_version,body.confirm)}
+    try:
+        with closing(connect()) as db,db:
+            db.execute("BEGIN IMMEDIATE")
+            return {"version":outcomes.acknowledge(db,identifier,case,body.expected_version,body.confirm)}
     except (ValueError,KeyError) as exc:raise HTTPException(409,str(exc)) from exc

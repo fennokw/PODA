@@ -42,6 +42,10 @@ def install(db):
         objective_version INTEGER NOT NULL,comparison_hash TEXT NOT NULL,
         matched INTEGER NOT NULL CHECK(matched IN (0,1)),batch_id TEXT,observed_at TEXT NOT NULL,
         PRIMARY KEY(criterion_id,receipt_id))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS brain_native_block_revisions(
+        receipt_id TEXT PRIMARY KEY REFERENCES action_receipts(id) ON DELETE CASCADE,
+        objective_id TEXT NOT NULL REFERENCES brain_objectives(id) ON DELETE CASCADE,
+        old_version INTEGER NOT NULL,new_version INTEGER NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS brain_terminal_proofs(
         receipt_id TEXT PRIMARY KEY REFERENCES action_receipts(id) ON DELETE CASCADE,
         criterion TEXT NOT NULL,comparison_hash TEXT NOT NULL,observed_at TEXT NOT NULL)""")
@@ -121,6 +125,25 @@ def criteria_ready(db,goal):
             or not fresh_observation(db,goal,r["receipt_id"])):return False
         batches.add(r["batch_id"])
     return len(rows)==1 or (len(batches)==1 and None not in batches)
+
+def native_recovery_revision(db,goal,version,pid,rid):
+    """Only an internal block caused by this exact failed native dispatch may
+    advance a pinned resolution. Caller must establish no-input preflight failure
+    and obtain fresh observations/tickets before proposing another action."""
+    row=db.execute("""SELECT o.version,o.state,v.objective_version,c.tool,c.state,r.outcome,
+        b.old_version,b.new_version,p.status,p.receipt_ids_json
+        FROM brain_objectives o JOIN brain_proposal_contracts pc ON pc.objective_id=o.id
+        JOIN agent_proposals p ON p.id=pc.proposal_id
+        JOIN brain_dispatch_contracts c ON c.contract_id=pc.contract_id AND c.objective_id=o.id
+        JOIN brain_dispatch_revisions v ON v.receipt_id=c.receipt_id
+        JOIN action_receipts r ON r.id=c.receipt_id
+        LEFT JOIN brain_native_block_revisions b ON b.receipt_id=r.id
+        WHERE o.id=? AND p.id=? AND r.id=?""",(goal,pid,rid)).fetchone()
+    if not row or row[1] not in {"active","blocked"} or row[2]!=version or row[3] not in {"desktop_native_connect","desktop_native_action","desktop_native_point"} or row[4]!="dispatched" or row[5] in {"succeeded","submitted","running"} or row[8]!="failed" or rid not in json.loads(row[9]):return None
+    if row[0]==version:return version
+    if row[0]==version+1 and row[1]=="blocked" and (row[6],row[7])==(version,version+1):return row[0]
+    return None
+
 
 def record_terminal(db,rid,tool,args,payload):
     """Trusted observation adapters publish facts, not a model success string."""
@@ -272,12 +295,13 @@ def unresolved(db,goal):
 
 def recovered(db,rid):
     if not rid or not supported(db):return False
-    return bool(db.execute("""SELECT 1 FROM brain_recovery_cases c JOIN brain_recovery_observations o
+    row=db.execute("""SELECT c.descriptor_json,o.descriptor_hash FROM brain_recovery_cases c JOIN brain_recovery_observations o
         ON o.case_id=c.id AND o.receipt_id=c.proof_receipt JOIN action_receipts r ON r.id=o.receipt_id
         JOIN brain_dispatch_contracts d ON d.receipt_id=r.id
         WHERE c.receipt_id=? AND c.state='matched' AND o.matched=1 AND r.outcome='succeeded'
         AND r.verification IS NOT NULL AND r.verification!=''
-        AND d.state='dispatched' AND d.mutating=0 AND d.objective_id=c.objective_id""",(rid,)).fetchone())
+        AND d.state='dispatched' AND d.mutating=0 AND d.objective_id=c.objective_id""",(rid,)).fetchone()
+    return bool(row and row[0] and _hash(json.loads(row[0]))==row[1])
 
 def mutation_result_matches(db,rid,result):
     """Check exact materialized file bytes, not arbitrary success text.
@@ -361,6 +385,16 @@ def inspect(goal,case,version,confirm):
     with closing(connect()) as db:
         return {"receipt_id":run["receipt"]["id"],"outcome":run["receipt"]["outcome"],"recovery":details(db,goal)["recoveries"]}
 
+def resume_ready(db,goal):
+    """Only explicit resume after exact reconciled effects; never restore an old proposal."""
+    from . import progression
+    if not any(_case_state(r)=="matched" and recovered(db,r["receipt_id"]) for r in cases(db,goal)):return False
+    if progression._uncertain(db,goal):return False
+    return not db.execute("""SELECT 1 FROM brain_objective_checkpoints c JOIN agent_proposals p ON p.id=c.proposal_id
+        WHERE c.objective_id=? AND p.status IN ('pending','running')""",(goal,)).fetchone() and not db.execute(
+        "SELECT 1 FROM brain_dispatch_contracts WHERE objective_id=? AND tool LIKE 'desktop%'",(goal,)).fetchone()
+
+
 def acknowledge(db,goal,case,version,confirm):
     """User records manual inspection, not a verified outcome. The exact old
     operation remains fenced; a different correction needs a fresh proposal."""
@@ -368,14 +402,17 @@ def acknowledge(db,goal,case,version,confirm):
     _,row=_current_case(db,goal,case,version)
     if row["descriptor_json"] and row["inspections"]==0:
         raise ValueError("Attempt exact readback before recording manual inspection")
+    if db.execute("UPDATE brain_objectives SET version=version+1,updated_at=? WHERE id=? AND version=?",
+        (objectives.now(),goal,version)).rowcount!=1:raise ValueError("Objective changed during review")
     db.execute("UPDATE brain_recovery_cases SET state='reviewed',updated_at=? WHERE id=?",(objectives.now(),case))
-    db.execute("UPDATE brain_objectives SET version=version+1,updated_at=? WHERE id=? AND version=?",
-        (objectives.now(),goal,version))
     return version+1
 
 def recover(db):
     """Startup: an abandoned claimed effect never becomes permission to retry."""
     if not supported(db):return
+    from . import progress
+    for goal, in db.execute("SELECT DISTINCT objective_id FROM brain_recovery_cases WHERE state='claimed'").fetchall():
+        progress.update_state(db,goal,"blocked")
     db.execute("UPDATE brain_recovery_cases SET state='uncertain',updated_at=? WHERE state='claimed'",(objectives.now(),))
     db.execute("""UPDATE action_receipts SET outcome='unverified',verification=NULL
         WHERE outcome='running' AND id IN (SELECT receipt_id FROM brain_recovery_cases WHERE state='uncertain')""")

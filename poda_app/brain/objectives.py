@@ -206,6 +206,12 @@ def resume_candidate(db,session_id,query,clock=None,selected=None,*,resolved_onl
         if goal["state"]=="paused":transition(db,goal["id"],goal["version"],"active")
         db.execute("INSERT OR IGNORE INTO brain_objective_streams VALUES (?,?)",(goal["id"],session_id))
         return {"objective_id":goal["id"],"goal":goal["goal"],"resume_plan":True}
+    if goal["state"]=="blocked" and explicit_resume:
+        from . import outcomes
+        if outcomes.resume_ready(db,goal["id"]):
+            transition(db,goal["id"],goal["version"],"active")
+            db.execute("INSERT OR IGNORE INTO brain_objective_streams VALUES (?,?)",(goal["id"],session_id))
+            return {"objective_id":goal["id"],"goal":goal["goal"],"resume_plan":True}
     if goal["state"]=="blocked" or (goal["checkpoints"] and goal["session_id"]!=session_id):
         return refresh_native(db,goal,session_id) or {"block":"This objective needs fresh state verification. Review its evidence in Brain before resuming."}
     if goal["checkpoints"]:
