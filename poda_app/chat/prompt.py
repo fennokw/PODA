@@ -7,7 +7,7 @@ from typing import Any
 
 from ..runtime.db import get_setting
 from ..runtime.capability import ledger_context
-from ..brain import context as brain_context
+from ..brain import context as brain_context_engine
 from ..runtime.response_policy import RULE as OUTPUT_FORMAT_RULE
 
 TRUTH_CONTRACT = """NON-NEGOTIABLE TRUTH / CALIBRATION CONTRACT:
@@ -105,7 +105,7 @@ def build_system_prompt(use_memory: bool, query: str, capabilities: dict[str, An
     manifest = {k: v for k, v in capabilities.items() if k not in {"receipts"}}
     history=brain_context
     if history is None:
-        resolution=brain_context.resolve(query,query,session_id or "",request_id=exclude_message_id,use_memory=use_memory,classify=False)
+        resolution=brain_context_engine.resolve(query,query,session_id or "",request_id=exclude_message_id,use_memory=use_memory,classify=False)
         history=resolution.prompt(max_chars=3000 if compact else 6000,recalled=recalled if use_memory else None)
     now_local = datetime.now().astimezone()
     return f"""You are PODA, the current user's Personal Organization Digital Assistant. You run locally on one Mac and are private-by-default. Do not assume the user's name, workplace, calendar schema, location or account connections before the user supplies them or an authorized tool verifies them.

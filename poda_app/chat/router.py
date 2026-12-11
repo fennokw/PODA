@@ -454,7 +454,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                 if sandbox_file:
                     break
         filename = sandbox_file or "poda-response.md"
-        metadata = {"workflow_activity": activity, "brain_context": cognition.trace(), "download_name": "poda-response.md", "trace_id": trace.id,
+        metadata = {"workflow_activity": activity, "brain_context": cognition.trace(), "reply_to_event_id": user_message_id, "download_name": "poda-response.md", "trace_id": trace.id,
                     "completed": completed}
         if widgets:
             metadata["learning_widgets"] = widgets

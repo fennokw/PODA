@@ -103,8 +103,8 @@ def stream(conn, session_id: str, *, before: int | None = None, limit: int = 100
                CASE b.state WHEN 'archived' THEN b.archived_content WHEN 'live' THEN m.content END AS content,
                (SELECT id FROM brain_events n WHERE n.stream_id=b.stream_id AND n.sequence_no=b.sequence_no+1) AS next_event_id
         FROM brain_events b LEFT JOIN messages m ON b.id=m.id
-        WHERE b.stream_id=? AND (? IS NULL OR b.sequence_no<?)
-        ORDER BY b.sequence_no DESC LIMIT ?""", ('session:' + session_id, before, before, limit)).fetchall()
+        WHERE b.stream_id=? AND b.sequence_no<?
+        ORDER BY b.sequence_no DESC LIMIT ?""", ('session:' + session_id, before if before is not None else 9223372036854775807, limit)).fetchall()
     return [dict(row) for row in reversed(result)]
 
 

@@ -14,6 +14,39 @@ def install(db):
        OLD.content,strftime('%Y-%m-%dT%H:%M:%fZ','now'); END""")
     db.execute("""CREATE TRIGGER IF NOT EXISTS brain_lineage_forget AFTER UPDATE OF state ON brain_events
       WHEN NEW.state='deleted' BEGIN DELETE FROM brain_event_versions WHERE event_id=NEW.id; END""")
+    db.execute("""CREATE VIRTUAL TABLE IF NOT EXISTS brain_event_version_fts USING fts5(event_id UNINDEXED,content)""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS brain_version_fts_insert AFTER INSERT ON brain_event_versions BEGIN
+        INSERT INTO brain_event_version_fts(rowid,event_id,content) VALUES(NEW.rowid,NEW.event_id,NEW.content); END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS brain_version_fts_delete AFTER DELETE ON brain_event_versions BEGIN
+        DELETE FROM brain_event_version_fts WHERE rowid=OLD.rowid; END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS brain_lineage_redaction AFTER UPDATE OF redacted ON brain_events
+        WHEN NEW.redacted=1 BEGIN DELETE FROM brain_event_versions WHERE event_id=NEW.id; END""")
+    db.execute("""CREATE TABLE IF NOT EXISTS brain_event_relations(
+        child_id TEXT NOT NULL REFERENCES brain_events(id), parent_id TEXT NOT NULL REFERENCES brain_events(id),
+        kind TEXT NOT NULL CHECK(kind IN ('REPLY_TO','BRANCHED_FROM')),
+        PRIMARY KEY(child_id,kind), CHECK(child_id!=parent_id))""")
+    db.execute("CREATE INDEX IF NOT EXISTS brain_relation_parent ON brain_event_relations(parent_id)")
+    # Only explicitly recorded source IDs, not proximity, establish reply/branch lineage.
+    relation_sql=[]
+    for kind,path in (("REPLY_TO","reply_to_event_id"),("BRANCHED_FROM","branched_from_event_id")):
+        parent="json_extract(CASE WHEN json_valid(m.metadata_json) THEN m.metadata_json ELSE '{}' END,'$."+path+"')"
+        if kind=="REPLY_TO":
+            parent="COALESCE("+parent+",json_extract(CASE WHEN json_valid(m.metadata_json) THEN m.metadata_json ELSE '{}' END,'$.brain_context.request_id'))"
+        sql="""INSERT OR IGNORE INTO brain_event_relations(child_id,parent_id,kind)
+             SELECT c.id,p.id,'"""+kind+"""' FROM brain_events c JOIN messages m ON m.id=c.id
+             JOIN brain_events p ON p.id="""+parent+"""
+             WHERE c.stream_id=p.stream_id AND p.sequence_no<c.sequence_no AND c.state!='deleted' AND p.state!='deleted'"""
+        if kind=="REPLY_TO":
+            sql+=" AND c.role='assistant' AND p.role='user'"
+        relation_sql.append(sql)
+    db.execute("CREATE TRIGGER IF NOT EXISTS brain_relation_insert AFTER INSERT ON brain_events BEGIN "+
+               "; ".join(sql+" AND c.id=NEW.id" for sql in relation_sql)+"; END")
+    if not db.execute("SELECT 1 FROM schema_migrations WHERE version='single-brain-lineage-relations-v2'").fetchone():
+        db.execute("DELETE FROM brain_event_versions WHERE event_id IN (SELECT id FROM brain_events WHERE redacted=1 OR state='deleted')")
+        db.execute("DELETE FROM brain_event_version_fts")
+        db.execute("INSERT INTO brain_event_version_fts(rowid,event_id,content) SELECT rowid,event_id,content FROM brain_event_versions")
+        for sql in relation_sql:db.execute(sql)
+        db.execute("INSERT INTO schema_migrations VALUES (?,?)",("single-brain-lineage-relations-v2",datetime.now(timezone.utc).isoformat()))
     # Episode boundaries are inferred only from retained order and timestamps.
     # No inferred timestamp or subject label is presented as observed history.
     db.execute("""CREATE VIEW IF NOT EXISTS brain_episode_view AS

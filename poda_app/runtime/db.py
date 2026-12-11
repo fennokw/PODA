@@ -469,6 +469,8 @@ def init_schema(conn) -> list[str]:
             applied.append(module.VERSION)
     if topology.extend(conn):
         applied.append(topology.EXTENDED_VERSION)
+    if topology.extend_relations(conn):
+        applied.append(topology.RELATION_VERSION)
     conn.execute("INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)", (config.VERSION, now_iso()))
     return applied
 

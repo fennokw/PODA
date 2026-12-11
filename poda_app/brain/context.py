@@ -175,7 +175,7 @@ class Resolution:
         represented={p["id"] for p in self.procedures or []}
         for r in self.evidence:
             if r["id"] in represented:continue
-            entries.append(json.dumps({"event":r["id"],"at":r["occurred_at"],"role":r["role"],"text":r["content"][:650]},ensure_ascii=False,default=str))
+            entries.append(json.dumps({"event":r["id"],"at":r["occurred_at"],"role":r["role"],"stream":r.get("stream_id"),"sequence":r.get("sequence_no"),"historical_revision":r.get("historical_revision"),"text":r["content"][:650]},ensure_ascii=False,default=str))
             represented.add(r["id"])
         if recalled and not (self.time_scope or self.temporal_error):
             for f in recalled.get("knowledge_facts",[])[:12]:
@@ -211,7 +211,7 @@ class Resolution:
 
 def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=True, ephemeral=False, now=None, zone=None, vector=None, vector_model=None):
     start=perf_counter()
-    history=bool(HISTORY.search(query))
+    history=bool(HISTORY.search(query) or re.search(r"\bas of\b",query,re.I))
     resume=bool(RESUME.search(query) and (history or re.fullmatch(r"\s*(?:please\s+)?(?:continue|resume|retry|try again)[.!]?\s*",query,re.I)))
     # For scheduled requests "yesterday" usually refers to live mail/calendar,
     # never automatically expose cross-chat history to unattended workflows.
@@ -260,6 +260,12 @@ def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=T
     scores=graph.activate(weights,adj)
     ranked=sorted(scores,key=lambda k:(-scores[k],k))[:12]
     evidence=[{**nodes[k],"activation":scores[k]} for k in ranked if k in nodes]
+    if restricted:
+        # Current unscoped turns must not be reused by downstream artifact/reference routing.
+        own="session:"+(session_id or "")
+        recent_users=[r for r in evidence if r["role"]=="user" and r["stream_id"]==own]
+        recent_assistants=[r for r in evidence if r["role"]=="assistant" and r["stream_id"]==own]
+        users=[r["content"] for r in recent_users]
     objectives=checkpoints(db,session_id) if not restricted and not ephemeral and (resume or history) else []
     intent="resume" if resume else "historical" if retrospective else "current"
     from . import learning

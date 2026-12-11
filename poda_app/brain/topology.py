@@ -141,3 +141,16 @@ def overlay(db,legacy,regions):
         coords[key]=p
         n.update({"id":key,"node_type":"brain_source","title":n["kind"]+" · "+str(n["label"] or key),"x":p[0],"y":p[1],"z":p[2]})
     return {"nodes":nodes,"edges":edges,"position_rule":"cosmetic source projection; only committed memory/association edits affect recall"}
+
+RELATION_VERSION="single-brain-topology-relations-v3"
+
+def extend_relations(db):
+    if db.execute("SELECT 1 FROM schema_migrations WHERE version=?",(RELATION_VERSION,)).fetchone():
+        return False
+    sql=db.execute("SELECT sql FROM sqlite_master WHERE type='view' AND name='brain_edge_view'").fetchone()[0]
+    db.execute("DROP VIEW brain_edge_view")
+    db.execute(sql+""" UNION ALL SELECT 'event:'||r.child_id,'event:'||r.parent_id,r.kind,1.0
+        FROM brain_event_relations r JOIN brain_events c ON c.id=r.child_id JOIN brain_events p ON p.id=r.parent_id
+        WHERE c.state!='deleted' AND p.state!='deleted'""")
+    db.execute("INSERT INTO schema_migrations VALUES (?,?)",(RELATION_VERSION,datetime.now(timezone.utc).isoformat()))
+    return True
