@@ -48,6 +48,10 @@ def install(db):
         FOREIGN KEY(plan_id,subgoal_id) REFERENCES brain_subgoals(plan_id,id) ON DELETE CASCADE)""")
     db.execute("""CREATE INDEX IF NOT EXISTS brain_planned_action_goal
         ON brain_planned_actions(objective_id,created_at)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS brain_action_replacements(
+        new_action TEXT NOT NULL REFERENCES brain_planned_actions(id) ON DELETE CASCADE,
+        old_action TEXT NOT NULL REFERENCES brain_planned_actions(id) ON DELETE CASCADE,
+        PRIMARY KEY(new_action,old_action),CHECK(new_action!=old_action))""")
     db.execute("""CREATE TABLE IF NOT EXISTS brain_planned_action_requirements(
         action_id TEXT NOT NULL REFERENCES brain_planned_actions(id) ON DELETE CASCADE,
         requires_id TEXT NOT NULL REFERENCES brain_planned_actions(id) ON DELETE CASCADE,
@@ -293,10 +297,17 @@ def _state(db,identifier):
     if goal_state=="paused":return "paused"
     return "pending"
 
+def _replaced(db,identifier):
+    """Historical failures remain visible. Only an exact observed replacement
+    of a read or never-dispatched step clears its planning blocker."""
+    return any(_state(db,r[0])=="observed" for r in db.execute(
+        "SELECT new_action FROM brain_action_replacements WHERE old_action=?",(identifier,)))
+
+
 def _subgoal_state(db,plan,key):
     rows=db.execute("SELECT id FROM brain_planned_actions WHERE plan_id=? AND subgoal_id=? ORDER BY rowid",(plan,key)).fetchall()
     if not rows:return "unmaterialized"
-    states=[_state(db,r[0]) for r in rows]
+    states=[_state(db,r[0]) for r in rows if not _replaced(db,r[0])]
     if all(x=="observed" for x in states):return "observed"
     for s in ("uncertain","dispatched","blocked","stale","paused","cancelled","pending"):
         if s in states:return s
@@ -343,6 +354,16 @@ def _insert_action(db,goal,version,request,proposal,ordinal,tool,args,mutating,b
     db.execute("""INSERT INTO brain_planned_actions(id,objective_id,objective_version,request_id,proposal_id,ordinal,
         tool,args_hash,mutating,plan_id,subgoal_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
         (aid,goal,version,request,proposal,ordinal,tool,args_hash(args),int(mutating),plan,key,objectives.now()))
+    if plan and key:
+        # A fresh reviewed attempt can replace failed reads or never-dispatched
+        # steps, but never a claimed mutation. The replacement counts only once
+        # independently observed; original receipts remain available.
+        for row in db.execute("""SELECT id,claimed,mutating FROM brain_planned_actions
+            WHERE plan_id=? AND subgoal_id=? AND tool=? AND args_hash=? AND id!=?""",
+            (plan,key,tool,args_hash(args),aid)).fetchall():
+            if row[1] and row[2]!=0:continue
+            if _state(db,row[0]) in {"uncertain","blocked","cancelled","stale"}:
+                db.execute("INSERT OR IGNORE INTO brain_action_replacements VALUES(?,?)",(aid,row[0]))
     return aid
 
 def bind_proposal(db,pid,goal,request,version,plan):
@@ -511,7 +532,7 @@ def details(db,goal,limit=100):
         FROM brain_planned_actions WHERE objective_id=? ORDER BY rowid DESC LIMIT ?""",(goal,max(1,min(200,limit))))
     for action in actions:
         aid=action["id"];state=_state(db,aid);reason=_ready(db,aid)
-        action.update({"state":state,"ready":eligible and state=="pending" and reason is None,
+        action.update({"state":state,"replaced_by_observed_action":_replaced(db,aid),"ready":eligible and state=="pending" and reason is None,
                        "blocker":reason or ("Required objectives are unfinished." if upstream else None),
                        "depends_on":[r[0] for r in db.execute("SELECT requires_id FROM brain_planned_action_requirements WHERE action_id=?",(aid,))]})
     ordered=list(reversed(actions))

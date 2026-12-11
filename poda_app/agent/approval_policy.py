@@ -36,6 +36,7 @@ def permits(proposal):
     if not owner or owner.startswith("daily-"):
         return False
     plan=proposal.get("plan") or {}
+    if plan.get("brain_replan"):return False
     steps=plan.get("steps") or []
     if not steps or any(step.get("foreground_required") for step in steps):
         return False

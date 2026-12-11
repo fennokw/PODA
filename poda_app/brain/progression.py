@@ -256,6 +256,8 @@ def assert_proposal_admission(db,pid):
     if current:
         if current["kind"]!="plan" or current["identifier"]!=pid:raise ValueError("Worker cannot approve a different proposal")
         _assert_reservation(db,current)
+        from .plan_jobs import assert_lease
+        assert_lease(db,current["job"])
         return
     row=db.execute("""SELECT c.objective_id,p.plan_json FROM agent_proposals p
         LEFT JOIN brain_proposal_contracts c ON c.proposal_id=p.id WHERE p.id=?""",(pid,)).fetchone()
@@ -275,8 +277,8 @@ def queue_view(db):
 def scope_reason(db,current,tool):
     """Also called at the actual provider handler boundary. Replanning never
     has execution authority; cancellation/lease revocation fences later effects."""
-    if not supported(db):return None
     work=ACTIVE.get()
+    if not supported(db):return "Progression schema unavailable" if work else None
     if work and work["kind"]=="replan":return "Autonomous replanning is draft-only; no tool dispatch is authorized."
     from . import execution,scheduler,plan_jobs
     if work:
