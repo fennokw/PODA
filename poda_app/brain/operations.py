@@ -32,5 +32,6 @@ def install(db):
            (SELECT event_id FROM brain_operation_sources WHERE receipt_id=OLD.id);
         END""")
     db.execute("""CREATE TRIGGER IF NOT EXISTS brain_archive_insert AFTER INSERT ON brain_events WHEN NEW.state='archived' BEGIN
-        INSERT INTO brain_experience_fts(rowid,event_id,content) VALUES(NEW.rowid,NEW.id,NEW.archived_content); END""")
+        INSERT OR IGNORE INTO brain_fts_keys(event_id) VALUES(NEW.id);
+        INSERT INTO brain_experience_fts(rowid,event_id,content) SELECT search_id,NEW.id,NEW.archived_content FROM brain_fts_keys WHERE event_id=NEW.id; END""")
     return bool(db.execute("INSERT OR IGNORE INTO schema_migrations VALUES (?,?)",(VERSION,datetime.now(timezone.utc).isoformat())).rowcount)

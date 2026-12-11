@@ -7,6 +7,11 @@ on:
       - tools/brain_context_native_acceptance.py
       - poda_app/brain/classifier.py
       - poda_app/brain/context.py
+      - poda_app/brain/graph.py
+      - poda_app/brain/experiences.py
+      - poda_app/brain/regions.py
+      - poda_app/brain/lineage.py
+      - poda_app/brain/associative.py
       - poda_app/brain/contract.py
       - poda_app/brain/objectives.py
       - poda_app/agent/native_routing.py

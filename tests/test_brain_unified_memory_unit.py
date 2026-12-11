@@ -143,4 +143,32 @@ class UnifiedMemoryTests(unittest.TestCase):
         self.assertEqual(tuple(row),("My optics region",1,"event:survivor"))
         self.assertTrue(associative.allowed(self.db,"region:"+coarse,"s",False,()))
 
+    def test_same_timestamp_relative_anchor_uses_exact_sequence(self):
+        self.f.msg("prior","Long preceding work",at="2026-06-01T09:00:00Z")
+        self.f.msg("tied","Earlier at the same timestamp",at="2026-06-05T12:00:00Z")
+        self.f.msg("anchor","Question about quartz",at="2026-06-05T12:00:00Z")
+        self.f.msg("after","Later at the same timestamp",at="2026-06-05T12:00:00Z")
+        self.f.msg("cross","Unrelated stream",session="other",at="2026-06-04T12:00:00Z")
+        q="What did we work on before I asked about quartz?"
+        r=context.resolve_db(self.db,q,q,"s")
+        self.assertEqual(set(r.trace()["event_ids"]),{"prior","tied"})
+        self.assertEqual(r.temporal_anchor_sequence,3)
+        self.assertEqual(graph.temporal_scope("as of June 2026",datetime(2026,12,8,tzinfo=timezone.utc))[1],"2026-07-01T00:00:00+00:00")
+
+    def test_fts_identity_survives_vacuum_and_version_deletion(self):
+        lineage.install(self.db)
+        for i in range(12):self.f.msg(str(i),"original word_"+str(i))
+        self.db.execute("UPDATE messages SET content='revised alpha' WHERE id='3'")
+        self.db.execute("UPDATE messages SET content='revised beta' WHERE id='5'")
+        experiences.forget(self.db,"3")
+        self.db.commit()
+        self.db.execute("VACUUM")
+        self.db.execute("UPDATE messages SET content='unique delta' WHERE id='5'")
+        self.assertEqual([r["id"] for r in graph.lexical(self.db,"delta","s")],["5"])
+        self.assertFalse(graph.lexical(self.db,"beta","s"))
+        experiences.forget(self.db,"5")
+        self.assertEqual(self.db.execute("SELECT count(*) FROM brain_event_version_fts").fetchone()[0],0)
+        self.assertFalse(graph.lexical(self.db,"delta","s"))
+        self.assertEqual(self.db.execute("SELECT count(*) FROM brain_experience_fts").fetchone()[0],10)
+
 if __name__=="__main__":unittest.main()

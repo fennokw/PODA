@@ -109,6 +109,7 @@ class Resolution:
     unattended: bool = False
     temporal_error: str = ''
     temporal_stream_only: bool = False
+    temporal_anchor_sequence: int | None = None
 
     def recall(self, provider, limit=12, **options):
         """Use this resolution's exact evidence as semantic activation seeds.
@@ -129,7 +130,7 @@ class Resolution:
 
     def trace(self):
         return {"request_id":self.request_id,"intent":self.intent,"time_scope":self.time_scope,
-                "method":self.method,"temporal_error":self.temporal_error,"temporal_stream_only":self.temporal_stream_only,"classification":self.classification,"observation_ids":[o["id"] for o in self.observations or []],"event_ids":[r["id"] for r in self.evidence],
+                "method":self.method,"temporal_error":self.temporal_error,"temporal_stream_only":self.temporal_stream_only,"temporal_anchor_sequence":self.temporal_anchor_sequence,"classification":self.classification,"observation_ids":[o["id"] for o in self.observations or []],"event_ids":[r["id"] for r in self.evidence],
                 "scores":[{"id":r["id"],"activation":round(r["activation"],5)} for r in self.evidence],
                 "objective_ids":[p["id"] for p in self.objectives],
                 "active_objective_id":self.objective_id,"operation_mode":self.operation_mode,"resolved_intent":self.resolved_intent,
@@ -157,7 +158,7 @@ class Resolution:
         if self.goal_policy:
             entries.append(json.dumps({"objective_policy":self.goal_policy,"rule":"Verify all sealed criteria using fresh authorized reads; do not repeat uncertain mutations."},ensure_ascii=False))
         if self.time_scope:
-            entries.append(json.dumps({"utc_interval":self.time_scope,"coverage":"bounded retained events, not proof of exhaustive history"}))
+            entries.append(json.dumps({"utc_interval":self.time_scope,"before_sequence":self.temporal_anchor_sequence,"coverage":"bounded retained events, not proof of exhaustive history"}))
         for lesson in self.procedures or []:
             item={"approved_procedure":lesson["id"],"version":lesson["version"],"text":lesson["content"][:800]}
             if lesson.get("workflow_evidence"):
@@ -219,10 +220,13 @@ def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=T
     scope=graph.temporal_scope(query,now,zone) if retrospective else None
     temporal_error=""
     anchor_only=False
+    anchor_sequence=None
     if retrospective and not scope:
         if graph.ANCHOR_QUERY.search(query):
-            scope=graph.anchor_scope(db,query,session_id,request_id)
+            anchor=graph.anchor_record(db,query,session_id,request_id)
+            scope=graph.anchor_scope(db,query,session_id,request_id,anchor=anchor)
             if scope:
+                anchor_sequence=anchor["sequence_no"]
                 retrospective=False # a relative-event anchor is scoped to its stream
                 anchor_only=True
             else:temporal_error="historical event anchor is missing or ambiguous"
@@ -240,7 +244,7 @@ def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=T
                 data=json.loads(meta[0] or "{}") if meta else {}
             except (ValueError,TypeError):data={}
             if isinstance(data,dict) and isinstance(data.get("sandbox_file"),str):row["sandbox_file"]=data["sandbox_file"]
-    seeds=graph.lexical(db,query,session_id,request_id,scope,retrospective,limit=40) if use_memory and not ephemeral and not temporal_error else []
+    seeds=graph.lexical(db,query,session_id,request_id,scope,retrospective,limit=40,anchor_sequence=anchor_sequence) if use_memory and not ephemeral and not temporal_error else []
     weights={r["id"]:1/(1+i*.25) for i,r in enumerate(seeds)}
     vector_used=False
     if vector is not None and vector_model and not restricted and use_memory and not ephemeral:
@@ -256,7 +260,7 @@ def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=T
         for i,r in enumerate(active):
             weights.setdefault(r["id"],.55/(1+i*.35))
         seeds=list({r["id"]:r for r in seeds+active}.values())
-    nodes,adj=graph.experience_neighborhood(db,seeds,session_id,request_id,retrospective,scope)
+    nodes,adj=graph.experience_neighborhood(db,seeds,session_id,request_id,retrospective,scope,anchor_sequence=anchor_sequence)
     scores=graph.activate(weights,adj)
     ranked=sorted(scores,key=lambda k:(-scores[k],k))[:12]
     evidence=[{**nodes[k],"activation":scores[k]} for k in ranked if k in nodes]
@@ -286,7 +290,7 @@ def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=T
                     if row:procedures.append(dict(row))
     return Resolution(request_id,session_id,original,query,intent,scope,evidence,objectives,users,
                       should_recall(query,use_memory) and not restricted and not ephemeral,
-                      "temporal+chronological" if scope else ("embedding+lexical+chronological" if vector_used else "lexical+chronological"), (perf_counter()-start)*1000, procedures=procedures,activated_nodes=activated,history_allowed=bool(use_memory and not ephemeral),recent_users=recent_users,recent_assistants=recent_assistants,temporal_error=temporal_error,temporal_stream_only=anchor_only,unresolved_references=[temporal_error] if temporal_error else [])
+                      "temporal+chronological" if scope else ("embedding+lexical+chronological" if vector_used else "lexical+chronological"), (perf_counter()-start)*1000, procedures=procedures,activated_nodes=activated,history_allowed=bool(use_memory and not ephemeral),recent_users=recent_users,recent_assistants=recent_assistants,temporal_error=temporal_error,temporal_stream_only=anchor_only,temporal_anchor_sequence=anchor_sequence,unresolved_references=[temporal_error] if temporal_error else [])
 
 
 def resolve(original,query,session_id,*, classify=True, **kwargs):

@@ -11,26 +11,32 @@ from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 
 VERSION = "single-brain-context-v1"
-FTS_VERSION = "single-brain-context-fts-rowid-v2"
+FTS_VERSION = "single-brain-context-fts-stable-v3"
 SCHEMA = (
     """CREATE VIEW IF NOT EXISTS brain_experience_view AS
        SELECT b.id,b.stream_id,b.sequence_no,b.previous_event_id,b.occurred_at,b.recorded_at,b.role,
               b.completion_state,b.state,b.provenance,b.redacted,
               CASE WHEN b.state='archived' THEN b.archived_content WHEN b.state='live' THEN m.content END AS content
        FROM brain_events b LEFT JOIN messages m ON m.id=b.id""",
+    """CREATE TABLE IF NOT EXISTS brain_fts_keys(search_id INTEGER PRIMARY KEY,event_id TEXT UNIQUE NOT NULL REFERENCES brain_events(id) ON DELETE CASCADE)""",
     """CREATE VIRTUAL TABLE IF NOT EXISTS brain_experience_fts USING fts5(event_id UNINDEXED, content, tokenize='unicode61')""",
     """CREATE TRIGGER IF NOT EXISTS brain_fts_insert AFTER INSERT ON brain_events WHEN NEW.state='live' BEGIN
-       INSERT INTO brain_experience_fts(rowid,event_id,content) SELECT NEW.rowid,id,content FROM messages WHERE id=NEW.id;
+       INSERT OR IGNORE INTO brain_fts_keys(event_id) VALUES(NEW.id);
+       INSERT INTO brain_experience_fts(rowid,event_id,content)
+          SELECT k.search_id,m.id,m.content FROM messages m JOIN brain_fts_keys k ON k.event_id=m.id WHERE m.id=NEW.id;
        END""",
     """CREATE TRIGGER IF NOT EXISTS brain_fts_state AFTER UPDATE OF state,archived_content ON brain_events BEGIN
-       DELETE FROM brain_experience_fts WHERE rowid=NEW.rowid;
+       INSERT OR IGNORE INTO brain_fts_keys(event_id) VALUES(NEW.id);
+       DELETE FROM brain_experience_fts WHERE rowid=(SELECT search_id FROM brain_fts_keys WHERE event_id=NEW.id);
        INSERT INTO brain_experience_fts(rowid,event_id,content)
-          SELECT NEW.rowid,id,content FROM brain_experience_view WHERE id=NEW.id AND state!='deleted' AND content IS NOT NULL;
+          SELECT k.search_id,e.id,e.content FROM brain_experience_view e JOIN brain_fts_keys k ON k.event_id=e.id
+          WHERE e.id=NEW.id AND e.state!='deleted' AND e.content IS NOT NULL;
        END""",
-    """CREATE TRIGGER IF NOT EXISTS brain_fts_update AFTER UPDATE OF content ON messages BEGIN
-       DELETE FROM brain_experience_fts WHERE rowid=(SELECT rowid FROM brain_events WHERE id=NEW.id);
+    """CREATE TRIGGER IF NOT EXISTS brain_fts_update AFTER UPDATE OF content ON messages
+       WHEN OLD.content IS NOT NEW.content AND EXISTS(SELECT 1 FROM brain_events WHERE id=NEW.id AND state='live') BEGIN
+       DELETE FROM brain_experience_fts WHERE rowid=(SELECT search_id FROM brain_fts_keys WHERE event_id=NEW.id);
        INSERT INTO brain_experience_fts(rowid,event_id,content)
-          SELECT b.rowid,b.id,e.content FROM brain_events b JOIN brain_experience_view e ON e.id=b.id WHERE b.id=NEW.id AND e.state='live';
+          SELECT k.search_id,e.id,e.content FROM brain_fts_keys k JOIN brain_experience_view e ON e.id=k.event_id WHERE e.id=NEW.id AND e.state='live';
        END""",
     """CREATE VIEW IF NOT EXISTS brain_node_view AS
        SELECT 'event:'||id AS node_id,'experience' AS kind,role AS label,occurred_at AS created_at,
@@ -66,15 +72,20 @@ def install(db):
         db.execute(stmt)
     db.execute("CREATE INDEX IF NOT EXISTS brain_event_utc ON brain_events(julianday(occurred_at))")
     db.execute("""CREATE TRIGGER IF NOT EXISTS brain_archive_insert AFTER INSERT ON brain_events WHEN NEW.state='archived' BEGIN
-        INSERT INTO brain_experience_fts(rowid,event_id,content) VALUES(NEW.rowid,NEW.id,NEW.archived_content); END""")
+        INSERT OR IGNORE INTO brain_fts_keys(event_id) VALUES(NEW.id);
+        INSERT INTO brain_experience_fts(rowid,event_id,content) SELECT search_id,NEW.id,NEW.archived_content FROM brain_fts_keys WHERE event_id=NEW.id; END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS brain_fts_physical_delete BEFORE DELETE ON brain_events BEGIN
+        DELETE FROM brain_experience_fts WHERE rowid=(SELECT search_id FROM brain_fts_keys WHERE event_id=OLD.id);
+        DELETE FROM brain_fts_keys WHERE event_id=OLD.id; END""")
     if migrated:
         return False
+    db.execute("INSERT OR IGNORE INTO brain_fts_keys(event_id) SELECT id FROM brain_events")
     db.execute("DELETE FROM brain_experience_fts")
     db.execute("""INSERT INTO brain_experience_fts(rowid,event_id,content)
-         SELECT b.rowid,b.id,e.content FROM brain_events b JOIN brain_experience_view e ON e.id=b.id
+         SELECT k.search_id,e.id,e.content FROM brain_fts_keys k JOIN brain_experience_view e ON e.id=k.event_id
          WHERE e.state!='deleted' AND e.content IS NOT NULL""")
     stamp=datetime.now(timezone.utc).isoformat()
-    db.executemany("INSERT OR IGNORE INTO schema_migrations VALUES (?,?)",[(VERSION,stamp),(FTS_VERSION,stamp)])
+    db.executemany("INSERT OR IGNORE INTO schema_migrations VALUES (?,?)",[(VERSION,stamp),("single-brain-context-fts-rowid-v2",stamp),(FTS_VERSION,stamp)])
     return True
 
 
@@ -107,15 +118,17 @@ def temporal_scope(text, now=None, zone=None):
         return [start.astimezone(timezone.utc).isoformat(),end.astimezone(timezone.utc).isoformat()]
     if re.search(r"\bas of\b",low):
         match=re.search(r"\bas of\s+(\d{4}-\d{2}-\d{2}|\d{4}-\d{2})\b",low)
-        if not match:
+        named=re.search(r"\bas of\s+(january|february|march|april|may|june|july|august|september|october|november|december)\s+(\d{4})\b",low)
+        if not match and not named:
             return None
         try:
-            value=match[1]
-            date=datetime.strptime(value,"%Y-%m-%d" if len(value)==10 else "%Y-%m").date()
-            if len(value)==10:
-                end=date+timedelta(days=1)
-            else:
+            if named:
+                date=datetime.strptime(named[1]+" "+named[2],"%B %Y").date()
                 end=(date.replace(day=28)+timedelta(days=4)).replace(day=1)
+            else:
+                value=match[1]
+                date=datetime.strptime(value,"%Y-%m-%d" if len(value)==10 else "%Y-%m").date()
+                end=date+timedelta(days=1) if len(value)==10 else (date.replace(day=28)+timedelta(days=4)).replace(day=1)
             return ["0001-01-01T00:00:00+00:00",interval(date,end)[1]]
         except (ValueError,OverflowError):
             return None
@@ -157,7 +170,7 @@ ANCHOR_QUERY=re.compile(r"\bbefore i asked (?:you )?about\s+(.+?)[?.!]*$",re.I)
 DATE_QUERY=re.compile(r"\b(?:as of|\d{4}-\d{2}-\d{2}|(?:\d{1,2}|one|two|three|four) weeks? ago|last week|yesterday|last (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b",re.I)
 
 
-def anchor_scope(db,text,session_id,exclude=None):
+def anchor_record(db,text,session_id,exclude=None):
     """Resolve a unique earlier user event. Ambiguous matches are not guessed."""
     match=ANCHOR_QUERY.search(text)
     if not match or not session_id:return None
@@ -168,11 +181,16 @@ def anchor_scope(db,text,session_id,exclude=None):
       JOIN brain_experience_view e ON e.id=f.event_id
       WHERE brain_experience_fts MATCH ? AND e.role='user' AND e.stream_id=?
       AND e.state!='deleted' AND (? IS NULL OR e.id!=?) AND trim(e.content)!=trim(?) LIMIT 2""",(expr,"session:"+session_id,exclude,exclude,text))
-    if len(anchors)!=1:return None
-    try:end=datetime.fromisoformat(anchors[0]["occurred_at"].replace("Z","+00:00"))
+    return anchors[0] if len(anchors)==1 else None
+
+
+def anchor_scope(db,text,session_id,exclude=None,*,anchor=None):
+    anchor=anchor if anchor is not None else anchor_record(db,text,session_id,exclude)
+    if not anchor:return None
+    try:end=datetime.fromisoformat(anchor["occurred_at"].replace("Z","+00:00"))
     except (TypeError,ValueError):return None
-    if end.tzinfo is None:end=end.replace(tzinfo=timezone.utc)
-    return [(end-timedelta(hours=24)).astimezone(timezone.utc).isoformat(),end.astimezone(timezone.utc).isoformat()]
+    if end.tzinfo is None:return None
+    return ["0001-01-01T00:00:00+00:00",end.astimezone(timezone.utc).isoformat()]
 
 
 def historical_content(db, rows, scope):
@@ -192,9 +210,14 @@ def historical_content(db, rows, scope):
     return rows
 
 
-def lexical(db,text,session_id,exclude=None,scope=None,global_history=False,limit=40):
+def lexical(db,text,session_id,exclude=None,scope=None,global_history=False,limit=40,*,anchor_sequence=None):
     limit=max(1,min(100,limit))
     stream="session:"+session_id if session_id else ""
+    if anchor_sequence is not None:
+        return historical_content(db,query_rows(db,"""SELECT * FROM brain_experience_view
+            WHERE stream_id=? AND sequence_no<? AND state!='deleted' AND content IS NOT NULL
+            AND (? IS NULL OR id!=?) ORDER BY sequence_no DESC LIMIT ?""",
+            (stream,anchor_sequence,exclude,exclude,limit)),scope)
     if scope:
         # julianday handles both Z and offsets in legacy timestamp records.
         rows=query_rows(db,"""SELECT * FROM brain_experience_view
@@ -259,7 +282,7 @@ def activate(seeds, adjacency, *, hops=3, damping=.65, max_nodes=128):
     return active
 
 
-def experience_neighborhood(db,seeds,session_id,exclude,global_history=False,scope=None):
+def experience_neighborhood(db,seeds,session_id,exclude,global_history=False,scope=None,*,anchor_sequence=None):
     """Chronology expansion, including exact neighboring turns; never cross streams implicitly."""
     stream="session:"+(session_id or "")
     found={r["id"]:r for r in seeds}
@@ -277,7 +300,9 @@ def experience_neighborhood(db,seeds,session_id,exclude,global_history=False,sco
              (exclude,exclude,int(global_history),stream,*frontier,*frontier))
         new=[]
         for r in historical_content(db,nearby,scope):
-            if scope:
+            if anchor_sequence is not None:
+                if r["stream_id"]!=stream or r["sequence_no"]>=anchor_sequence:continue
+            elif scope:
                 try:
                     at=datetime.fromisoformat(r["occurred_at"].replace("Z","+00:00"))
                     if at.tzinfo is None:at=at.replace(tzinfo=timezone.utc)
