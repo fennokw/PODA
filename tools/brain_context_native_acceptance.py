@@ -231,6 +231,33 @@ def qualify(report,model):
             ("Spruce Chart","compare tidal amplitudes","compare the tidal amplitudes"),
             ("Yew Scanner","inspect weld porosity","inspect the weld porosity"),
         ]
+        # Each distractor has a unique identity and a related but distinct task.
+        # Reusing the next case's gold record as the current decoy creates
+        # duplicate, indistinguishable gold events in subsequent cases.
+        decoys=[
+            ("Bramble Optics","measure refraction angles"),
+            ("Flint Survey","plot property boundaries"),
+            ("Meridian Transit","compare rail ticket prices"),
+            ("Sable Ledger","reconcile payroll deductions"),
+            ("Reed Audio","inspect microphone noise"),
+            ("Cove Atlas","map ocean shipping routes"),
+            ("Fable Loom","design a basket weave"),
+            ("Slate Gauge","analyze pneumatic flow"),
+            ("Clay Mosaic","arrange glass beads"),
+            ("Arch Draft","draw a roof section"),
+            ("Ridge Frame","review bending stress"),
+            ("Quartz Vault","catalog historical manuscripts"),
+            ("Beacon Signal","decode radio interference"),
+            ("Dawn Studio","grade indoor portrait footage"),
+            ("Ivory Matrix","solve a correlation matrix"),
+            ("Solstice Panel","check battery storage capacity"),
+            ("Brook Field","classify plant species"),
+            ("Granite Grid","calculate transmission voltage drop"),
+            ("Harbor Chart","compare wave heights"),
+            ("Forge Scanner","inspect surface scratches"),
+        ]
+        labels=[entry[0] for entry in corpus]+[entry[0] for entry in decoys]
+        assert len(corpus)==len(decoys) and len(set(labels))==len(labels)
         results=[]
         prompts=[
             "Open the program we used to {} earlier.",
@@ -240,7 +267,7 @@ def qualify(report,model):
         ]
         for i,(label,task,paraphrase) in enumerate(corpus):
             source=save("Open "+label+" and "+task+".","heldout-source-"+str(i))
-            decoy=corpus[(i+1)%len(corpus)]
+            decoy=decoys[i]
             save("Open "+decoy[0]+" and "+decoy[1]+".","heldout-decoy-"+str(i))
             request=prompts[i%len(prompts)].format(paraphrase)
             before=len(report["model_calls"])
