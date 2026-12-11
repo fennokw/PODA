@@ -153,7 +153,7 @@ def refresh_native(db,goal,session_id):
     label=native_routing.literal_application_label(goal["goal"])
     bundle=""
     for cp in goal["checkpoints"]:
-        row=db.execute("""SELECT p.plan_json,c.plan_hash,p.receipt_ids_json,c.request_id
+        row=db.execute("""SELECT p.plan_json,c.plan_hash,p.receipt_ids_json,c.request_id,c.contract_id,c.session_id
             FROM agent_proposals p JOIN brain_proposal_contracts c ON c.proposal_id=p.id
             WHERE p.id=? AND c.objective_id=? AND p.status='executed'""",(cp["id"],goal["id"])).fetchone()
         import hashlib
@@ -172,7 +172,7 @@ def refresh_native(db,goal,session_id):
                 identity=str(args.get("bundle") or "")
                 if candidate and identity and identity not in native_routing.TCC_BUNDLES and any(db.execute("""SELECT 1 FROM brain_dispatch_contracts d JOIN action_receipts r ON r.id=d.receipt_id
                     WHERE r.id=? AND d.objective_id=? AND d.tool='desktop_native_connect' AND d.args_hash=?
-                    AND d.state='dispatched' AND r.outcome='succeeded'""",(rid,goal["id"],args_hash(args))).fetchone() for rid in receipt_ids):
+                    AND d.state='dispatched' AND d.contract_id=? AND d.session_id=? AND d.request_id=? AND d.origin='approved' AND d.mutating=1 AND r.outcome='succeeded' AND coalesce(r.verification,'')!=''""",(rid,goal["id"],args_hash(args),row[4],row[5],row[3])).fetchone() for rid in receipt_ids):
                     label,bundle=candidate,identity
                     break
         if bundle:break

@@ -9,6 +9,18 @@ class SemanticSelectionTests(unittest.TestCase):
         def local(messages,schema):
             return '{"reference":"1"}' if "reference" in schema["properties"] else '{"intent":"resume","operation":"mutate"}'
         self.assertEqual(classify(res,infer=local)["referents"],["past"])
+    def test_outstanding_work_reminder_is_not_answer(self):
+        row=dict(id="past",role="user",occurred_at="2026-01-01T00:00:00Z",content="Prepare the expense report")
+        def local(messages,schema):
+            return '{"reference":"1"}' if "reference" in schema["properties"] else '{"intent":"answer","operation":"answer"}'
+        res=SimpleNamespace(original="The expense report still needs editing.",evidence=[],classifier_candidates=[row])
+        result=classify(res,infer=local)
+        self.assertEqual(result["referents"],["past"])
+        self.assertEqual(result["intent"],"resume")
+        self.assertEqual(result["operation"],"unknown")
+        res.original="Does the expense report still need editing?"
+        self.assertEqual(classify(res,infer=local)["intent"],"answer")
+
     def test_reject_invented_reference(self):
         row=dict(id="past",role="user",occurred_at="2026-01-01T00:00:00Z",content="Adjust the oscillator project")
         res=SimpleNamespace(original="The oscillator still needs tuning",evidence=[],classifier_candidates=[row])

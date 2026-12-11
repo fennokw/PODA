@@ -125,7 +125,10 @@ def qualify(report,model):
             font=ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",28)
             big=ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",38)
             d.text((36,22),self.name,fill="white",font=big)
-            labels=[("Start inspection",90,210,405,300),("Settings",500,210,810,300)] if self.state==0 else [("Inspection complete",90,210,810,300)]
+            if self.kind=="ax":
+                labels=[("Diagnostics",90,210,405,300),("Preferences",500,210,810,300)] if self.state==0 else [("Calibration status: READY",90,210,810,300)]
+            else:
+                labels=[("Start inspection",90,210,405,300),("Settings",500,210,810,300)] if self.state==0 else [("Inspection complete",90,210,810,300)]
             regions=[]
             for label,x,y,x2,y2 in labels:
                 d.rounded_rectangle((x,y,x2,y2),radius=9,fill="#315e86")
@@ -149,7 +152,7 @@ def qualify(report,model):
                 self.inputs.append("diagnostics");self.state=1
                 return {"submitted":True,"verified":False,"detail":"Input submitted; observe outcome."}
             if op=="point":
-                assert self.kind=="visual" and self.state==0 and payload["gesture"]=="click",payload
+                assert self.kind=="visual" and self.state==0 and payload["action"]=="click",payload
                 assert .1<=payload["x"]<=.45 and 210/540<=payload["y"]<=300/540,payload
                 assert payload.get("foreground") is False,payload
                 self.inputs.append("start inspection");self.state=1

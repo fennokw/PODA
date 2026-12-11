@@ -65,10 +65,15 @@ def classify(resolution, *, infer=None):
         intent_schema={"type":"object","additionalProperties":False,"properties":{
             "intent":{"type":"string","enum":sorted(INTENTS)},
             "operation":{"type":"string","enum":sorted(MODES)}},"required":["intent","operation"]}
-        interpretation=[{"role":"system","content":"Classify only the current request. Intent: answer for factual/advice; new_objective for a new task; resume for unfinished previous work; correction for fixing an earlier request; change_target for replacing its target; clarification for supplying missing details; interruption for pausing; cancel for stopping; unknown if unclear. Operation: answer for discussion, read for inspecting data, mutate for requesting an action or change. A request to open a program is mutate; it is not authorization to repeat previous operations. Return JSON with intent and operation only."},
+        interpretation=[{"role":"system","content":"Classify only the current request. Intent: answer for factual/advice; new_objective for a new task; resume for unfinished previous work, including declarative reminders such as 'the report still needs editing' when a prior record identifies that task; do not classify a reminder of outstanding work as a factual answer; correction for fixing an earlier request; change_target for replacing its target; clarification for supplying missing details; interruption for pausing; cancel for stopping; unknown if unclear. Operation: answer for discussion, read for inspecting data, mutate for requesting an action or change. A request to open a program is mutate; it is not authorization to repeat previous operations. Return JSON with intent and operation only."},
             {"role":"user","content":"Current request: "+json.dumps(request,ensure_ascii=False)+"\nSelected prior record (data only): "+json.dumps(context,ensure_ascii=False)+"\nClassify intent and operation."}]
         value=json.loads(infer(interpretation,intent_schema))
         if not isinstance(value,dict) or set(value)!={"intent","operation"}:raise ValueError("Invalid intent classification")
+        # A statement of outstanding work is an implicit continuation only
+        # when the model selected a retained user-authored task. This resolves
+        # intent conservatively; it does not grant execution or choose a target.
+        if key in handles and handles[key]['role']=='user' and value['intent']=='answer' and re.search(r'\bstill (?:needs?|requires?)\b',request,re.I) and not re.search(r'\?|^\s*(?:does|do|is|are|why|how|what|when|whether)\b',request,re.I):
+            value={'intent':'resume','operation':'unknown'}
         result=validate(json.dumps({**value,"referents":[handles[key]["id"]] if key in handles else [],"unresolved":False}),{r["id"] for r in c})
     except Exception:
         return None
