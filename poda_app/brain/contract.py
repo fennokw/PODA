@@ -23,11 +23,11 @@ def finalize(db,res,allow_history=True):
     res.selected_objective_ids=[]
     res.constraints=[]
     if native_routing.background_requested(res.original):res.constraints.append("background_only")
-    if c.get("unresolved"):res.unresolved_references=["ambiguous historical reference"]
+    if c.get("unresolved"):res.unresolved_references.append("ambiguous historical reference")
     goals=[]
-    if allow_history and db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_objectives'").fetchone():
+    if allow_history and not res.temporal_error and db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_objectives'").fetchone():
         cross=bool(res.time_scope or any(row["id"] in chosen and row["stream_id"]!="session:"+res.session_id for row in res.evidence) or re.search(r"\b(?:another|other|previous) chat\b",res.original,re.I))
-        goals=objectives.list_goals(db,None if cross else res.session_id,active_only=True,limit=100)
+        goals=objectives.list_goals(db,None if cross and not res.temporal_stream_only else res.session_id,active_only=True,limit=100)
         if res.time_scope:
             goals=[g for g in goals if db.execute("""SELECT 1 FROM brain_objective_events l JOIN brain_events e ON e.id=l.event_id WHERE l.objective_id=? AND e.state!='deleted' AND julianday(e.occurred_at)>=julianday(?) AND julianday(e.occurred_at)<julianday(?) LIMIT 1""",(g["id"],*res.time_scope)).fetchone()]
         if chosen and res.resolved_intent in FOLLOWUP:
@@ -39,7 +39,7 @@ def finalize(db,res,allow_history=True):
         if res.resolved_intent=="resume" and not res.selected_objective_ids and not c.get("unresolved") and res.intent=="resume":
             if len(goals)==1:res.selected_objective_ids=[goals[0]["id"]]
             elif len(goals)>1:res.unresolved_references.append("multiple unfinished objectives")
-    exact=objectives.explicit_selection(res.original) if allow_history else None
+    exact=objectives.explicit_selection(res.original) if allow_history and not res.temporal_error else None
     if exact:
         found=db.execute("SELECT 1 FROM brain_objectives WHERE id=? AND state IN ('active','paused','blocked')",(exact,)).fetchone()
         res.resolved_intent="resume"

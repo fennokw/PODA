@@ -129,9 +129,13 @@ def temporal_scope(text, now=None, zone=None):
     return [start.astimezone(timezone.utc).isoformat(),end.astimezone(timezone.utc).isoformat()]
 
 
+ANCHOR_QUERY=re.compile(r"\bbefore i asked (?:you )?about\s+(.+?)[?.!]*$",re.I)
+DATE_QUERY=re.compile(r"\b(?:\d{4}-\d{2}-\d{2}|(?:\d{1,2}|one|two|three|four) weeks? ago|last week|yesterday|last (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b",re.I)
+
+
 def anchor_scope(db,text,session_id,exclude=None):
     """Resolve a unique earlier user event. Ambiguous matches are not guessed."""
-    match=re.search(r"\bbefore i asked (?:you )?about\s+(.+?)[?.!]*$",text,re.I)
+    match=ANCHOR_QUERY.search(text)
     if not match or not session_id:return None
     tokens=list(dict.fromkeys(re.findall(r"[A-Za-z0-9_]{3,}",match[1].casefold())))[:12]
     if not tokens:return None
@@ -139,8 +143,7 @@ def anchor_scope(db,text,session_id,exclude=None):
     anchors=query_rows(db,"""SELECT e.* FROM brain_experience_fts f
       JOIN brain_experience_view e ON e.id=f.event_id
       WHERE brain_experience_fts MATCH ? AND e.role='user' AND e.stream_id=?
-      AND e.state!='deleted' AND (? IS NULL OR e.id!=?) LIMIT 2""",(expr,"session:"+session_id,exclude,exclude))
-    anchors=[a for a in anchors if a["content"].strip()!=text.strip()]
+      AND e.state!='deleted' AND (? IS NULL OR e.id!=?) AND trim(e.content)!=trim(?) LIMIT 2""",(expr,"session:"+session_id,exclude,exclude,text))
     if len(anchors)!=1:return None
     try:end=datetime.fromisoformat(anchors[0]["occurred_at"].replace("Z","+00:00"))
     except (TypeError,ValueError):return None
@@ -156,7 +159,7 @@ def lexical(db,text,session_id,exclude=None,scope=None,global_history=False,limi
         return query_rows(db,"""SELECT * FROM brain_experience_view
             WHERE state!='deleted' AND content IS NOT NULL AND (? IS NULL OR id!=?)
             AND (? OR stream_id=?) AND julianday(occurred_at)>=julianday(?) AND julianday(occurred_at)<julianday(?)
-            ORDER BY occurred_at DESC LIMIT ?""",(exclude,exclude,int(global_history),stream,*scope,limit))
+            ORDER BY julianday(occurred_at) DESC, stream_id, sequence_no DESC LIMIT ?""",(exclude,exclude,int(global_history),stream,*scope,limit))
     stop={"what","that","with","from","this","please","were","have","about","your","there","thing","doing","would","could"}
     terms=list(dict.fromkeys(t for t in re.findall(r"[a-zA-Z0-9_]{3,}",text.lower()) if t not in stop))[:20]
     if not terms:
@@ -216,6 +219,7 @@ def experience_neighborhood(db,seeds,session_id,exclude,global_history=False,sco
             if scope:
                 try:
                     at=datetime.fromisoformat(r["occurred_at"].replace("Z","+00:00"))
+                    if at.tzinfo is None:at=at.replace(tzinfo=timezone.utc)
                     if not datetime.fromisoformat(scope[0]) <= at < datetime.fromisoformat(scope[1]):
                         continue
                 except (TypeError,ValueError):

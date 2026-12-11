@@ -3,7 +3,7 @@ from .graph import activate
 from datetime import datetime,timezone
 VERSION="single-brain-association-walk-v1"
 NEGATIVE={"inhibits","contradicts","corrects","supersedes"}
-POLICY={"next":.6,"has_experience":1.,"evidenced_by":1.,"member_of":.42,"checkpoint":.8,"subject":.85,"object":.85,"trained_for":.5,"continues":.8}
+POLICY={"next":.6,"has_experience":1.,"evidenced_by":1.,"member_of":.42,"checkpoint":.8,"subject":.85,"object":.85,"trained_for":.5,"continues":.8,"subregion":.55}
 
 def install(db):
     for stmt in (
@@ -67,6 +67,8 @@ def adjacent(db,node):
                 ORDER BY e.procedure_id LIMIT 16""",(key,),fixed,lambda r:"procedure:"+r[0],"TRAINED_FOR")
     elif kind=="region":
         add("SELECT node_id,membership FROM brain_region_members WHERE region_id=? ORDER BY membership DESC,node_id LIMIT 36",(key,),lambda r:r[0],fixed,"MEMBER_OF",lambda r:r[1])
+        add("SELECT parent_id FROM brain_regions WHERE id=? AND parent_id IS NOT NULL",(key,),fixed,lambda r:"region:"+r[0],"SUBREGION")
+        add("SELECT id FROM brain_regions WHERE parent_id=? ORDER BY id LIMIT 16",(key,),lambda r:"region:"+r[0],fixed,"SUBREGION")
     elif kind=="entity":
         add("SELECT id FROM current_knowledge_facts WHERE subject_id=? OR object_id=? LIMIT 32",(key,key),lambda r:"fact:"+r[0],fixed,"ABOUT")
     elif kind=="fact":
@@ -98,7 +100,8 @@ def allowed(db,node,session_id,global_history,excluded):
     if kind=="procedure":return bool(db.execute("SELECT 1 FROM brain_procedures WHERE id=? AND state='approved'",(key,)).fetchone())
     if kind=="fact":return bool(db.execute("SELECT 1 FROM current_knowledge_facts WHERE id=?",(key,)).fetchone())
     if kind=="adapter":return bool(db.execute("SELECT 1 FROM brain_adapters WHERE id=? AND state='deployed'",(key,)).fetchone())
-    return kind in {"entity","region"}
+    if kind=="region":return bool(db.execute("SELECT 1 FROM brain_regions WHERE id=?",(key,)).fetchone())
+    return kind=="entity"
 
 def walk(db,seeds,session_id=None,global_history=False,excluded=(),max_nodes=128,hops=3):
     max_nodes=max(1,min(192,max_nodes))
