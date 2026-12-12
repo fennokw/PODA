@@ -42,7 +42,7 @@
             fragment.append(el('article',{class:'notice',style:{margin:'8px 0'}},
               el('div',{class:'mono small'},'#'+event.sequence_no+' · '+event.role+' · '+event.occurred_at+' · '+event.completion_state+(event.id===focusId?' · Selected branch source':'')),
               el('div',{class:'faint small'},'Previous: '+(event.previous_event_id||'-')+' · Next: '+(event.next_event_id||'-')),
-              ...(event.relations||[]).map(link=>el('div',{class:'small'},link.kind+' · '+link.parent_id+' · '+link.parent_state,
+              ...(event.relations||[]).map(link=>el('div',{class:'small'},link.kind+' · '+link.parent_id+' · '+link.parent_state+(link.source_revision?' · source revision '+link.source_revision:''),
                 link.parent_stream_id.startsWith('session:')?el('button',{class:'btn btn-sm btn-ghost',onclick:async()=>{const sid=link.parent_stream_id.slice(8);if(!Array.from(select.options).some(o=>o.value===sid))select.append(el('option',{value:sid},'Source stream '+sid.slice(0,8)));select.value=sid;await load(true,link.parent_sequence,link.parent_id);}},'Open exact source'):null)),
               el('div',{style:{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}},event.content??'[Deleted or unavailable]'),el('div',{class:'row'},inspect,revisions,branch,forget),detail));
           }

@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 from .graph import query_rows
 VERSION="single-brain-lineage-v1"
-BRANCH_VERSION="single-brain-cross-stream-branches-v4"
+BRANCH_VERSION="single-brain-cross-stream-branches-v5"
 
 def install(db):
     db.execute("""CREATE TABLE IF NOT EXISTS brain_event_versions(
@@ -44,6 +44,15 @@ def install(db):
         db.execute("DROP TRIGGER IF EXISTS brain_relation_metadata")
     # Only explicitly recorded source IDs, not proximity, establish reply/branch lineage.
     relation_sql=[]
+    branch_constraints=""" AND c.stream_id LIKE 'session:%' AND p.stream_id LIKE 'session:%'
+        AND (c.stream_id!=p.stream_id OR p.sequence_no<c.sequence_no)
+        AND NOT EXISTS(WITH RECURSIVE ancestors(stream_id,sequence_no) AS (
+            SELECT p.stream_id,p.sequence_no
+            UNION SELECT a.stream_id,a.sequence_no FROM ancestors q
+            JOIN brain_events child ON child.stream_id=q.stream_id AND child.sequence_no<=q.sequence_no
+            JOIN brain_event_relations x ON x.child_id=child.id AND x.kind='BRANCHED_FROM'
+            JOIN brain_events a ON a.id=x.parent_id)
+            SELECT 1 FROM ancestors WHERE stream_id=c.stream_id AND sequence_no>=c.sequence_no)"""
     for kind,path in (("REPLY_TO","reply_to_event_id"),("BRANCHED_FROM","branched_from_event_id")):
         parent="json_extract(CASE WHEN json_valid(m.metadata_json) THEN m.metadata_json ELSE '{}' END,'$."+path+"')"
         if kind=="REPLY_TO":
@@ -58,15 +67,7 @@ def install(db):
             # Different streams have independent sequence numbers. Validate
             # explicit source identity and reject cycles instead of comparing
             # unrelated stream sequences or inferring chronology from clocks.
-            sql+=""" AND c.stream_id LIKE 'session:%' AND p.stream_id LIKE 'session:%'
-                AND (c.stream_id!=p.stream_id OR p.sequence_no<c.sequence_no)
-                AND NOT EXISTS(WITH RECURSIVE ancestors(stream_id,sequence_no) AS (
-                    SELECT p.stream_id,p.sequence_no
-                    UNION SELECT a.stream_id,a.sequence_no FROM ancestors q
-                    JOIN brain_events child ON child.stream_id=q.stream_id AND child.sequence_no<=q.sequence_no
-                    JOIN brain_event_relations x ON x.child_id=child.id AND x.kind='BRANCHED_FROM'
-                    JOIN brain_events a ON a.id=x.parent_id)
-                    SELECT 1 FROM ancestors WHERE stream_id=c.stream_id AND sequence_no>=c.sequence_no)"""
+            sql+=branch_constraints
         relation_sql.append(sql)
     # A UI-created branch owns its origin, even if the source has subsequently
     # been forgotten. A deleted source is a content-free lineage slot only.
@@ -85,6 +86,26 @@ def install(db):
         db.execute(relation_sql[0])
         db.execute("INSERT INTO schema_migrations VALUES (?,?)",("single-brain-lineage-relations-v2",datetime.now(timezone.utc).isoformat()))
     if not branch_migrated:
+        # Preserve valid recorded links, including archived source metadata
+        # that no longer exists in messages. Revalidate early developer
+        # builds which could have accepted indirect cycles. Explicit
+        # user-created branch origins have precedence over metadata links.
+        db.execute("""CREATE TABLE IF NOT EXISTS brain_lineage_rejections(
+            child_id TEXT NOT NULL,parent_id TEXT NOT NULL,kind TEXT NOT NULL,
+            reason TEXT NOT NULL,recorded_at TEXT NOT NULL,PRIMARY KEY(child_id,parent_id,kind))""")
+        existing=list(db.execute("""SELECT r.child_id,r.parent_id FROM brain_event_relations r
+            JOIN brain_events c ON c.id=r.child_id
+            WHERE r.kind='BRANCHED_FROM' ORDER BY
+            EXISTS(SELECT 1 FROM brain_stream_branches b WHERE b.session_id=substr(c.stream_id,9)
+                AND b.source_event_id=r.parent_id) DESC,c.rowid"""))
+        db.execute("DELETE FROM brain_event_relations WHERE kind='BRANCHED_FROM'")
+        for child,parent in existing:
+            changed=db.execute("""INSERT OR IGNORE INTO brain_event_relations(child_id,parent_id,kind)
+                SELECT c.id,p.id,'BRANCHED_FROM' FROM brain_events c JOIN brain_events p ON p.id=?
+                WHERE c.id=? AND c.id!=p.id"""+branch_constraints,(parent,child)).rowcount
+            if not changed:
+                db.execute("INSERT OR IGNORE INTO brain_lineage_rejections VALUES(?,?,?,?,?)",
+                           (child,parent,"BRANCHED_FROM","invalid or cyclic source ancestry",datetime.now(timezone.utc).isoformat()))
         # Reconsider previously rejected cross-stream links on upgrade.
         # Insert one explicit source at a time so cycle checks see prior links.
         db.execute(relation_sql[0])
@@ -171,9 +192,11 @@ def branch_evidence(db,session_id,limit=8):
         if old:
             row["content"]=old[0]
             row["historical_revision"]=origin["source_revision"]
+            row.pop("revision_replaced_at",None)
         elif source_current:
             row.update(source_current)
             row.pop("historical_revision",None)
+            row.pop("revision_replaced_at",None)
     return rows
 
 
@@ -183,8 +206,11 @@ def parent_relations(db,event_ids):
     marks=",".join("?" for _ in event_ids)
     result={}
     for row in query_rows(db,f"""SELECT r.child_id,r.parent_id,r.kind,p.stream_id AS parent_stream_id,
-        p.sequence_no AS parent_sequence,p.state AS parent_state FROM brain_event_relations r
-        JOIN brain_events p ON p.id=r.parent_id WHERE r.child_id IN ({marks}) ORDER BY r.kind,r.parent_id""",tuple(event_ids)):
+        p.sequence_no AS parent_sequence,p.state AS parent_state,b.source_revision FROM brain_event_relations r
+        JOIN brain_events p ON p.id=r.parent_id JOIN brain_events c ON c.id=r.child_id
+        LEFT JOIN brain_stream_branches b ON b.session_id=substr(c.stream_id,9)
+          AND c.stream_id LIKE 'session:%' AND b.source_event_id=r.parent_id AND r.kind='BRANCHED_FROM'
+        WHERE r.child_id IN ({marks}) ORDER BY r.kind,r.parent_id""",tuple(event_ids)):
         result.setdefault(row["child_id"],[]).append(row)
     return result
 

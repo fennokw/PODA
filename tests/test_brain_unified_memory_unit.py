@@ -241,4 +241,28 @@ class UnifiedMemoryTests(unittest.TestCase):
         self.db.execute("UPDATE messages SET content='Edited after branch' WHERE id='source'")
         self.assertEqual(lineage.branch_evidence(self.db,"child")[0]["content"],"Current corrected text")
 
+    def test_upgrade_replaces_old_trigger_and_rejects_existing_indirect_cycle(self):
+        import json
+        lineage.install(self.db)
+        self.f.msg("a","Original",session="parent")
+        lineage.create_branch(self.db,"a","child")
+        self.f.msg("b","Branch first",session="child")
+        self.f.msg("c","Branch second",session="child")
+        # Simulate a malformed relation accepted by the earlier development
+        # trigger, then upgrade without discarding the real explicit branch.
+        self.db.execute("INSERT INTO brain_event_relations VALUES('a','c','BRANCHED_FROM')")
+        self.db.execute("DROP TRIGGER brain_relation_metadata")
+        self.db.execute("CREATE TRIGGER brain_relation_metadata AFTER UPDATE OF metadata_json ON messages BEGIN SELECT 1; END")
+        self.db.execute("DELETE FROM schema_migrations WHERE version=?",(lineage.BRANCH_VERSION,))
+        self.db.execute("INSERT INTO schema_migrations VALUES('single-brain-cross-stream-branches-v4','2026-12-12')")
+        self.assertTrue(lineage.install(self.db))
+        self.assertEqual([tuple(r) for r in self.db.execute("SELECT child_id,parent_id,kind FROM brain_event_relations")],
+                         [("b","a","BRANCHED_FROM")])
+        self.assertEqual(tuple(self.db.execute("SELECT child_id,parent_id,reason FROM brain_lineage_rejections").fetchone()),
+                         ("a","c","invalid or cyclic source ancestry"))
+        self.db.execute("UPDATE messages SET metadata_json=? WHERE id='a'",(json.dumps({"branched_from_event_id":"c"}),))
+        self.assertEqual(self.db.execute("SELECT count(*) FROM brain_event_relations").fetchone()[0],1)
+        self.assertFalse(lineage.install(self.db))
+        self.assertEqual(self.db.execute("SELECT count(*) FROM brain_lineage_rejections").fetchone()[0],1)
+
 if __name__=="__main__":unittest.main()

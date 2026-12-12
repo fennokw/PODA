@@ -55,3 +55,26 @@ def test_branch_creation_and_real_chat_ingestion(client,monkeypatch):
     assert client.post(f"/brain/events/{source}/branch").status_code==404
     assert context.resolve("Explain calibration","Explain calibration",child,classify=False).branch_evidence==[]
     assert client.get("/brain/timeline",params={"session_id":child}).json()["events"][0]["relations"][0]["parent_state"]=="deleted"
+
+
+def test_branch_evidence_reaches_actual_chat_system_prompt(client,monkeypatch):
+    from poda_app.chat import router as chat
+    parent=str(uuid4())
+    source=store.save_message("assistant","BRANCH_SELECTED_EVIDENCE: optical reference",session_id=parent,provenance="work-discussion",defer_memory=True)
+    store.save_message("assistant","LATER_UNSELECTED_EVIDENCE",session_id=parent,provenance="work-discussion",defer_memory=True)
+    child=client.post(f"/brain/events/{source}/branch").json()["session_id"]
+    monkeypatch.setattr(chat.models,"resolve",lambda *a,**kw:{"model":"test","profile":"fast","num_ctx":8192,"options":{}})
+    monkeypatch.setattr(chat.orchestrator,"tool_prerequisites_exist",lambda *_:False)
+    seen=[]
+    async def stream(messages,model,**kwargs):
+        seen.extend(messages)
+        yield {"message":{"content":"Fixture response"},"done":True}
+    monkeypatch.setattr(chat.inference,"chat_stream",stream)
+    response=client.post("/chat/stream",json={"message":"Explain wave interference in one sentence.","session_id":child,"use_memory":True})
+    assert response.is_success,response.text
+    assert "event: done" in response.text,response.text
+    system="\n".join(str(m.get("content","")) for m in seen if m.get("role")=="system")
+    assert "BRANCH_SELECTED_EVIDENCE" in system
+    assert source in system
+    assert "LATER_UNSELECTED_EVIDENCE" not in system
+    assert "Parent history does not transfer approval, objectives, or authority." in system
