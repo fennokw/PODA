@@ -60,15 +60,19 @@ def install(db):
             # unrelated stream sequences or inferring chronology from clocks.
             sql+=""" AND c.stream_id LIKE 'session:%' AND p.stream_id LIKE 'session:%'
                 AND (c.stream_id!=p.stream_id OR p.sequence_no<c.sequence_no)
-                AND NOT EXISTS(WITH RECURSIVE ancestors(id) AS (
-                    SELECT p.id UNION SELECT x.parent_id FROM brain_event_relations x JOIN ancestors a ON x.child_id=a.id
-                    WHERE x.kind='BRANCHED_FROM') SELECT 1 FROM ancestors WHERE id=c.id)"""
+                AND NOT EXISTS(WITH RECURSIVE ancestors(stream_id,sequence_no) AS (
+                    SELECT p.stream_id,p.sequence_no
+                    UNION SELECT a.stream_id,a.sequence_no FROM ancestors q
+                    JOIN brain_events child ON child.stream_id=q.stream_id AND child.sequence_no<=q.sequence_no
+                    JOIN brain_event_relations x ON x.child_id=child.id AND x.kind='BRANCHED_FROM'
+                    JOIN brain_events a ON a.id=x.parent_id)
+                    SELECT 1 FROM ancestors WHERE stream_id=c.stream_id AND sequence_no>=c.sequence_no)"""
         relation_sql.append(sql)
     # A UI-created branch owns its origin, even if the source has subsequently
     # been forgotten. A deleted source is a content-free lineage slot only.
     branch_root="""INSERT OR IGNORE INTO brain_event_relations(child_id,parent_id,kind)
         SELECT NEW.id,b.source_event_id,'BRANCHED_FROM' FROM brain_stream_branches b
-        WHERE NEW.stream_id='session:'||b.session_id AND NEW.role='user'
+        WHERE NEW.stream_id LIKE 'session:%' AND b.session_id=substr(NEW.stream_id,9) AND NEW.role='user'
         AND NOT EXISTS(SELECT 1 FROM brain_events e WHERE e.stream_id=NEW.stream_id
                        AND e.role='user' AND e.sequence_no<NEW.sequence_no)"""
     db.execute("CREATE TRIGGER IF NOT EXISTS brain_relation_insert AFTER INSERT ON brain_events BEGIN "+
@@ -155,8 +159,11 @@ def branch_evidence(db,session_id,limit=8):
         WHERE stream_id=? AND sequence_no<=? AND state!='deleted' AND content IS NOT NULL
         AND role IN ('user','assistant') ORDER BY sequence_no DESC LIMIT ?""",
         ("session:"+origin["source_session_id"],origin["source_sequence"],max(1,min(16,int(limit)))))
+    source_current=next((dict(row) for row in rows if row["id"]==origin["source_event_id"]),None)
     rows=historical_content(db,rows,["0001-01-01T00:00:00+00:00",origin["created_at"]])
     # Exact selected source version is identified independently of clock ties.
+    # If the selected version is still current, ignore any older version that
+    # a coarse timestamp comparison might otherwise select.
     for row in rows:
         if row["id"]!=origin["source_event_id"] or row.get("redacted"):continue
         old=db.execute("SELECT content FROM brain_event_versions WHERE event_id=? AND revision=?",
@@ -164,6 +171,9 @@ def branch_evidence(db,session_id,limit=8):
         if old:
             row["content"]=old[0]
             row["historical_revision"]=origin["source_revision"]
+        elif source_current:
+            row.update(source_current)
+            row.pop("historical_revision",None)
     return rows
 
 

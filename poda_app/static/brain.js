@@ -17,8 +17,8 @@
       const select=el('select',{class:'input','aria-label':'Provenance stream'},...data.streams.map(s=>el('option',{value:s.session_id},s.latest_at+' · '+s.event_count+' experiences · '+s.session_id.slice(0,8))));
       const entries=el('div',{});const older=el('button',{class:'btn'},'Earlier experiences');
       let cursor=null, generation=0;
-      async function load(reset){
-        if(reset){generation++;cursor=null;entries.replaceChildren();}
+      async function load(reset,atSequence=null,focusId=null){
+        if(reset){generation++;cursor=atSequence===null?null:atSequence+1;entries.replaceChildren();}
         const own=generation;older.disabled=true;
         try{
           const page=await api('/brain/timeline?session_id='+encodeURIComponent(select.value)+(cursor?'&before='+cursor:''));
@@ -40,10 +40,10 @@
             forget.disabled=event.state==='deleted'||event.role.startsWith('tool_');
             forget.onclick=async()=>{if(!await confirmDialog({title:'Forget this experience?',body:'Deletes the retained source and its linked derived copies. Backup files and external exports are not removed. This cannot be undone in Brain.',confirmLabel:'Forget'}))return;try{await api('/brain/events/'+encodeURIComponent(event.id)+'/forget',{method:'POST',body:{confirm:true}});await load(true);}catch(e){detail.replaceChildren(errorNode(e));}};
             fragment.append(el('article',{class:'notice',style:{margin:'8px 0'}},
-              el('div',{class:'mono small'},'#'+event.sequence_no+' · '+event.role+' · '+event.occurred_at+' · '+event.completion_state),
+              el('div',{class:'mono small'},'#'+event.sequence_no+' · '+event.role+' · '+event.occurred_at+' · '+event.completion_state+(event.id===focusId?' · Selected branch source':'')),
               el('div',{class:'faint small'},'Previous: '+(event.previous_event_id||'-')+' · Next: '+(event.next_event_id||'-')),
               ...(event.relations||[]).map(link=>el('div',{class:'small'},link.kind+' · '+link.parent_id+' · '+link.parent_state,
-                link.parent_stream_id.startsWith('session:')?el('button',{class:'btn btn-sm btn-ghost',onclick:async()=>{const sid=link.parent_stream_id.slice(8);if(!Array.from(select.options).some(o=>o.value===sid))select.append(el('option',{value:sid},'Source stream '+sid.slice(0,8)));select.value=sid;await load(true);}},'Open source stream'):null)),
+                link.parent_stream_id.startsWith('session:')?el('button',{class:'btn btn-sm btn-ghost',onclick:async()=>{const sid=link.parent_stream_id.slice(8);if(!Array.from(select.options).some(o=>o.value===sid))select.append(el('option',{value:sid},'Source stream '+sid.slice(0,8)));select.value=sid;await load(true,link.parent_sequence,link.parent_id);}},'Open exact source'):null)),
               el('div',{style:{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}},event.content??'[Deleted or unavailable]'),el('div',{class:'row'},inspect,revisions,branch,forget),detail));
           }
           entries.prepend(fragment);cursor=page.before;older.disabled=!cursor;

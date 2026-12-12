@@ -187,6 +187,10 @@ class UnifiedMemoryTests(unittest.TestCase):
         self.db.execute("INSERT INTO messages VALUES(?,?,?,?,?,?,?)",
             ("bad-reply","third","assistant","Not a reply","2026-12-06T15:00:00Z","chat",json.dumps({"reply_to_event_id":"root"})))
         self.assertEqual(relation(),[("fork","later","BRANCHED_FROM")])
+        self.f.msg("descendant","Later child turn",session="child")
+        self.db.execute("UPDATE messages SET metadata_json=? WHERE id='root'",(json.dumps({"branched_from_event_id":"descendant"}),))
+        self.assertEqual(relation(),[("fork","later","BRANCHED_FROM")])
+        self.db.execute("UPDATE messages SET metadata_json=NULL WHERE id='root'")
         # Recreate the prior migration state and prove the upgrade repairs its omission.
         self.db.execute("UPDATE messages SET metadata_json=NULL WHERE id='later'")
         self.db.execute("DELETE FROM brain_event_relations WHERE child_id='fork'")
@@ -225,5 +229,16 @@ class UnifiedMemoryTests(unittest.TestCase):
         self.assertEqual(lineage.branch_origin(self.db,"child")["source_state"],"deleted")
         self.assertEqual(lineage.parent_relations(self.db,["new"])["new"][0]["parent_state"],"deleted")
         with self.assertRaises(KeyError):lineage.create_branch(self.db,"source","invalid")
+
+    def test_branch_source_exact_current_revision_under_clock_tie(self):
+        lineage.install(self.db)
+        self.f.msg("source","Original text",session="parent")
+        self.db.execute("UPDATE messages SET content='Current corrected text' WHERE id='source'")
+        self.db.execute("UPDATE brain_event_versions SET recorded_at='2026-12-06T16:00:00Z' WHERE event_id='source'")
+        origin=lineage.create_branch(self.db,"source","child","2026-12-06T16:00:00Z")
+        self.assertEqual(origin["source_revision"],2)
+        self.assertEqual(lineage.branch_evidence(self.db,"child")[0]["content"],"Current corrected text")
+        self.db.execute("UPDATE messages SET content='Edited after branch' WHERE id='source'")
+        self.assertEqual(lineage.branch_evidence(self.db,"child")[0]["content"],"Current corrected text")
 
 if __name__=="__main__":unittest.main()
