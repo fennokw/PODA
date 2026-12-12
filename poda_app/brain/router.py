@@ -34,7 +34,11 @@ def brain_timeline(response: Response, session_id: str = Query(..., min_length=1
     response.headers["Cache-Control"] = "no-store"
     with closing(connect()) as conn:
         events = experiences.stream(conn, session_id, before=before, limit=limit)
-        return {"events": events, "before": events[0]["sequence_no"] if events and events[0]["sequence_no"] > 1 else None}
+        from . import lineage
+        relations=lineage.parent_relations(conn,[event["id"] for event in events])
+        for event in events:event["relations"]=relations.get(event["id"],[])
+        return {"events": events, "before": events[0]["sequence_no"] if events and events[0]["sequence_no"] > 1 else None,
+                "branch_origin":lineage.branch_origin(conn,session_id)}
 
 
 @router.get("/objectives")
@@ -288,6 +292,27 @@ def brain_episodes(response:Response,session_id:str=Query(...,min_length=1,max_l
 def brain_event_revisions(identifier:str,response:Response):
     response.headers["Cache-Control"]="no-store"
     with closing(connect()) as db:return {"revisions":lineage.revisions(db,identifier)}
+
+@router.post("/events/{identifier}/branch")
+def brain_create_branch(identifier:str):
+    """Explicit user operation: create a fresh, persistent Work Discussion.
+    No prior messages, task filing, proposals, receipts or approvals are copied.
+    """
+    from uuid import uuid4
+    from ..chat import discussions
+    if not identifier or len(identifier)>256:
+        raise HTTPException(422,"Invalid source experience")
+    session_id=str(uuid4())
+    try:
+        with closing(connect()) as db,db:
+            db.execute("BEGIN IMMEDIATE")
+            origin=lineage.create_branch(db,identifier,session_id)
+            discussions.promote(db,session_id)
+            db.execute("UPDATE chat_discussions SET title=? WHERE session_id=?",("Branched discussion",session_id))
+            return {"session_id":session_id,"branch_origin":origin,"authorization_changed":False}
+    except KeyError as exc:raise HTTPException(404,str(exc)) from exc
+    except ValueError as exc:raise HTTPException(409,str(exc)) from exc
+
 
 class ForgetExperience(BaseModel):
     confirm:bool=False

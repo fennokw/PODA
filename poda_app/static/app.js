@@ -430,8 +430,9 @@
       try{await api('/chat/session/'+encodeURIComponent(askState.sessionId)+'/diagnostics',{method:'DELETE'});diagnosticToggle.checked=false;toast('Diagnostic records cleared.','ok');}catch(e){toast(errorDetail(e).message,'danger');}
     }},'Clear diagnostics');
     inspector.prepend(el('div',{class:'stack-sm'},el('h3',{},'Chat diagnostics'),diagnosticLabel,clearTrace));
+    const branchStatus=el('span',{class:'small muted',hidden:true,role:'status'});
     const toolbar = el('div', {class:'chat-work-toolbar', role:'group', 'aria-label':'Chat organization'},
-      workControl, filing, modeStatus,exportChat);
+      workControl, filing, modeStatus,branchStatus,exportChat);
     chatScreen.prepend(toolbar);
 
     let workHeader, projects, headerRevision = 0;
@@ -449,6 +450,7 @@
       const revision = ++headerRevision;
       const session = askState.sessionId;
       setWorkControls();
+      branchStatus.hidden=true;
       if (!session || !askState.workDiscussion) return;
       const path = '/chat/session/' + encodeURIComponent(session);
       try {
@@ -460,6 +462,11 @@
         workHeader = header;
         projects = choices;
         setTitle(header.title || 'Work Discussion');
+        if(header.branch_origin){
+          const source=header.branch_origin;
+          branchStatus.textContent='Branch from experience '+source.source_event_id.slice(0,8)+' (#'+source.source_sequence+')'+(source.source_state==='deleted'?' · source forgotten':'');
+          branchStatus.hidden=false;
+        }
         const projectId = header.folder?.project_id || '';
         const taskId = header.folder?.task_id || '';
         project.replaceChildren(el('option', {value:''}, 'No project'),
@@ -776,7 +783,7 @@
       if (askState.sessionId && !askState.workDiscussion) await api('/chat/session/' + encodeURIComponent(askState.sessionId) + '/flush', { method: 'POST' }).catch(() => {});
       historyReplaceChat();
       askState.workDiscussion = false; askState.discussionMode = ''; workHeader = null;
-      setWorkControls(); checklistPanel.replaceChildren(); setTitle('Chat');
+      setWorkControls(); branchStatus.hidden=true; checklistPanel.replaceChildren(); setTitle('Chat');
       askState.sessionId = null; askState.runId = null; askState.transcript = [];
       if (!keepDraft) { textarea.value = ''; draftFiles.length = 0; drawDraftFiles(); }
       proposalCards.clear(); proposalMessages.clear();

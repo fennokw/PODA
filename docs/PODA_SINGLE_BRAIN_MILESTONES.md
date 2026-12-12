@@ -1,6 +1,6 @@
 # PODA Single Brain — implementation milestone tracker
 
-**Progress: 12 of 20 certified. Next: 13. Overall release: HOLD.**
+**Progress: 11 of 20 certified. Step 12 reopened for cross-stream branch lineage correction. Overall release: HOLD.**
 
 This tracker operationalizes the original Single Brain implementation specification and handoff; it does not supersede or narrow them. Keep existing implementation and independent security controls. Work on `feat/single-brain-core`; do not merge into main or deploy adapters without authorization.
 
@@ -23,7 +23,7 @@ On each continuation, complete the earliest unfinished milestone. Implement, int
 | 9 | Autonomous progression | Multiple objectives progress with prioritization, resource arbitration and bounded replanning across failures and interruptions | PASS — unified admission, concurrent reviewed work, bounded recovery drafts, Linux/macOS gates |
 | 10 | Outcome verification and recovery | Valid end-state evidence required; no replay of uncertain mutations or stale approvals | PASS — typed comparison evidence, exact recovery inspection, stale-approval fencing, Linux/macOS gates |
 | 11 | Context and generic computer use | Actual-model reference resolution and unfamiliar application fixtures pass without app-name hardcoding | PASS — 20/20 exact reference identities, zero wrong targets, both unfamiliar UI fixtures and regression gates passed |
-| 12 | Unified experience and memory | Retained chronology, committed graph-edit influence, temporal retrieval, associative regions and bounded context verified | PASS — exact 100,000-event reconstruction, real local embeddings, reversible recall influence, temporal and lineage regressions, Linux/macOS gates |
+| 12 | Unified experience and memory | Retained chronology, committed graph-edit influence, temporal retrieval, associative regions and bounded context verified | Reopened — previous qualification missed explicit cross-stream branch lineage and actual branch ingestion |
 | 13 | Procedural learning and Sleep | Verified experiences form durable, reviewed reusable procedures with provenance | Pending |
 | 14 | Sequential continual neural learning | Actual successive cycles demonstrate new learning, prior retention and source-retirement enforcement | Pending |
 | 15 | Generalization, preservation, identity | Independent reasoning, coding, communication and transfer tests; baseline/retrieval/neural/combined comparisons | Pending |
@@ -424,7 +424,7 @@ Milestone 11's actual-model reference and unfamiliar-application fixture gates, 
 
 Proceed with **Milestone 12: Unified experience and memory**.
 
-## Milestone 12 — PASS (2026-12-11)
+## Milestone 12 — prior qualification (2026-12-11; superseded by reopened audit)
 
 Starting revision: `713ae32b384c287d685ae53f251c29f33001ea4f` (Milestone 11 certification).
 
@@ -453,3 +453,8 @@ Certified **code baseline**: `c85606c48836e179f7a4dd521597b1e78d3aaa13`. This tr
 Every Step 12 tracker criterion passes. Chronology and relative-event retrieval operate over retained evidence; unavailable pre-migration messages are not invented, and redaction/deletion may intentionally remove text. Date cutoffs and source versions are bounded evidence, not a claim of exhaustive historical knowledge. Explicit source branch links are retained where supplied; full branch/history UI and end-to-end editor interactions remain in the later UI milestone. All qualification data are synthetic; actual personal-profile, live account and physical Mac acceptance remain separate. Full privacy/migration/recovery qualification, whole-system model benchmarks, procedural learning and release acceptance remain their own later milestones. No merge or adapter deployment performed.
 
 **Post-push acceptance audit:** canonical chronological reconstruction, committed recall influence, temporal retrieval and historical revisions, region overlap and scoped traversal, bounded context, regression and desktop gates passed on the certified baseline. Step 13 is next; overall release remains HOLD.
+
+
+## Milestone 12 — reopened audit (2026-12-12)
+
+The previous certification did not test cross-stream branch relationships. The explicit relation migration incorrectly required the parent and child to be in the same stream. Reopened until actual cross-stream ingestion, migration, parent version context, deletion safety, timeline branch creation and regression gates pass. Prior measured evidence is retained but does not certify the corrected revision.

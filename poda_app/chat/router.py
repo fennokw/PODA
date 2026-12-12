@@ -1285,7 +1285,11 @@ def discussion_header(session_id: str):
         if not discussions.is_work(conn, session_id):
             raise HTTPException(404, "Work discussion not found.")
         ensure_tables(conn)
-        return {**discussions.header(conn, session_id), "folder": folders.context(conn, session_id)}
+        from ..brain.lineage import branch_origin
+        header={**discussions.header(conn, session_id), "folder": folders.context(conn, session_id)}
+        origin=branch_origin(conn,session_id)
+        if origin:header["branch_origin"]=origin
+        return header
 
 
 @router.put("/chat/session/{session_id}/filing")

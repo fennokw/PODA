@@ -28,13 +28,23 @@
             const detail=el('div',{}), inspect=el('button',{class:'btn btn-sm'},'Related evidence'), revisions=el('button',{class:'btn btn-sm'},'Prior revisions');
             inspect.onclick=async()=>{try{const d=await api('/brain/neighborhood?node_id='+encodeURIComponent('event:'+event.id));detail.replaceChildren(el('pre',{class:'json'},JSON.stringify(d,null,2)));}catch(e){detail.replaceChildren(errorNode(e));}};
             revisions.onclick=async()=>{try{const d=await api('/brain/events/'+encodeURIComponent(event.id)+'/revisions');detail.replaceChildren(el('pre',{class:'json'},JSON.stringify(d,null,2)));}catch(e){detail.replaceChildren(errorNode(e));}};
+            const branch=el('button',{class:'btn btn-sm'},'Branch into Work Discussion');
+            branch.disabled=event.state==='deleted'||!['user','assistant'].includes(event.role);
+            branch.onclick=async()=>{
+              if(!await confirmDialog({title:'Branch from this experience?',body:'Create a new Work Discussion with historical context up to this message. The original remains unchanged. Prior approvals, active tasks and tool grants are not copied.',confirmLabel:'Create branch'}))return;
+              branch.disabled=true;
+              try{const created=await api('/brain/events/'+encodeURIComponent(event.id)+'/branch',{method:'POST'});window.location.assign('/#/ask?session='+encodeURIComponent(created.session_id));}
+              catch(e){detail.replaceChildren(errorNode(e));branch.disabled=false;}
+            };
             const forget=el('button',{class:'btn btn-sm'},'Forget experience');
             forget.disabled=event.state==='deleted'||event.role.startsWith('tool_');
             forget.onclick=async()=>{if(!await confirmDialog({title:'Forget this experience?',body:'Deletes the retained source and its linked derived copies. Backup files and external exports are not removed. This cannot be undone in Brain.',confirmLabel:'Forget'}))return;try{await api('/brain/events/'+encodeURIComponent(event.id)+'/forget',{method:'POST',body:{confirm:true}});await load(true);}catch(e){detail.replaceChildren(errorNode(e));}};
             fragment.append(el('article',{class:'notice',style:{margin:'8px 0'}},
               el('div',{class:'mono small'},'#'+event.sequence_no+' · '+event.role+' · '+event.occurred_at+' · '+event.completion_state),
               el('div',{class:'faint small'},'Previous: '+(event.previous_event_id||'-')+' · Next: '+(event.next_event_id||'-')),
-              el('div',{style:{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}},event.content??'[Deleted or unavailable]'),el('div',{class:'row'},inspect,revisions,forget),detail));
+              ...(event.relations||[]).map(link=>el('div',{class:'small'},link.kind+' · '+link.parent_id+' · '+link.parent_state,
+                link.parent_stream_id.startsWith('session:')?el('button',{class:'btn btn-sm btn-ghost',onclick:async()=>{const sid=link.parent_stream_id.slice(8);if(!Array.from(select.options).some(o=>o.value===sid))select.append(el('option',{value:sid},'Source stream '+sid.slice(0,8)));select.value=sid;await load(true);}},'Open source stream'):null)),
+              el('div',{style:{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}},event.content??'[Deleted or unavailable]'),el('div',{class:'row'},inspect,revisions,branch,forget),detail));
           }
           entries.prepend(fragment);cursor=page.before;older.disabled=!cursor;
         }catch(err){if(own===generation)entries.append(errorNode(err));}

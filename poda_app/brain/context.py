@@ -110,6 +110,8 @@ class Resolution:
     temporal_error: str = ''
     temporal_stream_only: bool = False
     temporal_anchor_sequence: int | None = None
+    branch_origin: dict | None = None
+    branch_evidence: list = field(default_factory=list)
 
     def recall(self, provider, limit=12, **options):
         """Use this resolution's exact evidence as semantic activation seeds.
@@ -132,6 +134,7 @@ class Resolution:
         return {"request_id":self.request_id,"intent":self.intent,"time_scope":self.time_scope,
                 "method":self.method,"temporal_error":self.temporal_error,"temporal_stream_only":self.temporal_stream_only,"temporal_anchor_sequence":self.temporal_anchor_sequence,"classification":self.classification,"observation_ids":[o["id"] for o in self.observations or []],"event_ids":[r["id"] for r in self.evidence],
                 "scores":[{"id":r["id"],"activation":round(r["activation"],5)} for r in self.evidence],
+                "branch_origin":self.branch_origin,"branch_event_ids":[r["id"] for r in self.branch_evidence],
                 "objective_ids":[p["id"] for p in self.objectives],
                 "active_objective_id":self.objective_id,"operation_mode":self.operation_mode,"resolved_intent":self.resolved_intent,
                 "referents":self.referents,"selected_objective_ids":self.selected_objective_ids,"constraints":self.constraints,
@@ -174,6 +177,11 @@ class Resolution:
             if o["id"] in receipt_ids:continue
             entries.append(json.dumps({"receipt":o["id"],"tool":o["tool"],"outcome":o["outcome"],"verification":o["verification"],"at":o["started_at"]},ensure_ascii=False,default=str))
         represented={p["id"] for p in self.procedures or []}
+        if self.branch_origin and not (self.time_scope or self.temporal_error):
+            entries.append(json.dumps({"branch_origin":self.branch_origin,"rule":"Explicit branch provenance only. Parent history does not transfer approval, objectives, or authority."},ensure_ascii=False))
+            for row in self.branch_evidence:
+                entries.append(json.dumps({"branch_event":row["id"],"stream":row["stream_id"],"sequence":row["sequence_no"],"at":row["occurred_at"],"role":row["role"],"historical_revision":row.get("historical_revision"),"text":row["content"][:650]},ensure_ascii=False))
+                represented.add(row["id"])
         for r in self.evidence:
             if r["id"] in represented:continue
             entries.append(json.dumps({"event":r["id"],"at":r["occurred_at"],"role":r["role"],"stream":r.get("stream_id"),"sequence":r.get("sequence_no"),"historical_revision":r.get("historical_revision"),"text":r["content"][:650]},ensure_ascii=False,default=str))
@@ -288,9 +296,15 @@ def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=T
                 if kind=='procedure' and key not in {p['id'] for p in procedures} and len(procedures)<4:
                     row=db.execute("SELECT p.id,p.version,e.content,e.occurred_at FROM brain_procedures p JOIN brain_experience_view e ON e.id=p.id WHERE p.id=? AND p.state='approved'",(key,)).fetchone()
                     if row:procedures.append(dict(row))
+    origin=None
+    inherited=[]
+    if use_memory and not ephemeral and not restricted:
+        from . import lineage
+        origin=lineage.branch_origin(db,session_id)
+        inherited=lineage.branch_evidence(db,session_id) if origin else []
     return Resolution(request_id,session_id,original,query,intent,scope,evidence,objectives,users,
                       should_recall(query,use_memory) and not restricted and not ephemeral,
-                      "temporal+chronological" if scope else ("embedding+lexical+chronological" if vector_used else "lexical+chronological"), (perf_counter()-start)*1000, procedures=procedures,activated_nodes=activated,history_allowed=bool(use_memory and not ephemeral),recent_users=recent_users,recent_assistants=recent_assistants,temporal_error=temporal_error,temporal_stream_only=anchor_only,temporal_anchor_sequence=anchor_sequence,unresolved_references=[temporal_error] if temporal_error else [])
+                      "temporal+chronological" if scope else ("embedding+lexical+chronological" if vector_used else "lexical+chronological"), (perf_counter()-start)*1000, procedures=procedures,activated_nodes=activated,history_allowed=bool(use_memory and not ephemeral),recent_users=recent_users,recent_assistants=recent_assistants,temporal_error=temporal_error,temporal_stream_only=anchor_only,temporal_anchor_sequence=anchor_sequence,unresolved_references=[temporal_error] if temporal_error else [],branch_origin=origin,branch_evidence=inherited)
 
 
 def resolve(original,query,session_id,*, classify=True, **kwargs):

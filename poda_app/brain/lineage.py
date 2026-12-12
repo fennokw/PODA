@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 from .graph import query_rows
 VERSION="single-brain-lineage-v1"
+BRANCH_VERSION="single-brain-cross-stream-branches-v4"
 
 def install(db):
     db.execute("""CREATE TABLE IF NOT EXISTS brain_event_versions(
@@ -33,6 +34,14 @@ def install(db):
         kind TEXT NOT NULL CHECK(kind IN ('REPLY_TO','BRANCHED_FROM')),
         PRIMARY KEY(child_id,kind), CHECK(child_id!=parent_id))""")
     db.execute("CREATE INDEX IF NOT EXISTS brain_relation_parent ON brain_event_relations(parent_id)")
+    db.execute("""CREATE TABLE IF NOT EXISTS brain_stream_branches(
+        session_id TEXT PRIMARY KEY, source_event_id TEXT NOT NULL REFERENCES brain_events(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL, source_revision INTEGER NOT NULL CHECK(source_revision>=1))""")
+    db.execute("CREATE INDEX IF NOT EXISTS brain_branch_origin ON brain_stream_branches(source_event_id)")
+    branch_migrated=db.execute("SELECT 1 FROM schema_migrations WHERE version=?",(BRANCH_VERSION,)).fetchone()
+    if not branch_migrated:
+        db.execute("DROP TRIGGER IF EXISTS brain_relation_insert")
+        db.execute("DROP TRIGGER IF EXISTS brain_relation_metadata")
     # Only explicitly recorded source IDs, not proximity, establish reply/branch lineage.
     relation_sql=[]
     for kind,path in (("REPLY_TO","reply_to_event_id"),("BRANCHED_FROM","branched_from_event_id")):
@@ -42,16 +51,44 @@ def install(db):
         sql="""INSERT OR IGNORE INTO brain_event_relations(child_id,parent_id,kind)
              SELECT c.id,p.id,'"""+kind+"""' FROM brain_events c JOIN messages m ON m.id=c.id
              JOIN brain_events p ON p.id="""+parent+"""
-             WHERE c.stream_id=p.stream_id AND p.sequence_no<c.sequence_no AND c.state!='deleted' AND p.state!='deleted'"""
+             WHERE c.id!=p.id AND c.state!='deleted' AND p.state!='deleted'"""
         if kind=="REPLY_TO":
-            sql+=" AND c.role='assistant' AND p.role='user'"
+            sql+=" AND c.stream_id=p.stream_id AND p.sequence_no<c.sequence_no AND c.role='assistant' AND p.role='user'"
+        else:
+            # Different streams have independent sequence numbers. Validate
+            # explicit source identity and reject cycles instead of comparing
+            # unrelated stream sequences or inferring chronology from clocks.
+            sql+=""" AND c.stream_id LIKE 'session:%' AND p.stream_id LIKE 'session:%'
+                AND (c.stream_id!=p.stream_id OR p.sequence_no<c.sequence_no)
+                AND NOT EXISTS(WITH RECURSIVE ancestors(id) AS (
+                    SELECT p.id UNION SELECT x.parent_id FROM brain_event_relations x JOIN ancestors a ON x.child_id=a.id
+                    WHERE x.kind='BRANCHED_FROM') SELECT 1 FROM ancestors WHERE id=c.id)"""
         relation_sql.append(sql)
+    # A UI-created branch owns its origin, even if the source has subsequently
+    # been forgotten. A deleted source is a content-free lineage slot only.
+    branch_root="""INSERT OR IGNORE INTO brain_event_relations(child_id,parent_id,kind)
+        SELECT NEW.id,b.source_event_id,'BRANCHED_FROM' FROM brain_stream_branches b
+        WHERE NEW.stream_id='session:'||b.session_id AND NEW.role='user'
+        AND NOT EXISTS(SELECT 1 FROM brain_events e WHERE e.stream_id=NEW.stream_id
+                       AND e.role='user' AND e.sequence_no<NEW.sequence_no)"""
     db.execute("CREATE TRIGGER IF NOT EXISTS brain_relation_insert AFTER INSERT ON brain_events BEGIN "+
+               branch_root+"; "+"; ".join(sql+" AND c.id=NEW.id" for sql in relation_sql)+"; END")
+    db.execute("CREATE TRIGGER IF NOT EXISTS brain_relation_metadata AFTER UPDATE OF metadata_json ON messages "+
+               "WHEN OLD.metadata_json IS NOT NEW.metadata_json BEGIN "+
                "; ".join(sql+" AND c.id=NEW.id" for sql in relation_sql)+"; END")
     if not db.execute("SELECT 1 FROM schema_migrations WHERE version='single-brain-lineage-relations-v2'").fetchone():
         db.execute("DELETE FROM brain_event_versions WHERE event_id IN (SELECT id FROM brain_events WHERE redacted=1 OR state='deleted')")
-        for sql in relation_sql:db.execute(sql)
+        db.execute(relation_sql[0])
         db.execute("INSERT INTO schema_migrations VALUES (?,?)",("single-brain-lineage-relations-v2",datetime.now(timezone.utc).isoformat()))
+    if not branch_migrated:
+        # Reconsider previously rejected cross-stream links on upgrade.
+        # Insert one explicit source at a time so cycle checks see prior links.
+        db.execute(relation_sql[0])
+        for child in list(db.execute("""SELECT id FROM messages WHERE json_type(
+            CASE WHEN json_valid(metadata_json) THEN metadata_json ELSE '{}' END,'$.branched_from_event_id')='text'
+            ORDER BY rowid""")):
+            db.execute(relation_sql[1]+" AND c.id=?",(child[0],))
+        db.execute("INSERT INTO schema_migrations VALUES (?,?)",(BRANCH_VERSION,datetime.now(timezone.utc).isoformat()))
     if not stable:
         db.execute("DELETE FROM brain_event_version_fts")
         db.execute("INSERT OR IGNORE INTO brain_version_fts_keys(event_id,revision) SELECT event_id,revision FROM brain_event_versions")
@@ -71,7 +108,76 @@ def install(db):
        MIN(occurred_at) AS started_at,MAX(occurred_at) AS ended_at,COUNT(*) AS slots,
        SUM(CASE WHEN state!='deleted' THEN 1 ELSE 0 END) AS retained
        FROM numbered GROUP BY stream_id,episode_no""")
-    return bool(db.execute("INSERT OR IGNORE INTO schema_migrations VALUES (?,?)",(VERSION,datetime.now(timezone.utc).isoformat())).rowcount)
+    initial=bool(db.execute("INSERT OR IGNORE INTO schema_migrations VALUES (?,?)",(VERSION,datetime.now(timezone.utc).isoformat())).rowcount)
+    return initial or not bool(branch_migrated)
+
+
+def create_branch(db,source_event_id,session_id,created_at=None):
+    """Record an explicit new stream, without cloning events or execution state.
+    Caller owns the encrypted DB write transaction and creates the discussion.
+    """
+    if not isinstance(session_id,str) or not session_id or len(session_id)>128:
+        raise ValueError("Invalid branch session")
+    source=db.execute("""SELECT id,stream_id,role,state,content FROM brain_experience_view WHERE id=?""",(source_event_id,)).fetchone()
+    if not source or source["state"]=="deleted" or source["content"] is None:
+        raise KeyError("Retained branch source not found")
+    if not source["stream_id"].startswith("session:") or source["role"] not in ("user","assistant"):
+        raise ValueError("Choose a retained user or assistant message as the branch source")
+    if source["stream_id"]=="session:"+session_id or db.execute("SELECT 1 FROM brain_events WHERE stream_id=?",("session:"+session_id,)).fetchone():
+        raise ValueError("A branch requires a fresh conversation stream")
+    if db.execute("SELECT 1 FROM brain_stream_branches WHERE session_id=?",(session_id,)).fetchone():
+        raise ValueError("Branch already exists")
+    revision=db.execute("SELECT COALESCE(MAX(revision),0)+1 FROM brain_event_versions WHERE event_id=?",(source_event_id,)).fetchone()[0]
+    db.execute("INSERT INTO brain_stream_branches VALUES(?,?,?,?)",
+               (session_id,source_event_id,created_at or datetime.now(timezone.utc).isoformat(),revision))
+    return branch_origin(db,session_id)
+
+
+def branch_origin(db,session_id):
+    if not session_id or not db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_stream_branches'").fetchone():
+        return None
+    row=db.execute("""SELECT b.session_id,b.source_event_id,b.created_at,b.source_revision,
+        substr(e.stream_id,9) AS source_session_id,e.sequence_no AS source_sequence,
+        e.state AS source_state,e.role AS source_role
+        FROM brain_stream_branches b JOIN brain_events e ON e.id=b.source_event_id WHERE b.session_id=?""",(session_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def branch_evidence(db,session_id,limit=8):
+    """Bounded, read-only parent context at the branch point, never later turns.
+    Inherited evidence is not executable history and carries no approvals.
+    """
+    origin=branch_origin(db,session_id)
+    if not origin or origin["source_state"]=="deleted":
+        return []
+    from .graph import historical_content
+    rows=query_rows(db,"""SELECT * FROM brain_experience_view
+        WHERE stream_id=? AND sequence_no<=? AND state!='deleted' AND content IS NOT NULL
+        AND role IN ('user','assistant') ORDER BY sequence_no DESC LIMIT ?""",
+        ("session:"+origin["source_session_id"],origin["source_sequence"],max(1,min(16,int(limit)))))
+    rows=historical_content(db,rows,["0001-01-01T00:00:00+00:00",origin["created_at"]])
+    # Exact selected source version is identified independently of clock ties.
+    for row in rows:
+        if row["id"]!=origin["source_event_id"] or row.get("redacted"):continue
+        old=db.execute("SELECT content FROM brain_event_versions WHERE event_id=? AND revision=?",
+                       (row["id"],origin["source_revision"])).fetchone()
+        if old:
+            row["content"]=old[0]
+            row["historical_revision"]=origin["source_revision"]
+    return rows
+
+
+def parent_relations(db,event_ids):
+    if not event_ids or not db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_event_relations'").fetchone():
+        return {}
+    marks=",".join("?" for _ in event_ids)
+    result={}
+    for row in query_rows(db,f"""SELECT r.child_id,r.parent_id,r.kind,p.stream_id AS parent_stream_id,
+        p.sequence_no AS parent_sequence,p.state AS parent_state FROM brain_event_relations r
+        JOIN brain_events p ON p.id=r.parent_id WHERE r.child_id IN ({marks}) ORDER BY r.kind,r.parent_id""",tuple(event_ids)):
+        result.setdefault(row["child_id"],[]).append(row)
+    return result
+
 
 def revisions(db,event_id):
     return query_rows(db,"SELECT revision,content,recorded_at FROM brain_event_versions WHERE event_id=? ORDER BY revision DESC LIMIT 100",(event_id,))

@@ -171,4 +171,59 @@ class UnifiedMemoryTests(unittest.TestCase):
         self.assertFalse(graph.lexical(self.db,"delta","s"))
         self.assertEqual(self.db.execute("SELECT count(*) FROM brain_experience_fts").fetchone()[0],10)
 
+    def test_cross_stream_branch_backfill_and_ingestion_no_cycles(self):
+        import json
+        lineage.install(self.db)
+        self.f.msg("root","Original request",session="parent")
+        self.f.msg("later","Original later message",session="parent")
+        # The child has sequence 1, while its explicit parent has sequence 2.
+        self.db.execute("INSERT INTO messages VALUES(?,?,?,?,?,?,?)",
+            ("fork","child","user","Alternative","2026-12-06T15:00:00Z","chat",json.dumps({"branched_from_event_id":"later"})))
+        relation=lambda: [tuple(r) for r in self.db.execute("SELECT child_id,parent_id,kind FROM brain_event_relations ORDER BY child_id")]
+        self.assertEqual(relation(),[("fork","later","BRANCHED_FROM")])
+        self.assertIsNone(experiences.stream(self.db,"child")[0]["previous_event_id"])
+        # Metadata on a second event must not establish cross-stream replies or cycles.
+        self.db.execute("UPDATE messages SET metadata_json=? WHERE id='later'",(json.dumps({"branched_from_event_id":"fork"}),))
+        self.db.execute("INSERT INTO messages VALUES(?,?,?,?,?,?,?)",
+            ("bad-reply","third","assistant","Not a reply","2026-12-06T15:00:00Z","chat",json.dumps({"reply_to_event_id":"root"})))
+        self.assertEqual(relation(),[("fork","later","BRANCHED_FROM")])
+        # Recreate the prior migration state and prove the upgrade repairs its omission.
+        self.db.execute("UPDATE messages SET metadata_json=NULL WHERE id='later'")
+        self.db.execute("DELETE FROM brain_event_relations WHERE child_id='fork'")
+        self.db.execute("DELETE FROM schema_migrations WHERE version=?",(lineage.BRANCH_VERSION,))
+        self.assertTrue(lineage.install(self.db))
+        self.assertEqual(relation(),[("fork","later","BRANCHED_FROM")])
+        self.assertFalse(lineage.install(self.db))
+        self.assertEqual(relation(),[("fork","later","BRANCHED_FROM")])
+
+    def test_explicit_branch_source_version_scope_and_deletion(self):
+        lineage.install(self.db)
+        self.f.msg("first","Prior text",session="parent")
+        self.f.msg("source","Selected original text",session="parent",role="assistant")
+        self.f.msg("future","AFTER_BRANCH_ANCHOR",session="parent")
+        origin=lineage.create_branch(self.db,"source","child","2026-12-06T16:00:00Z")
+        self.assertEqual(origin["source_sequence"],2)
+        with self.assertRaises(ValueError):lineage.create_branch(self.db,"source","parent")
+        self.db.execute("UPDATE messages SET content='Later edited source' WHERE id='source'")
+        r=context.resolve_db(self.db,"Explain this","Explain this","child")
+        self.assertEqual([e["id"] for e in r.branch_evidence],["source","first"])
+        self.assertIn("Selected original text",r.prompt())
+        self.assertNotIn("Later edited source",r.prompt())
+        self.assertNotIn("AFTER_BRANCH_ANCHOR",r.prompt())
+        self.assertFalse(r.user_turns)
+        self.assertFalse(r.objectives)
+        self.assertFalse(context.resolve_db(self.db,"Explain this","Explain this","child",use_memory=False).branch_evidence)
+        self.assertFalse(context.resolve_db(self.db,"Explain this","Explain this","child",ephemeral=True).branch_evidence)
+        self.f.msg("new","New instruction",session="child")
+        self.assertEqual(lineage.parent_relations(self.db,["new"])["new"][0]["parent_id"],"source")
+        self.f.msg("next","Followup",session="child")
+        self.assertEqual(lineage.parent_relations(self.db,["next"]),{})
+        self.assertEqual([e["id"] for e in experiences.stream(self.db,"parent")],["first","source","future"])
+        self.assertEqual([e["id"] for e in experiences.stream(self.db,"child")],["new","next"])
+        experiences.forget(self.db,"source")
+        self.assertFalse(lineage.branch_evidence(self.db,"child"))
+        self.assertEqual(lineage.branch_origin(self.db,"child")["source_state"],"deleted")
+        self.assertEqual(lineage.parent_relations(self.db,["new"])["new"][0]["parent_state"],"deleted")
+        with self.assertRaises(KeyError):lineage.create_branch(self.db,"source","invalid")
+
 if __name__=="__main__":unittest.main()
