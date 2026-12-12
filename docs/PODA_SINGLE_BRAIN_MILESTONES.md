@@ -1,6 +1,6 @@
 # PODA Single Brain — implementation milestone tracker
 
-**Progress: 11 of 20 certified. Step 12 reopened for cross-stream branch lineage correction. Overall release: HOLD.**
+**Progress: 12 of 20 certified. Next: 13. Overall release: HOLD.**
 
 This tracker operationalizes the original Single Brain implementation specification and handoff; it does not supersede or narrow them. Keep existing implementation and independent security controls. Work on `feat/single-brain-core`; do not merge into main or deploy adapters without authorization.
 
@@ -23,7 +23,7 @@ On each continuation, complete the earliest unfinished milestone. Implement, int
 | 9 | Autonomous progression | Multiple objectives progress with prioritization, resource arbitration and bounded replanning across failures and interruptions | PASS — unified admission, concurrent reviewed work, bounded recovery drafts, Linux/macOS gates |
 | 10 | Outcome verification and recovery | Valid end-state evidence required; no replay of uncertain mutations or stale approvals | PASS — typed comparison evidence, exact recovery inspection, stale-approval fencing, Linux/macOS gates |
 | 11 | Context and generic computer use | Actual-model reference resolution and unfamiliar application fixtures pass without app-name hardcoding | PASS — 20/20 exact reference identities, zero wrong targets, both unfamiliar UI fixtures and regression gates passed |
-| 12 | Unified experience and memory | Retained chronology, committed graph-edit influence, temporal retrieval, associative regions and bounded context verified | Reopened — previous qualification missed explicit cross-stream branch lineage and actual branch ingestion |
+| 12 | Unified experience and memory | Retained chronology, committed graph-edit influence, temporal retrieval, associative regions and bounded context verified | PASS — cross-stream lineage, historical source version, production chat and timeline wiring; all four exact-revision qualification workflows passed |
 | 13 | Procedural learning and Sleep | Verified experiences form durable, reviewed reusable procedures with provenance | Pending |
 | 14 | Sequential continual neural learning | Actual successive cycles demonstrate new learning, prior retention and source-retirement enforcement | Pending |
 | 15 | Generalization, preservation, identity | Independent reasoning, coding, communication and transfer tests; baseline/retrieval/neural/combined comparisons | Pending |
@@ -458,3 +458,30 @@ Every Step 12 tracker criterion passes. Chronology and relative-event retrieval 
 ## Milestone 12 — reopened audit (2026-12-12)
 
 The previous certification did not test cross-stream branch relationships. The explicit relation migration incorrectly required the parent and child to be in the same stream. Reopened until actual cross-stream ingestion, migration, parent version context, deletion safety, timeline branch creation and regression gates pass. Prior measured evidence is retained but does not certify the corrected revision.
+
+
+## Milestone 12 — recertified (2026-12-12)
+
+Starting revision: `a76cd2c538e3fe88db2d9af46967d50b23be0ba2`.
+Certified **code baseline**: `5c85fd7e1c87e27842a4c1fd46c62c66ca7c6651`. The following tracker-only certification does not change tested production or test code.
+
+### Reopened defect and corrections
+
+- `bf097e3c58629987646f152ac73adad953ccbca8`: explicit cross-stream branch relationships now retain a source event and its selected revision without comparing sequence numbers from separate streams. Added persistent branch origins, canonical first-user-event linkage, actual Brain timeline branch creation into a new Work Discussion, bounded historical branch evidence in context resolution, and branch-source navigation. No inherited tool permissions, approvals, execution state or objective state. Original chronology remains intact.
+- `36fe4eccf137f37349f1a2791fbd62d4d2709d08`: rejects indirect ancestry cycles through chronological predecessors, preserves exact selected source version across same-timestamp edits, and opens the precise source timeline page.
+- `5c85fd7e1c87e27842a4c1fd46c62c66ca7c6651`: v5 migration replaces obsolete lineage triggers, repairs malformed cyclic relations and reports rejected links. Adds real chat system-prompt and frontend DOM regression coverage for branch creation and exact source navigation. Forgotten source content is excluded. No existing security or acceptance assertion relaxed.
+
+### Exact-revision evidence
+
+- [Architecture and integration 49017375278](https://github.com/fennokw/PODA/actions/runs/49017375278): both jobs success. 171 Brain unit test executions (2 skipped), 10 native routing, 4 semantic selection and 5 verification-provider tests; **556 integration tests passed, 2 skipped, 2 warnings**; separate **8 memory-pairing tests passed**; static execution inventory zero violations. These counts overlap and are not additive unique-test totals.
+- Canonical chronology gate: **100,000/100,000** exact retained events including 1,000 archived, 7.282 s ingest, 0.064 s archive, 0.718 s full pagination, 43,212,800 SQLite bytes. Synthetic 100,000-vector retrieval: 24/24 exact top-1, indexed median 60.373 ms / p95 63.535 ms versus bounded baseline median 116.795 ms / p95 123.874 ms.
+- [Actual unified memory qualification 49017375257](https://github.com/fennokw/PODA/actions/runs/49017375257), artifact 16635024117: success with actual local 768-dimensional Nomic embeddings. Committed graph move increased geometry affinity 0.490 to 0.716 and recall score 1.3340 to 1.4059, with unchanged 0.868 text cosine; reversal restored original affinity. Overlapping regions, locked-region repair, scope and forgotten-source exclusion passed.
+- [Actual Step 11 regression 49017375303](https://github.com/fennokw/PODA/actions/runs/49017375303), artifact 16635696137: success, 8/8 groups, 20/20 exact reference identities, zero wrong targets, both unfamiliar-application fixtures passed with real local model and synthetic OS transport.
+- [Apple Silicon desktop 49017375266, attempt 2](https://github.com/fennokw/PODA/actions/runs/49017375266/attempts/2): both jobs success on the exact certified SHA. Native Swift compilation/smoke, build/sign/launch, packaged backend **5 passed**, full Python suite **668 passed, 19 skipped, 2 warnings, 8 subtests passed**, separate **8 memory-pairing tests passed**, **24 frontend regressions passed**, managed Hindsight **1 passed, 6 deselected**. Signed macOS artifact 16636460398 uploaded successfully.
+- The first desktop attempt (job 150772203867) failed on a one-second HTTP read timeout during the initial filesystem-grant POST, before the force-quit operation in the relaunch fixture. An earlier corrected revision passed the full Mac suite (49016871723). The failed job was rerun on the identical source SHA without relaxing the test or modifying runtime code; all tests then passed. The underlying cause of that single timeout is not established, and the rerun is not proof that timeouts can never recur.
+
+### Completion audit and scope
+
+Step 12's retained chronology, source relations including cross-stream branches, temporal revision retrieval, committed recall influence, associative regions, bounded context, migration, actual chat and timeline integration, and regression qualification pass. Original missing lineage behavior is no longer deferred to a later UI milestone. Work Discussions are used for branch creation, preserving independent authorization. Test inputs and model qualification profiles are synthetic; no real personal profile, connected accounts or physical user Mac were accessed. Full UI, privacy/recovery and release acceptance remain separate later milestones. No merge or deployment performed.
+
+**Post-push acceptance audit:** all four completed qualification workflows were inspected against the identical code baseline, including the successful desktop rerun and uploaded artifact. Certification records evidence only; Step 13 is next. Overall release remains HOLD.
