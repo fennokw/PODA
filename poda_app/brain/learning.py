@@ -8,9 +8,13 @@ from datetime import datetime, timezone
 from contextlib import closing
 import re
 import uuid
+import json
+from threading import Lock
+_SLEEP_LOCK=Lock()
 
 VERSION="single-brain-learning-v1"
 QUEUE_VERSION="single-brain-sleep-queue-v3"
+JOB_VERSION="single-brain-sleep-jobs-v1"
 CUE=re.compile(r"^\s*(?:please\s+)?(?:remember (?:that|to|how)|next time\b|from now on\b|always\b|never\b|instead of\b|correction:)",re.I)
 SCHEMA=(
     """CREATE TABLE IF NOT EXISTS brain_sleep_cursor (
@@ -33,6 +37,10 @@ def install(db):
     for stmt in SCHEMA:
         db.execute(stmt)
     db.execute("INSERT OR IGNORE INTO brain_sleep_cursor VALUES(1,0)")
+    cols={r[1] for r in db.execute("PRAGMA table_info(brain_sleep_jobs)")}
+    for name,definition in (("state","TEXT NOT NULL DEFAULT 'completed'"),("region_json","TEXT"),("error","TEXT"),("mode","TEXT NOT NULL DEFAULT 'manual'")):
+        if name not in cols:db.execute("ALTER TABLE brain_sleep_jobs ADD COLUMN "+name+" "+definition)
+    db.execute("INSERT OR IGNORE INTO schema_migrations VALUES (?,?)",(JOB_VERSION,now()))
     db.execute("""CREATE TABLE IF NOT EXISTS brain_sleep_queue(
         seq INTEGER PRIMARY KEY AUTOINCREMENT,event_id TEXT UNIQUE NOT NULL REFERENCES brain_events(id) ON DELETE CASCADE)""")
     db.execute("""CREATE TRIGGER IF NOT EXISTS brain_sleep_enqueue AFTER INSERT ON brain_events
@@ -87,7 +95,7 @@ def install(db):
     db.executemany("INSERT OR IGNORE INTO schema_migrations VALUES (?,?)",[(VERSION,now()),("single-brain-sleep-queue-v2",now())])
     return first
 
-def run_batch(db,limit=100):
+def run_batch(db,limit=100,*,job_id=None):
     """One atomic, bounded batch. A crash rolls back both candidates and cursor."""
     limit=max(1,min(500,limit))
     started=now()
@@ -106,9 +114,13 @@ def run_batch(db,limit=100):
     db.execute("UPDATE brain_sleep_cursor SET last_row=? WHERE singleton=1",(cursor,))
     from . import consolidation
     created+=consolidation.collect(db,min(limit,20))
-    job={"id":uuid.uuid4().hex,"started_at":started,"finished_at":now(),"scanned":len(events),"candidates":created,"last_row":cursor}
-    db.execute("INSERT INTO brain_sleep_jobs VALUES(?,?,?,?,?,?)",tuple(job.values()))
-    db.execute("DELETE FROM brain_sleep_jobs WHERE id NOT IN (SELECT id FROM brain_sleep_jobs ORDER BY rowid DESC LIMIT 100)")
+    job={"id":job_id or uuid.uuid4().hex,"started_at":started,"finished_at":now(),"scanned":len(events),"candidates":created,"last_row":cursor}
+    if job_id:
+        if not db.execute("UPDATE brain_sleep_jobs SET scanned=?,candidates=?,last_row=?,state='enriching' WHERE id=? AND state='running'",(len(events),created,cursor,job_id)).rowcount:
+            raise ValueError("Sleep job changed")
+    else:
+        db.execute("INSERT INTO brain_sleep_jobs(id,started_at,finished_at,scanned,candidates,last_row) VALUES(?,?,?,?,?,?)",tuple(job.values()))
+    db.execute("DELETE FROM brain_sleep_jobs WHERE state NOT IN ('running','enriching') AND id NOT IN (SELECT id FROM brain_sleep_jobs ORDER BY rowid DESC LIMIT 100)")
     return job
 
 def status(db):
@@ -118,6 +130,7 @@ def status(db):
                   JOIN brain_experience_view e ON e.id=p.id WHERE e.state!='deleted'
                   ORDER BY p.updated_at DESC LIMIT 100""")}
     result["pending_events"]=db.execute("SELECT count(*) FROM brain_sleep_queue").fetchone()[0]
+    result["pending_workflows"]=db.execute("SELECT count(*) FROM brain_workflow_queue").fetchone()[0] if db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_workflow_queue'").fetchone() else 0
     from . import consolidation
     for p in result["procedures"]:
         p["details"]=details(db,p["id"])
@@ -174,7 +187,7 @@ def review(db,identifier,version,state,supersedes=None,*,reviewed_details=None,e
         old=db.execute("SELECT content FROM brain_experience_view WHERE id=?",(supersedes,)).fetchone()
         db.execute("INSERT INTO brain_procedure_reviews VALUES(?,?,?,?,?,?,?,?)",
             (uuid.uuid4().hex,supersedes,prior[0]+1,"retired",hashlib.sha256((old[0] or "").encode()).hexdigest(),None,now(),json.dumps({"replaced_by":identifier})))
-    result=db.execute("UPDATE brain_procedures SET state=?,version=version+1,supersedes=?,updated_at=? WHERE id=? AND version=?",
+    result=db.execute("UPDATE brain_procedures SET state=?,version=version+1,supersedes=COALESCE(?,supersedes),updated_at=? WHERE id=? AND version=?",
                       (state,supersedes,now(),identifier,version))
     if result.rowcount!=1:
         raise ValueError("Procedure revision changed")
@@ -220,6 +233,40 @@ def call(fn,*args,**kwargs):
         db.execute("BEGIN IMMEDIATE")
         return fn(db,*args,**kwargs)
 
+def recover_jobs(db):
+    db.execute("UPDATE brain_sleep_jobs SET state='interrupted',finished_at=?,error='Backend interrupted; retained queue will resume' WHERE state IN ('running','enriching')",(now(),))
+
+def execute_sleep(limit=100,*,mode="manual"):
+    """Explicit and scheduled Sleep share the same bounded local pipeline."""
+    if not _SLEEP_LOCK.acquire(blocking=False):
+        raise ValueError("A Sleep batch is already running")
+    identifier=uuid.uuid4().hex
+    try:
+        def start(db):
+            db.execute("""INSERT INTO brain_sleep_jobs(id,started_at,finished_at,scanned,candidates,last_row,state,mode)
+                VALUES(?,?,?,0,0,0,'running',?)""",(identifier,now(),"",mode))
+        call(start)
+        job=call(run_batch,limit,job_id=identifier)
+        from . import regions
+        from ..runtime import inference
+        try:
+            if inference._chat.lock.locked():
+                result={"state":"deferred","reason":"interactive inference active"}
+            else:
+                result={"state":"completed",**regions.refresh(min(16,limit))}
+        except Exception as exc:
+            result={"state":"deferred","reason":type(exc).__name__}
+        def finish(db):
+            db.execute("UPDATE brain_sleep_jobs SET state='completed',finished_at=?,region_json=? WHERE id=? AND state='enriching'",
+                (now(),json.dumps(result),identifier))
+        call(finish)
+        return {**job,"state":"completed","regions":result}
+    except Exception as exc:
+        call(lambda db:db.execute("UPDATE brain_sleep_jobs SET state='failed',finished_at=?,error=? WHERE id=?",(now(),type(exc).__name__,identifier)))
+        raise
+    finally:
+        _SLEEP_LOCK.release()
+
 async def scheduler():
     """One idle-aware scheduler for surface maintenance and Brain Sleep.
 
@@ -240,9 +287,7 @@ async def scheduler():
             active=any(run.state=="running" or (run.finished_at and clock-run.finished_at<90) for run in list(runs._runs.values()))
             if active or daily._RUNNING or inference._chat.lock.locked():continue
             if await asyncio.to_thread(get_setting,"brain_sleep_enabled","0")=="1":
-                await asyncio.to_thread(call,run_batch,100)
-                from . import regions
-                await asyncio.to_thread(regions.refresh,16)
+                await asyncio.to_thread(execute_sleep,100,mode="scheduled")
             if os.getenv("PODA_BACKGROUND_SURFACES","1")!="0" and clock-last_surface>=600 and await asyncio.to_thread(get_setting,"automatic_memory_distill","true")=="true" and not surface._STATUS["running"]:
                 last_surface=clock
                 surface._MAINTENANCE["last_result"]=await asyncio.to_thread(surface.maintain_one)

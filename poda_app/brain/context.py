@@ -163,11 +163,12 @@ class Resolution:
         if self.time_scope:
             entries.append(json.dumps({"utc_interval":self.time_scope,"before_sequence":self.temporal_anchor_sequence,"coverage":"bounded retained events, not proof of exhaustive history"}))
         for lesson in self.procedures or []:
-            item={"approved_procedure":lesson["id"],"version":lesson["version"],"text":lesson["content"][:800]}
+            item={"approved_procedure":lesson["id"],"version":lesson["version"],"fresh_authorization_required":True}
             if lesson.get("details"):item["reviewed_details"]=lesson["details"]
+            else:item["text"]=lesson["content"][:800]
             if lesson.get("workflow_evidence"):
                 w=lesson["workflow_evidence"]
-                item["verified_workflow"]={"criterion":w["criterion"],"receipt":w["verification_receipt_id"],"verification_set":w.get("verifications",[]),"steps":w["steps"][:8],"step_count":len(w["steps"]),"fresh_authorization_required":True}
+                item["verified_workflow"]={"criterion":w["criterion"],"receipt":w["verification_receipt_id"],"verification_set":[[v["criterion"],v["receipt_id"]] for v in w.get("verifications",[])],"steps":[[s["tool"],s["receipt_id"]] for s in w["steps"][:8]],"step_count":len(w["steps"]),"fresh_authorization_required":True}
             entries.append(json.dumps(item,ensure_ascii=False))
         for p in self.objectives[:4]:
             entries.append(json.dumps({"objective_checkpoint":p["id"],"status":p["status"],"goal":p["goal"],"receipts":p["receipts"][:4]},ensure_ascii=False,default=str))

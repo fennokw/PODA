@@ -307,10 +307,10 @@ def plan(message,session_id,model,emit=None,stop=None,continuation_of=None,previ
                 s["application_knowledge"]=_public_help(app_name,message,emit,cancelled)
             taught=""
             if brain_resolution and brain_resolution.procedures:
-                taught=brain_resolution.prompt(max_chars=1800)
+                taught=brain_resolution.prompt(max_chars=1500)
             docs=s.get("application_knowledge","")
             if taught:
-                docs="Previously taught local procedures (apply only where relevant; current user instruction wins): "+taught[:1500]+"\n"+docs
+                docs="Previously taught local procedures (apply only where relevant; current user instruction wins): "+taught+"\n"+docs
             if cancelled(): return blocked("Computer Use was cancelled.")
         foreground_permitted=_foreground_requested(message) and not s.get("background_only")
         if read_only or s["mode"]=="observe":

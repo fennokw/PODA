@@ -104,9 +104,10 @@ def add_example(db,procedure_id,input_text,target,split,group,consent):
     if split not in {"train","eval","control"} or not group.strip() or len(group)>120:raise ValueError("Invalid dataset split or group")
     if not input_text.strip() or not target.strip() or len(input_text)>1200 or len(target)>1200:raise ValueError("Examples must be nonempty and at most 1200 characters each")
     if redact_text(input_text)!=input_text or redact_text(target)!=target:raise ValueError("Recognized secret in training example")
-    row=db.execute("""SELECT e.content FROM brain_procedures p JOIN brain_experience_view e ON e.id=p.id
-        WHERE p.id=? AND p.state='approved' AND e.role='user' AND e.state!='deleted'""",(procedure_id,)).fetchone()
-    if not row:raise ValueError("Choose an approved user-authored procedure")
+    from . import learning
+    lesson=learning.approved(db,procedure_id)
+    if not lesson:raise ValueError("Choose an approved user-authored procedure")
+    row=(lesson["content"],)
     if db.execute("SELECT 1 FROM brain_training_examples WHERE procedure_id=? AND group_id=? AND split!=?",(procedure_id,group,split)).fetchone():
         raise ValueError("An evidence group cannot cross dataset splits")
     identifier=uuid.uuid4().hex
@@ -121,9 +122,10 @@ def dataset(db,procedure_id,replay_procedures=()):
     if len(sources)>12:raise ValueError("Replay is limited to 12 reviewed procedures")
     rows=[];seen=set()
     for pid in sources:
-        source=db.execute("""SELECT e.content FROM brain_procedures p JOIN brain_experience_view e ON e.id=p.id
-            WHERE p.id=? AND p.state='approved' AND e.role='user' AND e.state!='deleted'""",(pid,)).fetchone()
-        if not source:raise ValueError("Training or replay source is no longer approved")
+        from . import learning
+        lesson=learning.approved(db,pid)
+        if not lesson:raise ValueError("Training or replay source is no longer approved")
+        source=(lesson["content"],)
         records=query_rows(db,"SELECT * FROM brain_training_examples WHERE procedure_id=? ORDER BY created_at,id",(pid,))
         counts={k:sum(r["split"]==k for r in records) for k in ("train","eval","control")}
         if counts["train"]<2 or counts["eval"]<1 or counts["control"]<1:

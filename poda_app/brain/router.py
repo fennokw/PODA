@@ -84,7 +84,10 @@ def brain_learning_settings(body: SleepSettings):
 
 @router.post("/learning/run")
 def brain_sleep_run(limit:int=Query(100,ge=1,le=500)):
-    return learning.call(learning.run_batch,limit)
+    try:
+        return learning.execute_sleep(limit)
+    except ValueError as exc:
+        raise HTTPException(409,str(exc)) from exc
 
 class ProcedureReview(BaseModel):
     state: str
@@ -96,6 +99,7 @@ class ProcedureReview(BaseModel):
 @router.post("/learning/procedures/{identifier}/review")
 def brain_procedure_review(identifier: str,body: ProcedureReview):
     try:
+        if body.supersedes and body.expected_superseded_version is None:raise ValueError("Review the exact superseded revision")
         return {"version":learning.call(learning.review,identifier,body.expected_version,body.state,body.supersedes,reviewed_details=body.details,expected_superseded_version=body.expected_superseded_version)}
     except KeyError as exc:
         raise HTTPException(404,str(exc)) from exc

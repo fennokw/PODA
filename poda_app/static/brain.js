@@ -181,7 +181,7 @@
         const toggle=el('button',{class:'btn'},data.scheduled?'Disable scheduled Sleep':'Enable scheduled Sleep');
         run.onclick=async()=>{run.disabled=true;try{await api('/brain/learning/run',{method:'POST'});await refresh();}catch(e){body.append(errorNode(e));run.disabled=false;}};
         toggle.onclick=async()=>{try{await api('/brain/learning/settings',{method:'POST',body:{enabled:!data.scheduled}});await refresh();}catch(e){body.append(errorNode(e));}};
-        body.replaceChildren(el('p',{class:'muted small'},'Local, incremental extraction of explicit user lessons and supported verified workflows. Approval is required before recall; no model training occurs here. Pending source events: '+data.pending_events),el('div',{class:'row'},run,toggle));
+        body.replaceChildren(el('p',{class:'muted small'},'Local, incremental extraction of explicit user lessons and supported verified workflows. Approval is required before recall; no model training occurs here. Pending source events: '+data.pending_events+' · Pending verified workflows: '+data.pending_workflows),el('div',{class:'row'},run,toggle));
         for(const p of data.procedures){
           const buttons=el('div',{class:'row'});
           const prior=el('select',{class:'input','aria-label':'Supersede approved procedure'},el('option',{value:''},'No supersession'),...data.procedures.filter(x=>x.state==='approved'&&x.id!==p.id).map(x=>el('option',{value:x.id},x.content.slice(0,100))));

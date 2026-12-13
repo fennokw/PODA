@@ -3,7 +3,7 @@ from datetime import datetime,timezone
 import json
 from .graph import query_rows
 VERSION="single-brain-consolidation-v1"
-PROOF_VERSION="single-brain-workflow-proof-set-v2"
+PROOF_VERSION="single-brain-workflow-proof-set-v3"
 
 def install(db):
     db.execute("""CREATE TABLE IF NOT EXISTS brain_workflow_lessons(
@@ -27,8 +27,8 @@ def install(db):
        DELETE FROM brain_workflow_lessons WHERE verification_receipt_id=OLD.id; END""")
     db.execute("DROP TRIGGER IF EXISTS brain_workflow_lesson_source_edit")
     db.execute("""CREATE TRIGGER brain_workflow_lesson_source_edit AFTER UPDATE OF content ON messages
-       WHEN NEW.content IS NOT OLD.content BEGIN
-       DELETE FROM brain_sleep_edits WHERE event_id=NEW.id AND EXISTS(SELECT 1 FROM brain_workflow_lessons WHERE procedure_id=NEW.id);
+       WHEN NEW.content IS NOT OLD.content AND EXISTS(SELECT 1 FROM brain_workflow_lessons WHERE procedure_id=NEW.id) BEGIN
+       DELETE FROM brain_sleep_edits WHERE event_id=NEW.id;
        DELETE FROM brain_workflow_lessons WHERE procedure_id=NEW.id;
        UPDATE brain_procedures SET state='retired',version=version+1
        WHERE id=NEW.id AND state!='retired'; END""")
@@ -46,6 +46,22 @@ def install(db):
     db.execute("""CREATE TRIGGER IF NOT EXISTS brain_workflow_goal_change AFTER UPDATE OF version,state ON brain_objectives
         WHEN NEW.version!=OLD.version OR NEW.state!='completed' BEGIN
         DELETE FROM brain_workflow_lessons WHERE objective_id=NEW.id; END""")
+    db.execute("""CREATE TABLE IF NOT EXISTS brain_workflow_queue(
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,objective_id TEXT UNIQUE NOT NULL REFERENCES brain_objectives(id) ON DELETE CASCADE)""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS brain_workflow_enqueue_goal AFTER UPDATE OF state ON brain_objectives
+        WHEN NEW.state='completed' AND EXISTS(SELECT 1 FROM brain_goal_verifications WHERE objective_id=NEW.id)
+        BEGIN INSERT OR IGNORE INTO brain_workflow_queue(objective_id) VALUES(NEW.id); END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS brain_workflow_enqueue_proof AFTER INSERT ON brain_goal_verifications
+        BEGIN DELETE FROM brain_workflow_lessons WHERE objective_id=NEW.objective_id;
+        INSERT OR IGNORE INTO brain_workflow_queue(objective_id)
+        SELECT id FROM brain_objectives WHERE id=NEW.objective_id AND state='completed'; END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS brain_workflow_step_change AFTER UPDATE OF receipt_id,tool,state ON brain_steps
+        WHEN NEW.receipt_id IS NOT OLD.receipt_id OR NEW.tool!=OLD.tool OR NEW.state!=OLD.state
+        BEGIN DELETE FROM brain_workflow_lessons WHERE objective_id=NEW.objective_id; END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS brain_workflow_step_removed AFTER DELETE ON brain_steps
+        BEGIN DELETE FROM brain_workflow_lessons WHERE objective_id=OLD.objective_id; END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS brain_workflow_step_added AFTER INSERT ON brain_steps
+        BEGIN DELETE FROM brain_workflow_lessons WHERE objective_id=NEW.objective_id; END""")
     if _has(db,"brain_terminal_proofs","brain_readback_proofs"):
         install_proofs(db)
     return bool(db.execute("INSERT OR IGNORE INTO schema_migrations VALUES (?,?)",(VERSION,datetime.now(timezone.utc).isoformat())).rowcount)
@@ -54,18 +70,30 @@ def _has(db,*names):
     return all(db.execute("SELECT 1 FROM sqlite_master WHERE name=?",(n,)).fetchone() for n in names)
 
 def install_proofs(db):
-    for table,trigger in (("brain_terminal_proofs","brain_workflow_terminal_removed"),("brain_readback_proofs","brain_workflow_readback_removed")):
-        db.execute(f"""CREATE TRIGGER IF NOT EXISTS {trigger} AFTER DELETE ON {table} BEGIN
-            DELETE FROM brain_workflow_lessons WHERE procedure_id IN
-            (SELECT procedure_id FROM brain_workflow_evidence WHERE receipt_id=OLD.receipt_id AND kind='verification'); END""")
+    for table in ("brain_terminal_proofs","brain_readback_proofs","brain_dispatch_contracts"):
+        for operation in ("DELETE","UPDATE"):
+            trigger="brain_workflow_"+table+"_"+operation.lower()
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS {trigger} AFTER {operation} ON {table} BEGIN
+                DELETE FROM brain_workflow_lessons WHERE procedure_id IN
+                (SELECT procedure_id FROM brain_workflow_evidence WHERE receipt_id=OLD.receipt_id); END""")
+    for operation,record in (("DELETE","OLD"),("UPDATE","OLD"),("INSERT","NEW")):
+        db.execute(f"""CREATE TRIGGER IF NOT EXISTS brain_workflow_criteria_{operation.lower()} AFTER {operation} ON brain_objective_criteria
+            BEGIN DELETE FROM brain_workflow_lessons WHERE objective_id={record}.objective_id; END""")
     if db.execute("SELECT 1 FROM schema_migrations WHERE version=?",(PROOF_VERSION,)).fetchone():return
+    migrated=db.execute("SELECT 1 FROM schema_migrations WHERE version='single-brain-workflow-proof-set-v2'").fetchone()
     for row in list(db.execute("SELECT procedure_id,objective_id FROM brain_workflow_lessons")):
+        if migrated:
+            if not evidence(db,row[0]):db.execute("DELETE FROM brain_workflow_lessons WHERE procedure_id=?",(row[0],))
+            continue
         snapshot=_snapshot(db,row[1])
         if snapshot:
             _save(db,row[0],snapshot)
         else:
             db.execute("DELETE FROM brain_workflow_lessons WHERE procedure_id=?",(row[0],))
-    db.execute("INSERT INTO schema_migrations VALUES (?,?)",(PROOF_VERSION,datetime.now(timezone.utc).isoformat()))
+    db.execute("""INSERT OR IGNORE INTO brain_workflow_queue(objective_id)
+        SELECT DISTINCT o.id FROM brain_objectives o JOIN brain_goal_verifications v ON v.objective_id=o.id
+        WHERE o.state='completed' AND NOT EXISTS(SELECT 1 FROM brain_procedures p WHERE p.id=o.id AND p.state!='candidate')""")
+    db.executemany("INSERT OR IGNORE INTO schema_migrations VALUES (?,?)",[(PROOF_VERSION,datetime.now(timezone.utc).isoformat()),("single-brain-workflow-proof-set-v2",datetime.now(timezone.utc).isoformat())])
 
 def has_lesson(db,identifier):
     return supported(db) and bool(db.execute("SELECT 1 FROM brain_workflow_lessons WHERE procedure_id=?",(identifier,)).fetchone())
@@ -77,7 +105,7 @@ def _snapshot(db,goal):
     if not _has(db,"brain_terminal_proofs","brain_readback_proofs","brain_dispatch_contracts"):return None
     o=db.execute("SELECT state,version FROM brain_objectives WHERE id=?",(goal,)).fetchone()
     source=db.execute("SELECT role,state,redacted FROM brain_experience_view WHERE id=?",(goal,)).fetchone()
-    if not o or o[0]!="completed" or not source or tuple(source)!=("user","live",0) and tuple(source)!=("user","archived",0):return None
+    if not o or o[0]!="completed" or not source or source[0]!="user" or source[1]=="deleted" or source[2]:return None
     proofs=query_rows(db,"""SELECT v.receipt_id,v.criterion,v.recorded_at,r.tool,r.outcome,r.verification,
         d.state AS dispatch_state,d.mutating,d.objective_id AS dispatch_goal
         FROM brain_goal_verifications v JOIN action_receipts r ON r.id=v.receipt_id
@@ -127,20 +155,20 @@ def collect(db,limit=20):
     if not supported(db):return 0
     # The objective is eligible only when every terminal comparison has a
     # retained, successful, nonmutating dispatch and typed proof.
-    rows=db.execute("""SELECT o.id,MIN(v.recorded_at) AS recorded_at FROM brain_goal_verifications v
-      JOIN brain_objectives o ON o.id=v.objective_id JOIN brain_events e ON e.id=o.id
-      WHERE o.state='completed' AND e.role='user' AND e.state!='deleted' AND e.redacted=0
-      AND NOT EXISTS(SELECT 1 FROM brain_workflow_lessons l WHERE l.procedure_id=o.id)
-      AND NOT EXISTS(SELECT 1 FROM brain_procedures p WHERE p.id=o.id AND p.state!='candidate')
-      GROUP BY o.id ORDER BY recorded_at,o.id LIMIT ?""",(max(1,min(50,limit)),)).fetchall()
+    rows=db.execute("SELECT seq,objective_id FROM brain_workflow_queue ORDER BY seq LIMIT ?",(max(1,min(50,limit)),)).fetchall()
     created=0
-    for goal,at in rows:
+    for seq,goal in rows:
+        db.execute("DELETE FROM brain_workflow_queue WHERE seq=?",(seq,))
+        if has_lesson(db,goal) or db.execute("SELECT 1 FROM brain_procedures WHERE id=? AND state!='candidate'",(goal,)).fetchone():continue
         snapshot=_snapshot(db,goal)
         if not snapshot:continue
         proofs,_=snapshot
+        at=proofs[0]["recorded_at"]
         inserted=db.execute("INSERT OR IGNORE INTO brain_procedures(id,state,updated_at) VALUES(?,'candidate',?)",(goal,at)).rowcount
         db.execute("INSERT INTO brain_workflow_lessons VALUES(?,?,?,?,?)",(goal,goal,proofs[0]["receipt_id"],proofs[0]["criterion"],at))
         _save(db,goal,snapshot)
+        if not inserted:
+            db.execute("UPDATE brain_procedures SET version=version+1,updated_at=? WHERE id=?",(at,goal))
         created+=inserted
     return created
 
