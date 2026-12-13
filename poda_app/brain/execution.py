@@ -83,6 +83,8 @@ def install(db):
     install_progression(db)
     from .outcomes import install as install_outcomes
     install_outcomes(db)
+    from . import consolidation
+    if consolidation.supported(db):consolidation.install_proofs(db)
     db.execute("INSERT OR IGNORE INTO schema_migrations VALUES('single-brain-contract-enforcement-v1',?)",(objectives.now(),))
     # A deleted verifier invalidates completion, not just its display.
     db.execute("""CREATE TRIGGER IF NOT EXISTS brain_verify_receipt_removed BEFORE DELETE ON action_receipts BEGIN

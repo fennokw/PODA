@@ -10,7 +10,7 @@ import re
 import uuid
 
 VERSION="single-brain-learning-v1"
-QUEUE_VERSION="single-brain-sleep-queue-v2"
+QUEUE_VERSION="single-brain-sleep-queue-v3"
 CUE=re.compile(r"^\s*(?:please\s+)?(?:remember (?:that|to|how)|next time\b|from now on\b|always\b|never\b|instead of\b|correction:)",re.I)
 SCHEMA=(
     """CREATE TABLE IF NOT EXISTS brain_sleep_cursor (
@@ -58,11 +58,33 @@ def install(db):
         source_hash TEXT NOT NULL,details_json TEXT NOT NULL)""")
     db.execute("""CREATE TRIGGER IF NOT EXISTS brain_procedure_details_retire AFTER UPDATE OF state ON brain_procedures
         WHEN NEW.state='retired' BEGIN DELETE FROM brain_procedure_details WHERE procedure_id=NEW.id; END""")
+    db.execute("""CREATE TABLE IF NOT EXISTS brain_sleep_edits(
+        event_id TEXT PRIMARY KEY REFERENCES brain_events(id) ON DELETE CASCADE)""")
+    # An explicit edit can be reviewed again; a rejection, deletion or
+    # supersession alone must never re-enqueue a retired procedure.
+    db.execute("DROP TRIGGER IF EXISTS brain_sleep_edit")
+    db.execute("""CREATE TRIGGER brain_sleep_edit AFTER UPDATE OF content ON messages
+        WHEN NEW.content IS NOT OLD.content BEGIN
+        INSERT OR IGNORE INTO brain_sleep_edits(event_id)
+        SELECT id FROM brain_procedures WHERE id=NEW.id AND state!='retired';
+        UPDATE brain_procedures SET state='retired',version=version+1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+        WHERE id=NEW.id AND state!='retired';
+        INSERT OR IGNORE INTO brain_sleep_queue(event_id)
+        SELECT id FROM brain_events WHERE id=NEW.id AND role='user' AND state!='deleted' AND redacted=0; END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS brain_sleep_review_redact AFTER UPDATE OF redacted ON brain_events
+        WHEN NEW.redacted=1 BEGIN
+        DELETE FROM brain_procedure_reviews WHERE procedure_id=NEW.id;
+        DELETE FROM brain_sleep_edits WHERE event_id=NEW.id; END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS brain_sleep_review_forget AFTER UPDATE OF state ON brain_events
+        WHEN NEW.state='deleted' BEGIN
+        DELETE FROM brain_procedure_reviews WHERE procedure_id=NEW.id;
+        DELETE FROM brain_sleep_edits WHERE event_id=NEW.id; END""")
+    # Upgrade without resetting the durable queue or replaying rejected lessons.
     first=bool(db.execute("INSERT OR IGNORE INTO schema_migrations VALUES (?,?)",(QUEUE_VERSION,now())).rowcount)
-    if first:
+    if first and not db.execute("SELECT 1 FROM schema_migrations WHERE version='single-brain-sleep-queue-v2'").fetchone():
         db.execute("""INSERT OR IGNORE INTO brain_sleep_queue(event_id)
             SELECT id FROM brain_events WHERE role='user' AND state!='deleted' AND redacted=0 ORDER BY rowid""")
-    db.execute("INSERT OR IGNORE INTO schema_migrations VALUES (?,?)",(VERSION,now()))
+    db.executemany("INSERT OR IGNORE INTO schema_migrations VALUES (?,?)",[(VERSION,now()),("single-brain-sleep-queue-v2",now())])
     return first
 
 def run_batch(db,limit=100):
@@ -70,13 +92,16 @@ def run_batch(db,limit=100):
     limit=max(1,min(500,limit))
     started=now()
     cursor=db.execute("SELECT last_row FROM brain_sleep_cursor WHERE singleton=1").fetchone()[0]
-    events=db.execute("""SELECT q.seq,e.id,e.role,e.content,e.state FROM brain_sleep_queue q
+    events=db.execute("""SELECT q.seq,e.id,e.role,e.content,e.state,e.redacted FROM brain_sleep_queue q
          JOIN brain_experience_view e ON e.id=q.event_id ORDER BY q.seq LIMIT ?""",(limit,)).fetchall()
     created=0
     for row in events:
         cursor=max(cursor,row[0])
-        if row[2]=="user" and row[4]!="deleted" and row[3] and CUE.search(row[3]):
+        if row[2]=="user" and row[4]!="deleted" and not row[5] and row[3] and CUE.search(row[3]):
             created+=db.execute("INSERT OR IGNORE INTO brain_procedures(id,state,updated_at) VALUES(?,'candidate',?)",(row[1],now())).rowcount
+            created+=db.execute("""UPDATE brain_procedures SET state='candidate',version=version+1,updated_at=?,supersedes=NULL
+                WHERE id=? AND state='retired' AND EXISTS(SELECT 1 FROM brain_sleep_edits WHERE event_id=?)""",(now(),row[1],row[1])).rowcount
+        db.execute("DELETE FROM brain_sleep_edits WHERE event_id=?",(row[1],))
     db.executemany("DELETE FROM brain_sleep_queue WHERE seq=?",[(row[0],) for row in events])
     db.execute("UPDATE brain_sleep_cursor SET last_row=? WHERE singleton=1",(cursor,))
     from . import consolidation
@@ -102,8 +127,10 @@ def status(db):
 
 def details(db,identifier):
     import json
-    row=db.execute("SELECT details_json FROM brain_procedure_details WHERE procedure_id=?",(identifier,)).fetchone()
-    return json.loads(row[0]) if row else None
+    import hashlib
+    row=db.execute("""SELECT d.details_json,d.source_hash,e.content FROM brain_procedure_details d
+        JOIN brain_experience_view e ON e.id=d.procedure_id WHERE d.procedure_id=? AND e.state!='deleted' AND e.redacted=0""",(identifier,)).fetchone()
+    return json.loads(row[0]) if row and row[2] is not None and hashlib.sha256(row[2].encode()).hexdigest()==row[1] else None
 
 def review(db,identifier,version,state,supersedes=None,*,reviewed_details=None,expected_superseded_version=None):
     import hashlib,json
@@ -144,6 +171,9 @@ def review(db,identifier,version,state,supersedes=None,*,reviewed_details=None,e
         result=db.execute("UPDATE brain_procedures SET state='retired',version=version+1,updated_at=? WHERE id=? AND state='approved' AND version=?",(now(),supersedes,prior[0]))
         if result.rowcount!=1:
             raise ValueError("Superseded procedure must be approved")
+        old=db.execute("SELECT content FROM brain_experience_view WHERE id=?",(supersedes,)).fetchone()
+        db.execute("INSERT INTO brain_procedure_reviews VALUES(?,?,?,?,?,?,?,?)",
+            (uuid.uuid4().hex,supersedes,prior[0]+1,"retired",hashlib.sha256((old[0] or "").encode()).hexdigest(),None,now(),json.dumps({"replaced_by":identifier})))
     result=db.execute("UPDATE brain_procedures SET state=?,version=version+1,supersedes=?,updated_at=? WHERE id=? AND version=?",
                       (state,supersedes,now(),identifier,version))
     if result.rowcount!=1:
@@ -153,6 +183,21 @@ def review(db,identifier,version,state,supersedes=None,*,reviewed_details=None,e
     db.execute("INSERT INTO brain_procedure_reviews VALUES(?,?,?,?,?,?,?,?)",
         (uuid.uuid4().hex,identifier,version+1,state,digest,supersedes,now(),payload))
     return version+1
+
+def approved(db,identifier):
+    """One eligibility gate for lexical and associative recall."""
+    from . import consolidation
+    row=db.execute("""SELECT p.id,p.version,e.content,e.occurred_at FROM brain_procedures p
+        JOIN brain_experience_view e ON e.id=p.id WHERE p.id=? AND p.state='approved'
+        AND e.role='user' AND e.state!='deleted' AND e.redacted=0 AND e.content IS NOT NULL""",(identifier,)).fetchone()
+    if not row:return None
+    item=dict(row)
+    item["details"]=details(db,identifier)
+    if db.execute("SELECT 1 FROM brain_procedure_details WHERE procedure_id=?",(identifier,)).fetchone() and not item["details"]:
+        return None
+    item["workflow_evidence"]=consolidation.evidence(db,identifier)
+    if consolidation.has_lesson(db,identifier) and not item["workflow_evidence"]:return None
+    return item
 
 def relevant(db,query):
     # Approved procedures are durable cross-stream knowledge, not archived
@@ -167,12 +212,7 @@ def relevant(db,query):
           FROM brain_experience_fts JOIN brain_procedures p ON p.id=brain_experience_fts.event_id
           JOIN brain_experience_view e ON e.id=p.id WHERE brain_experience_fts MATCH ?
           AND p.state='approved' AND e.state!='deleted' ORDER BY bm25(brain_experience_fts) LIMIT 4""",(expr,))
-    from . import consolidation
-    for p in result:
-        p['workflow_evidence']=consolidation.evidence(db,p['id'])
-        p['details']=details(db,p['id'])
-    result=[p for p in result if not consolidation.has_lesson(db,p['id']) or p['workflow_evidence']]
-    return result
+    return [p for r in result if (p:=approved(db,r["id"])) is not None]
 
 def call(fn,*args,**kwargs):
     from ..runtime.db import connect

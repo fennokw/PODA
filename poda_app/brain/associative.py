@@ -99,7 +99,9 @@ def allowed(db,node,session_id,global_history,excluded):
         return bool(db.execute("""SELECT 1 FROM memory_nodes n LEFT JOIN poda_memory_feedback f ON f.poda_node_id=n.id
            WHERE n.id=? AND n.node_type IN ('memory','surface') AND n.superseded_by IS NULL AND n.valid_until IS NULL
            AND COALESCE(f.assessment,'') NOT IN ('incorrect','outdated')""",(key,)).fetchone())
-    if kind=="procedure":return bool(db.execute("SELECT 1 FROM brain_procedures WHERE id=? AND state='approved'",(key,)).fetchone())
+    if kind=="procedure":
+        from . import learning
+        return learning.approved(db,key) is not None
     if kind=="fact":return bool(db.execute("SELECT 1 FROM current_knowledge_facts WHERE id=?",(key,)).fetchone())
     if kind=="adapter":return bool(db.execute("SELECT 1 FROM brain_adapters WHERE id=? AND state='deployed'",(key,)).fetchone())
     if kind=="region":return bool(db.execute("SELECT 1 FROM brain_regions WHERE id=? AND anchor_id!=''",(key,)).fetchone())

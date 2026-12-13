@@ -167,7 +167,7 @@ class Resolution:
             if lesson.get("details"):item["reviewed_details"]=lesson["details"]
             if lesson.get("workflow_evidence"):
                 w=lesson["workflow_evidence"]
-                item["verified_workflow"]={"criterion":w["criterion"],"receipt":w["verification_receipt_id"],"steps":w["steps"][:8],"fresh_authorization_required":True}
+                item["verified_workflow"]={"criterion":w["criterion"],"receipt":w["verification_receipt_id"],"verification_set":w.get("verifications",[]),"steps":w["steps"][:8],"step_count":len(w["steps"]),"fresh_authorization_required":True}
             entries.append(json.dumps(item,ensure_ascii=False))
         for p in self.objectives[:4]:
             entries.append(json.dumps({"objective_checkpoint":p["id"],"status":p["status"],"goal":p["goal"],"receipts":p["receipts"][:4]},ensure_ascii=False,default=str))
@@ -295,8 +295,8 @@ def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=T
                     row=db.execute('SELECT * FROM brain_experience_view WHERE id=?',(key,)).fetchone()
                     if row and row['content']:evidence.append({**dict(row),'activation':n['score']})
                 if kind=='procedure' and key not in {p['id'] for p in procedures} and len(procedures)<4:
-                    row=db.execute("SELECT p.id,p.version,e.content,e.occurred_at FROM brain_procedures p JOIN brain_experience_view e ON e.id=p.id WHERE p.id=? AND p.state='approved'",(key,)).fetchone()
-                    if row:procedures.append(dict(row))
+                    lesson=learning.approved(db,key)
+                    if lesson:procedures.append(lesson)
     origin=None
     inherited=[]
     if use_memory and not ephemeral and not restricted:
