@@ -96,6 +96,7 @@ def allowed(db,node,session_id,global_history,excluded):
         row=db.execute("SELECT session_id FROM "+table+" WHERE id=?",(key,)).fetchone()
         return bool(row and (global_history or row[0]==session_id))
     if kind=="memory":
+        if _has(db,"brain_inhibited_memory") and db.execute("SELECT 1 FROM brain_inhibited_memory WHERE memory_id=?",(key,)).fetchone():return False
         return bool(db.execute("""SELECT 1 FROM memory_nodes n LEFT JOIN poda_memory_feedback f ON f.poda_node_id=n.id
            WHERE n.id=? AND n.node_type IN ('memory','surface') AND n.superseded_by IS NULL AND n.valid_until IS NULL
            AND COALESCE(f.assessment,'') NOT IN ('incorrect','outdated')""",(key,)).fetchone())

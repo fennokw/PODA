@@ -138,7 +138,10 @@ def recall(query: str, limit: int = 18, conn=None, depth: str = "auto", thinking
         hindsight_tables(conn)
         inactive={r["poda_node_id"] for r in rows(conn,
           "SELECT poda_node_id FROM poda_memory_feedback WHERE assessment IN ('incorrect','outdated')")}
+        from . import learning
+        inactive.update(learning.inactive_memory_ids(conn))
         graph_facts, graph_ms = knowledge.timed_recall(conn, query)
+        graph_facts=[f for f in graph_facts if f.get("memory_id") not in inactive]
         enhanced_ids=recall_node_ids(query) if hindsight_enabled() else []
         from . import memory_index
         from ..brain.context import RECALL_EVIDENCE
@@ -344,7 +347,9 @@ def context_block(recalled: dict[str, Any]) -> str:
 def fallback_context(limit: int = 18) -> str:
     conn = connect()
     try:
-        recent = rows(conn, "SELECT title, node_type, summary, tags_json FROM memory_nodes ORDER BY importance DESC, updated_at DESC LIMIT ?", (limit,))
+        from . import learning
+        inactive=learning.inactive_memory_ids(conn)
+        recent = rows(conn, "SELECT title, node_type, summary, tags_json FROM memory_nodes WHERE id NOT IN (SELECT value FROM json_each(?)) ORDER BY importance DESC, updated_at DESC LIMIT ?", (json.dumps(sorted(inactive)),limit))
     finally:
         conn.close()
     lines = []

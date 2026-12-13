@@ -107,6 +107,9 @@ def test_verified_file_workflow_learns_all_proofs_and_retires_on_secondary_recei
     assert len({x["receipt_id"] for x in evidence["verifications"]})==2
     assert [x["tool"] for x in evidence["steps"]]==["sandbox_write","sandbox_write"]
     assert all(x["review_observation"]["historical_only"] for x in evidence["steps"])
+    assert candidate["candidate_draft"]["steps"].count("sandbox_write")==2
+    assert candidate["candidate_draft"]["verification"].count("sandbox_read")==2
+    assert client.post(f"/brain/learning/procedures/{goal}/review",json={"state":"approved","expected_version":candidate["version"]}).status_code==409
     fields=details(marker+" file creation","Create both named sandbox files, then read both hashes.")
     response=approve(client,goal,fields);assert response.is_success,response.text
     q="Create "+marker+" files"
@@ -136,3 +139,28 @@ def test_sleep_jobs_recover_atomic_work_and_report_deferred_enrichment(client,mo
         assert db.execute("SELECT state FROM brain_sleep_jobs WHERE id='sleep-restart-fixture'").fetchone()[0]=="interrupted"
     assert batch(client)["state"]=="completed"
     assert status(client,key)["state"]=="candidate"
+
+
+def test_retired_lesson_does_not_return_via_derived_memory(client,monkeypatch):
+    from poda_app.brain import regions,retrieval,associative
+    from poda_app.runtime import inference
+    monkeypatch.setattr(regions,"refresh",lambda limit:{"processed":0,"model":"fixture"})
+    def offline(*a,**k):raise RuntimeError("offline fixture")
+    monkeypatch.setattr(inference,"embed",offline)
+    topic="RetiredMemory"+uuid4().hex[:10]
+    source=teach("Remember to use old "+topic+" format.")
+    batch(client)
+    assert approve(client,source,details(topic,"Use old format.")).is_success
+    with closing(connect()) as db,db:
+        old=store.ingest_chat_turn(db,"user","Remember to use old "+topic+" format.",source_message_id=source)
+        other=store.ingest_chat_turn(db,"user","Independent "+topic+" information.")
+        assert old and other
+        assert old not in learning.inactive_memory_ids(db)
+        learning.review(db,source,learning.approved(db,source)["version"],"retired")
+        assert old in learning.inactive_memory_ids(db) and other not in learning.inactive_memory_ids(db)
+        assert not associative.allowed(db,"memory:"+old,None,True,())
+        assert associative.allowed(db,"memory:"+other,None,True,())
+        result=retrieval.recall(topic,limit=100,conn=db,depth="deep")
+        assert old not in {x["id"] for x in result["results"]}
+        assert other in {x["id"] for x in result["results"]}
+        assert db.execute("SELECT content FROM brain_experience_view WHERE id=?",(source,)).fetchone()[0]

@@ -54,7 +54,11 @@ class SleepTests(unittest.TestCase):
         self.assertTrue(execution.finish_verified(self.db,"g"))
         self.assertEqual(consolidation.collect(self.db),1)
         self.assertEqual(len(consolidation.evidence(self.db,"g")["verifications"]),2)
-        learning.review(self.db,"g",1,"approved")
+        with self.assertRaisesRegex(ValueError,"explicitly"):
+            learning.review(self.db,"g",1,"approved")
+        draft=learning.candidate_draft(self.db,"g")
+        self.assertIn("mail_read",draft["verification"])
+        learning.review(self.db,"g",1,"approved",reviewed_details=draft)
         self.db.execute("DELETE FROM brain_readback_proofs WHERE criterion_id='c2' AND receipt_id='r'")
         self.assertIsNone(learning.approved(self.db,"g"))
         self.assertEqual(self.db.execute("SELECT state FROM brain_procedures WHERE id='g'").fetchone()[0],"retired")

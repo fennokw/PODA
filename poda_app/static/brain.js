@@ -189,7 +189,7 @@
           if(p.state==='candidate'){
             for(const key of ['scope','prerequisites','steps','expected_effect','verification','failure_modes']){
               fields[key]=el('textarea',{class:'input','aria-label':key,placeholder:key.replaceAll('_',' ')});
-              if(key==='steps')fields[key].value=p.content;
+              fields[key].value=p.candidate_draft?.[key]||(key==='steps'?p.content:'');
             }
           }
           for(const state of p.state==='candidate'?['approved','retired']:p.state==='approved'?['retired']:[]){

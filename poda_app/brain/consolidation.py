@@ -104,8 +104,10 @@ def supported(db):
 def _snapshot(db,goal):
     if not _has(db,"brain_terminal_proofs","brain_readback_proofs","brain_dispatch_contracts"):return None
     o=db.execute("SELECT state,version FROM brain_objectives WHERE id=?",(goal,)).fetchone()
-    source=db.execute("SELECT role,state,redacted FROM brain_experience_view WHERE id=?",(goal,)).fetchone()
+    source=db.execute("SELECT role,state,redacted,content FROM brain_experience_view WHERE id=?",(goal,)).fetchone()
     if not o or o[0]!="completed" or not source or source[0]!="user" or source[1]=="deleted" or source[2]:return None
+    from ..security.redact import redact_text
+    if not source[3] or redact_text(source[3])!=source[3]:return None
     proofs=query_rows(db,"""SELECT v.receipt_id,v.criterion,v.recorded_at,r.tool,r.outcome,r.verification,
         d.state AS dispatch_state,d.mutating,d.objective_id AS dispatch_goal
         FROM brain_goal_verifications v JOIN action_receipts r ON r.id=v.receipt_id

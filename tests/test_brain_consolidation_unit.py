@@ -31,7 +31,11 @@ class ConsolidationTests(unittest.TestCase):
         self.assertEqual(consolidation.collect(db),1)
         self.assertEqual(consolidation.collect(db),0)
         self.assertEqual(learning.relevant(db,"song"),[])
-        learning.review(db,"g",1,"approved")
+        with self.assertRaisesRegex(ValueError,"explicitly"):
+            learning.review(db,"g",1,"approved")
+        draft=learning.candidate_draft(db,"g")
+        self.assertIn("desktop_native_virtualdj_verify",draft["verification"])
+        learning.review(db,"g",1,"approved",reviewed_details=draft)
         self.assertEqual(learning.relevant(db,"song")[0]["workflow_evidence"]["verification_receipt_id"],"r")
         db.execute("DELETE FROM action_receipts WHERE id='r'")
         self.assertEqual(db.execute("SELECT state FROM brain_procedures WHERE id='g'").fetchone()[0],"retired")
