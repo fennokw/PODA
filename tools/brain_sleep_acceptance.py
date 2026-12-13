@@ -78,6 +78,46 @@ def verified_workflow():
         learning.review(conn,goal,version(conn,goal),"approved",reviewed_details=fields("Qorvex manifest creation","Write the exact marker QORVEX7, then read and verify the file."))
     return goal,lesson
 
+def planner_reuse(source,report):
+    """Exercise the production planner on a fresh synthetic sandbox target."""
+    from poda_app.brain import context,objectives,execution,routing
+    from poda_app.agent import orchestrator,sandbox_files
+    from poda_app.runtime import db
+    sid="fixture-new-manifest"
+    name="qorvex-reuse-fixture.txt"
+    request="Create a PODA Sandbox text file named "+name+" containing only the marker from the approved Qorvex manifest creation procedure, with no trailing newline."
+    event=teach(request,sid)
+    assert objectives.call(objectives.begin,event,sid)==event
+    r=context.resolve(request,request,sid,request_id=event,classify=False)
+    assert source in r.trace()["procedure_ids"] and not r.selected_objective_ids and not r.unresolved_references
+    r.objective_id=event
+    r.operation_mode="mutate"
+    r.artifact_name=name
+    routing.decide(r,request,sandbox_target=True)
+    expected=b"QORVEX7"
+    assert not (sandbox_files.root()/name).exists()
+    plan=orchestrator.plan(request,{},r.prompt(3500),session_id=sid,profile_model=MODEL,
+        allowed_tools={"sandbox_write"},require_tool_attempt=True,brain_resolution=r)
+    assert plan["proposal_id"] and plan["model"]==MODEL,plan
+    assert not (sandbox_files.root()/name).exists()
+    assert len(plan["steps"])==1 and plan["steps"][0]["tool"]=="sandbox_write",plan
+    args=plan["steps"][0]["args"]
+    assert args["path"]==name and args["content"].encode()==expected,plan
+    assert orchestrator.approve(plan["proposal_id"])["status"]=="executed"
+    assert sandbox_files.read_bytes(name)==expected
+    assert sandbox_files.read_bytes("qorvex-manifest.txt")==expected+b"\n"
+    with closing(db.connect()) as conn:
+        v=conn.execute("SELECT version FROM brain_objectives WHERE id=?",(event,)).fetchone()[0]
+    objectives.call(execution.add_criterion,event,v,"sandbox_read",{"path":name},"sha256",hashlib.sha256(expected).hexdigest())
+    with closing(db.connect()) as conn:
+        v=conn.execute("SELECT version FROM brain_objectives WHERE id=?",(event,)).fetchone()[0]
+    v=objectives.call(execution.seal,event,v,True)
+    result=execution.verify_objective(event,v,True)
+    assert result["completed"],result
+    report["planner_reuse"]={"source":source,"fresh_objective":event,"model":plan["model"],
+        "target":name,"fresh_review":True,"source_unchanged":True,"readback_verified":True}
+
+
 def qualify(report):
     from poda_app.runtime import db,inference,config
     from poda_app.brain import learning,experiences
@@ -131,6 +171,7 @@ def qualify(report):
     r=model_answer(q2,"fixture-reuse-verified","QORVEX7",report)
     assert goal in r.trace()["procedure_ids"] and not r.selected_objective_ids
     assert "fresh_authorization_required" in r.prompt()
+    planner_reuse(goal,report)
     with closing(db.connect()) as conn,conn:
         conn.execute("DELETE FROM action_receipts WHERE id=?",(lesson["verifications"][0]["receipt_id"],))
         assert learning.approved(conn,goal) is None
