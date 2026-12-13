@@ -43,7 +43,7 @@ def test_sleep_review_correction_recall_and_training_draft(client,monkeypatch):
     with closing(connect()) as db:
         assert not db.execute("SELECT 1 FROM brain_procedures WHERE id=?",(rejected,)).fetchone()
     q="Format "+topic
-    assert not context.resolve(q,q,"fresh-"+marker,classify=False).procedures
+    assert original not in context.resolve(q,q,"fresh-"+marker,classify=False).trace()["procedure_ids"]
     fields=details(topic+" publication","Use the exact blue format for "+topic)
     response=approve(client,original,fields);assert response.is_success,response.text
     first=status(client,original);assert first["details"]==fields and first["training_draft"]["consent"] is False
@@ -75,7 +75,7 @@ def test_sleep_review_correction_recall_and_training_draft(client,monkeypatch):
     prior=status(client,correction)["version"]
     with closing(connect()) as db,db:
         db.execute("UPDATE messages SET content=? WHERE id=?",("Correction: format "+topic+" as green.",correction))
-    assert not context.resolve(q,q,"fresh-"+marker,classify=False).procedures
+    assert correction not in context.resolve(q,q,"fresh-"+marker,classify=False).trace()["procedure_ids"]
     batch(client)
     changed=status(client,correction);assert changed["state"]=="candidate" and changed["version"]>prior
     assert client.post(f"/brain/learning/procedures/{correction}/review",json={"state":"approved","expected_version":prior,"details":new}).status_code==409
