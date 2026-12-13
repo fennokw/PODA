@@ -156,6 +156,15 @@ def test_retired_lesson_does_not_return_via_derived_memory(client,monkeypatch):
         other=store.ingest_chat_turn(db,"user","Independent "+topic+" information.")
         assert old and other
         assert old not in learning.inactive_memory_ids(db)
+        new_text="Correction: use new "+topic+" format."
+        db.execute("UPDATE messages SET content=? WHERE id=?",(new_text,source))
+        learning.run_batch(db,500)
+        candidate=db.execute("SELECT state,version FROM brain_procedures WHERE id=?",(source,)).fetchone()
+        assert candidate[0]=="candidate"
+        learning.review(db,source,candidate[1],"approved",reviewed_details=details(topic,"Use new format."))
+        assert old in learning.inactive_memory_ids(db)
+        assert old not in {x["id"] for x in retrieval.recall(topic,limit=100,conn=db,depth="deep")["results"]}
+        assert learning.approved(db,source)["content"]==new_text
         learning.review(db,source,learning.approved(db,source)["version"],"retired")
         assert old in learning.inactive_memory_ids(db) and other not in learning.inactive_memory_ids(db)
         assert not associative.allowed(db,"memory:"+old,None,True,())

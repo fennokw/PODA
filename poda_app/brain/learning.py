@@ -16,7 +16,7 @@ VERSION="single-brain-learning-v1"
 QUEUE_VERSION="single-brain-sleep-queue-v3"
 JOB_VERSION="single-brain-sleep-jobs-v1"
 RECALL_VERSION="single-brain-procedure-recall-v1"
-INHIBITION_VERSION="single-brain-procedure-inhibition-v1"
+INHIBITION_VERSION="single-brain-procedure-inhibition-v2"
 CUE=re.compile(r"^\s*(?:please\s+)?(?:remember (?:that|to|how)|next time\b|from now on\b|always\b|never\b|instead of\b|correction:)",re.I)
 SCHEMA=(
     """CREATE TABLE IF NOT EXISTS brain_sleep_cursor (
@@ -120,13 +120,31 @@ def install_inhibition(db):
     """Exclude known obsolete lesson derivatives without erasing history."""
     cols={r[1] for r in db.execute("PRAGMA table_info(memory_nodes)")}
     if not {"id","source_message_id","response_message_id"}.issubset(cols):return
+    db.execute("""CREATE TABLE IF NOT EXISTS brain_procedure_source_edits(
+        event_id TEXT PRIMARY KEY REFERENCES brain_events(id) ON DELETE CASCADE, edited_at TEXT NOT NULL)""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS brain_procedure_source_changed AFTER UPDATE OF content ON messages
+        WHEN OLD.content IS NOT NEW.content AND EXISTS(SELECT 1 FROM brain_procedures WHERE id=NEW.id)
+        BEGIN INSERT OR REPLACE INTO brain_procedure_source_edits VALUES(NEW.id,strftime('%Y-%m-%dT%H:%M:%fZ','now')); END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS brain_procedure_source_edit_forget AFTER UPDATE OF state ON brain_events
+        WHEN NEW.state='deleted' BEGIN DELETE FROM brain_procedure_source_edits WHERE event_id=NEW.id; END""")
     if db.execute("SELECT 1 FROM schema_migrations WHERE version=?",(INHIBITION_VERSION,)).fetchone():return
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_event_versions'").fetchone():
+        db.execute("""INSERT OR IGNORE INTO brain_procedure_source_edits
+            SELECT p.id,MAX(v.recorded_at) FROM brain_procedures p JOIN brain_event_versions v ON v.event_id=p.id GROUP BY p.id""")
     parts=["SELECT n.id AS memory_id FROM memory_nodes n JOIN obsolete p ON n.source_message_id=p.id",
            "SELECT n.id AS memory_id FROM memory_nodes n JOIN obsolete p ON n.response_message_id=p.id"]
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='session_summaries'").fetchone():
         parts.append("SELECT s.node_id AS memory_id FROM session_summaries s JOIN json_each(s.source_message_ids_json) j JOIN obsolete p ON p.id=j.value WHERE s.node_id IS NOT NULL")
+    # A newly approved revision must not revive text cached before its edit.
+    # Paired exchanges retain their user half separately; compare that half.
+    if "content" in cols:
+        body="COALESCE(NULLIF(n.user_text,''),n.content,'')" if "user_text" in cols else "COALESCE(n.content,'')"
+        parts.append("SELECT n.id AS memory_id FROM brain_procedure_source_edits v JOIN brain_procedures p ON p.id=v.event_id JOIN memory_nodes n ON n.source_message_id=p.id JOIN brain_experience_view e ON e.id=p.id WHERE p.state='approved' AND trim("+body+")!=substr(trim(e.content),1,12000)")
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='session_summaries'").fetchone():
+        parts.append("SELECT s.node_id AS memory_id FROM session_summaries s JOIN json_each(s.source_message_ids_json) j JOIN brain_procedure_source_edits v ON v.event_id=j.value WHERE s.node_id IS NOT NULL AND julianday(s.created_at)<=julianday(v.edited_at)")
     surfaces=" UNION SELECT n.surface_id FROM memory_nodes n JOIN direct d ON d.memory_id=n.id WHERE n.surface_id IS NOT NULL" if "surface_id" in cols else ""
-    db.execute("CREATE VIEW IF NOT EXISTS brain_inhibited_memory AS WITH obsolete AS (SELECT p.id FROM brain_procedures p WHERE p.state='retired' OR (p.state='candidate' AND EXISTS(SELECT 1 FROM brain_procedure_reviews r WHERE r.procedure_id=p.id AND r.state='approved'))), direct AS ("+" UNION ".join(parts)+") SELECT memory_id FROM direct"+surfaces)
+    db.execute("DROP VIEW IF EXISTS brain_inhibited_memory")
+    db.execute("CREATE VIEW brain_inhibited_memory AS WITH obsolete AS (SELECT p.id FROM brain_procedures p WHERE p.state='retired' OR (p.state='candidate' AND EXISTS(SELECT 1 FROM brain_procedure_reviews r WHERE r.procedure_id=p.id AND r.state='approved'))), direct AS ("+" UNION ".join(parts)+") SELECT memory_id FROM direct"+surfaces)
     db.execute("CREATE INDEX IF NOT EXISTS brain_memory_response ON memory_nodes(response_message_id)")
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='view' AND name='current_knowledge_facts'").fetchone():
         db.execute("DROP VIEW current_knowledge_facts")
@@ -134,7 +152,7 @@ def install_inhibition(db):
             JOIN memory_nodes m ON m.id=f.memory_id LEFT JOIN poda_memory_feedback q ON q.poda_node_id=m.id
             WHERE m.superseded_by IS NULL AND m.valid_until IS NULL AND COALESCE(q.assessment,'') NOT IN ('incorrect','outdated')
             AND NOT EXISTS(SELECT 1 FROM brain_inhibited_memory b WHERE b.memory_id=m.id)""")
-    db.execute("INSERT OR IGNORE INTO schema_migrations VALUES (?,?)",(INHIBITION_VERSION,now()))
+    db.executemany("INSERT OR IGNORE INTO schema_migrations VALUES (?,?)",[(INHIBITION_VERSION,now()),("single-brain-procedure-inhibition-v1",now())])
 
 def inactive_memory_ids(db):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_inhibited_memory'").fetchone():return set()
