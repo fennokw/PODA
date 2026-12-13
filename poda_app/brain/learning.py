@@ -15,6 +15,7 @@ _SLEEP_LOCK=Lock()
 VERSION="single-brain-learning-v1"
 QUEUE_VERSION="single-brain-sleep-queue-v3"
 JOB_VERSION="single-brain-sleep-jobs-v1"
+RECALL_VERSION="single-brain-procedure-recall-v1"
 CUE=re.compile(r"^\s*(?:please\s+)?(?:remember (?:that|to|how)|next time\b|from now on\b|always\b|never\b|instead of\b|correction:)",re.I)
 SCHEMA=(
     """CREATE TABLE IF NOT EXISTS brain_sleep_cursor (
@@ -64,6 +65,24 @@ def install(db):
     db.execute("""CREATE TABLE IF NOT EXISTS brain_procedure_details(
         procedure_id TEXT PRIMARY KEY REFERENCES brain_procedures(id) ON DELETE CASCADE,
         source_hash TEXT NOT NULL,details_json TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS brain_procedure_fts_keys(
+        search_id INTEGER PRIMARY KEY,procedure_id TEXT UNIQUE NOT NULL REFERENCES brain_procedures(id) ON DELETE CASCADE)""")
+    db.execute("""CREATE VIRTUAL TABLE IF NOT EXISTS brain_procedure_fts USING fts5(procedure_id UNINDEXED,body)""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS brain_procedure_fts_insert AFTER INSERT ON brain_procedure_details BEGIN
+        INSERT OR IGNORE INTO brain_procedure_fts_keys(procedure_id) VALUES(NEW.procedure_id);
+        DELETE FROM brain_procedure_fts WHERE rowid=(SELECT search_id FROM brain_procedure_fts_keys WHERE procedure_id=NEW.procedure_id);
+        INSERT INTO brain_procedure_fts(rowid,procedure_id,body)
+        SELECT search_id,NEW.procedure_id,NEW.details_json FROM brain_procedure_fts_keys WHERE procedure_id=NEW.procedure_id; END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS brain_procedure_fts_delete BEFORE DELETE ON brain_procedure_details BEGIN
+        DELETE FROM brain_procedure_fts WHERE rowid=(SELECT search_id FROM brain_procedure_fts_keys WHERE procedure_id=OLD.procedure_id); END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS brain_procedure_fts_purge BEFORE DELETE ON brain_procedures BEGIN
+        DELETE FROM brain_procedure_fts WHERE rowid=(SELECT search_id FROM brain_procedure_fts_keys WHERE procedure_id=OLD.id); END""")
+    if not db.execute("SELECT 1 FROM schema_migrations WHERE version=?",(RECALL_VERSION,)).fetchone():
+        db.execute("DELETE FROM brain_procedure_fts")
+        db.execute("INSERT OR IGNORE INTO brain_procedure_fts_keys(procedure_id) SELECT procedure_id FROM brain_procedure_details")
+        db.execute("""INSERT INTO brain_procedure_fts(rowid,procedure_id,body)
+            SELECT k.search_id,d.procedure_id,d.details_json FROM brain_procedure_fts_keys k JOIN brain_procedure_details d ON d.procedure_id=k.procedure_id""")
+        db.execute("INSERT INTO schema_migrations VALUES (?,?)",(RECALL_VERSION,now()))
     db.execute("""CREATE TRIGGER IF NOT EXISTS brain_procedure_details_retire AFTER UPDATE OF state ON brain_procedures
         WHEN NEW.state='retired' BEGIN DELETE FROM brain_procedure_details WHERE procedure_id=NEW.id; END""")
     db.execute("""CREATE TABLE IF NOT EXISTS brain_sleep_edits(
@@ -136,6 +155,7 @@ def status(db):
         p["details"]=details(db,p["id"])
         p["reviews"]=query_rows(db,"SELECT revision,state,source_hash,supersedes,recorded_at FROM brain_procedure_reviews WHERE procedure_id=? ORDER BY revision DESC LIMIT 20",(p["id"],))
         p["workflow_evidence"]=consolidation.evidence(db,p["id"])
+        p["training_draft"]=training_draft(db,p["id"])
     return result
 
 def details(db,identifier):
@@ -144,6 +164,19 @@ def details(db,identifier):
     row=db.execute("""SELECT d.details_json,d.source_hash,e.content FROM brain_procedure_details d
         JOIN brain_experience_view e ON e.id=d.procedure_id WHERE d.procedure_id=? AND e.state!='deleted' AND e.redacted=0""",(identifier,)).fetchone()
     return json.loads(row[0]) if row and row[2] is not None and hashlib.sha256(row[2].encode()).hexdigest()==row[1] else None
+
+def training_draft(db,identifier):
+    """A reviewable suggestion, derived from an approved source. This is
+    not a dataset entry, consent or automatic training."""
+    lesson=approved(db,identifier)
+    if not lesson or not lesson["details"]:return None
+    from ..security.redact import redact_text
+    fields=lesson["details"]
+    inp="Describe the reviewed procedure for: "+fields["scope"]
+    target="; ".join(fields[k] for k in ("prerequisites","steps","expected_effect","verification","failure_modes"))
+    if len(inp)>1200 or len(target)>1200 or redact_text(inp)!=inp or redact_text(target)!=target:return None
+    return {"procedure_id":identifier,"procedure_version":lesson["version"],"input":inp,"target":target,"consent":False,
+            "source_ids":[identifier]+[v["receipt_id"] for v in (lesson["workflow_evidence"] or {}).get("verifications",[])]}
 
 def review(db,identifier,version,state,supersedes=None,*,reviewed_details=None,expected_superseded_version=None):
     import hashlib,json
@@ -167,6 +200,10 @@ def review(db,identifier,version,state,supersedes=None,*,reviewed_details=None,e
             "steps":source[0][:2000],"expected_effect":"As explicitly requested in source",
             "verification":"Inspect the actual result; do not infer success",
             "failure_modes":"Unknown or changed conditions require clarification"}
+    if reviewed_details:
+        from ..security.redact import redact_text
+        if any(redact_text(v)!=v for v in reviewed_details.values()):
+            raise ValueError("Remove recognized secrets from procedure review")
     payload=json.dumps(reviewed_details or {},ensure_ascii=False)
     if state not in {"approved","retired"}:
         raise ValueError("Invalid procedure state")
@@ -175,6 +212,15 @@ def review(db,identifier,version,state,supersedes=None,*,reviewed_details=None,e
         raise KeyError("Procedure not found")
     if row[1]!=version or row[0]=="retired" or row[0]==state:
         raise ValueError("Procedure revision changed or transition unavailable")
+    if state=="approved" and reviewed_details and reviewed_details["scope"]!="Only the applicable situation described by the source":
+        # Same exact reviewed scope with different directions needs a
+        # deliberate correction or a more precise scope, not silent overlap.
+        for prior in db.execute("""SELECT d.procedure_id,d.details_json FROM brain_procedure_details d JOIN brain_procedures p
+            ON p.id=d.procedure_id WHERE p.state='approved' AND p.id!=?""",(identifier,)):
+            old=json.loads(prior[1])
+            norm=lambda x:" ".join(x.casefold().split())
+            if norm(old["scope"])==norm(reviewed_details["scope"]) and norm(old["steps"])!=norm(reviewed_details["steps"]) and prior[0]!=supersedes:
+                raise ValueError("Conflicting reviewed procedure for the same scope; select the superseded revision or narrow the scope")
     if supersedes:
         if state!="approved" or supersedes==identifier:
             raise ValueError("Invalid supersession")
@@ -225,7 +271,11 @@ def relevant(db,query):
           FROM brain_experience_fts JOIN brain_procedures p ON p.id=brain_experience_fts.event_id
           JOIN brain_experience_view e ON e.id=p.id WHERE brain_experience_fts MATCH ?
           AND p.state='approved' AND e.state!='deleted' ORDER BY bm25(brain_experience_fts) LIMIT 4""",(expr,))
-    return [p for r in result if (p:=approved(db,r["id"])) is not None]
+    matches=query_rows(db,"""SELECT procedure_id AS id FROM brain_procedure_fts
+        JOIN brain_procedures p ON p.id=brain_procedure_fts.procedure_id
+        WHERE brain_procedure_fts MATCH ? AND p.state='approved' ORDER BY bm25(brain_procedure_fts) LIMIT 8""",(expr,))
+    candidates=list(dict.fromkeys([r["id"] for r in matches+result]))
+    return [p for key in candidates if (p:=approved(db,key)) is not None][:4]
 
 def call(fn,*args,**kwargs):
     from ..runtime.db import connect

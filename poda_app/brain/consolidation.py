@@ -112,9 +112,19 @@ def _snapshot(db,goal):
         LEFT JOIN brain_dispatch_contracts d ON d.receipt_id=r.id
         WHERE v.objective_id=? ORDER BY v.recorded_at,v.receipt_id LIMIT 21""",(goal,))
     if not proofs or len(proofs)>20:return None
-    from . import outcomes
-    criteria=query_rows(db,"SELECT * FROM brain_objective_criteria WHERE objective_id=? ORDER BY id",(goal,))
-    if criteria and {c["id"] for c in criteria}!={p["criterion"][9:] for p in proofs if p["criterion"].startswith("readback:")}:return None
+    from . import outcomes,execution
+    criteria=query_rows(db,"SELECT * FROM brain_objective_criteria WHERE objective_id=? ORDER BY id LIMIT 21",(goal,))
+    if len(criteria)>20:return None
+    if criteria:
+        if {c["receipt_id"] for c in criteria}!={p["receipt_id"] for p in proofs}:return None
+        expanded=[]
+        for p in proofs:
+            group=[c for c in criteria if c["receipt_id"]==p["receipt_id"]]
+            if p["criterion"] not in {"readback:"+c["id"] for c in group}:return None
+            for c in sorted(group,key=lambda c:("readback:"+c["id"]!=p["criterion"],c["id"])):
+                expanded.append({**p,"criterion":"readback:"+c["id"]})
+        proofs=expanded
+    batches=set()
     # Do not associate an old outcome with an edited request. Archived,
     # redacted or deleted source versions are never reconstructed here.
     if _has(db,"brain_event_versions") and db.execute("""SELECT 1 FROM brain_event_versions
@@ -125,15 +135,23 @@ def _snapshot(db,goal):
         if criterion.startswith("readback:"):
             cid=criterion[9:]
             c=next((c for c in criteria if c["id"]==cid and c["receipt_id"]==p["receipt_id"]),None)
-            match=db.execute("""SELECT comparison_hash,objective_version,matched FROM brain_readback_proofs
+            match=db.execute("""SELECT comparison_hash,objective_version,matched,batch_id FROM brain_readback_proofs
                 WHERE criterion_id=? AND receipt_id=?""",(cid,p["receipt_id"])).fetchone()
-            if not c or not match or not match[2] or match[1]!=o[1]-1:return None
-            if match[0]!=outcomes.criterion_hash(c["tool"],json.loads(c["args_json"]),c["field"],json.loads(c["expected_json"])):return None
+            if not c or not match or not match[2] or match[1]!=o[1]-1 or p["tool"]!=c["tool"]:return None
+            args=json.loads(c["args_json"])
+            if match[0]!=outcomes.criterion_hash(c["tool"],args,c["field"],json.loads(c["expected_json"])):return None
+            binding=db.execute("""SELECT d.args_hash,v.objective_version FROM brain_dispatch_contracts d
+                JOIN brain_dispatch_revisions v ON v.receipt_id=d.receipt_id WHERE d.receipt_id=?""",(p["receipt_id"],)).fetchone()
+            if not binding or binding[0]!=execution.args_hash(args) or binding[1]!=match[1]:return None
+            batches.add(match[3])
         else:
             if criteria:return None
+            from ..agent.verification_capabilities import terminal_tool
+            if p["tool"]!=terminal_tool(criterion):return None
             match=db.execute("SELECT comparison_hash FROM brain_terminal_proofs WHERE receipt_id=? AND criterion=?",(p["receipt_id"],criterion)).fetchone()
             if not match:return None
         p["proof_hash"]=match[0]
+    if len(criteria)>1 and (len(batches)!=1 or None in batches):return None
     steps=query_rows(db,"""SELECT s.tool,s.state,s.receipt_id,r.outcome,d.state AS dispatch_state,d.objective_id AS dispatch_goal
         FROM brain_steps s JOIN agent_proposals p ON p.id=s.proposal_id
         LEFT JOIN action_receipts r ON r.id=s.receipt_id
@@ -185,4 +203,14 @@ def evidence(db,procedure_id):
     if recorded!=expected:return None
     lesson["verifications"]=[r for r in recorded if r["kind"]=="verification"]
     lesson["steps"]=[{"tool":r["tool"],"receipt_id":r["receipt_id"],"state":"observed"} for r in recorded if r["kind"]=="step"]
+    # Full profiles retain redacted argument data; tiny unit fixtures have
+    # only the receipt identity. This is review evidence, never dispatch data.
+    if "args_json" in {r[1] for r in db.execute("PRAGMA table_info(action_receipts)")}:
+        from ..security.redact import redact_obj,redact_text
+        for item in lesson["steps"]+lesson["verifications"]:
+            row=db.execute("SELECT args_json,verification FROM action_receipts WHERE id=?",(item["receipt_id"],)).fetchone()
+            try:args=redact_obj(json.loads(row[0] or "{}"))
+            except (ValueError,TypeError):args={}
+            item["review_observation"]={"argument_names":sorted(args)[:32] if isinstance(args,dict) else [],
+                "verification":redact_text(row[1] or "")[:500],"historical_only":True}
     return lesson

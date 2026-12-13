@@ -186,7 +186,11 @@ class Resolution:
                 represented.add(row["id"])
         for r in self.evidence:
             if r["id"] in represented:continue
-            entries.append(json.dumps({"event":r["id"],"at":r["occurred_at"],"role":r["role"],"stream":r.get("stream_id"),"sequence":r.get("sequence_no"),"historical_revision":r.get("historical_revision"),"text":r["content"][:650]},ensure_ascii=False,default=str))
+            if r.get("procedure_state")=="retired" and not self.time_scope:
+                entries.append(json.dumps({"event":r["id"],"at":r["occurred_at"],"procedure_state":"retired","rule":"Obsolete lesson. Do not apply as a current procedure."},ensure_ascii=False))
+                represented.add(r["id"])
+                continue
+            entries.append(json.dumps({"event":r["id"],"at":r["occurred_at"],"role":r["role"],"stream":r.get("stream_id"),"sequence":r.get("sequence_no"),"historical_revision":r.get("historical_revision"),"procedure_state":r.get("procedure_state"),"text":r["content"][:650]},ensure_ascii=False,default=str))
             represented.add(r["id"])
         if recalled and not (self.time_scope or self.temporal_error):
             for f in recalled.get("knowledge_facts",[])[:12]:
@@ -298,6 +302,10 @@ def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=T
                 if kind=='procedure' and key not in {p['id'] for p in procedures} and len(procedures)<4:
                     lesson=learning.approved(db,key)
                     if lesson:procedures.append(lesson)
+    if evidence and db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_procedures'").fetchone():
+        for row in evidence:
+            state=db.execute("SELECT state FROM brain_procedures WHERE id=?",(row["id"],)).fetchone()
+            if state:row["procedure_state"]=state[0]
     origin=None
     inherited=[]
     if use_memory and not ephemeral and not restricted:
