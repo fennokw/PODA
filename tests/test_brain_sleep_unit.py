@@ -62,3 +62,52 @@ class SleepTests(unittest.TestCase):
         self.db.execute("DELETE FROM brain_readback_proofs WHERE criterion_id='c2' AND receipt_id='r'")
         self.assertIsNone(learning.approved(self.db,"g"))
         self.assertEqual(self.db.execute("SELECT state FROM brain_procedures WHERE id='g'").fetchone()[0],"retired")
+
+    def test_dated_review_is_exact_and_retired_method_is_not_active(self):
+        from datetime import datetime,timezone
+        def fields(scope,steps):
+            return dict(scope=scope,prerequisites="Inspect the current target.",steps=steps,expected_effect="Exact output.",verification="Read the result.",failure_modes="Stop on changed conditions.")
+        self.f.msg("a","Remember to use the Amberstone export method.",at="2026-12-08T12:00:00Z")
+        self.f.msg("other","Remember to use the unrelated cooking workflow.",session="else",at="2026-12-09T12:00:00Z")
+        learning.run_batch(self.db)
+        old=fields("Amberstone export","Use blue marker.")
+        learning.review(self.db,"a",1,"approved",reviewed_details=old)
+        self.db.execute("UPDATE brain_procedure_reviews SET recorded_at='2026-12-08T12:30:00Z' WHERE procedure_id='a'")
+        learning.review(self.db,"other",1,"approved",reviewed_details=fields("Cooking","Bake bread."))
+        now=datetime(2026,12,13,tzinfo=timezone.utc)
+        q="Use the Amberstone export method from last Tuesday."
+        r=context.resolve_db(self.db,q,q,"fresh",now=now,zone="UTC")
+        self.assertEqual(r.trace()["procedure_ids"],["a"])
+        self.assertEqual(r.dated_procedures[0]["version"],2)
+        self.assertIn("Use blue marker.",r.prompt())
+        self.assertFalse(r.unresolved_references)
+        self.f.msg("b","Correction: use the Amberstone export method with orange marker.",at="2026-12-10T12:00:00Z")
+        learning.run_batch(self.db)
+        learning.review(self.db,"b",1,"approved",supersedes="a",expected_superseded_version=2,reviewed_details=fields("Amberstone export","Use orange marker."))
+        r=context.resolve_db(self.db,q,q,"fresh",now=now,zone="UTC")
+        self.assertEqual(r.trace()["procedure_ids"],[])
+        self.assertFalse(r.dated_procedures[0]["currently_eligible"])
+        self.assertTrue(r.unresolved_references)
+        self.assertIn("historical_only",r.prompt())
+        self.assertNotIn("Use orange marker.",r.prompt())
+        hist="What was the Amberstone export method as of 2026-12-08?"
+        r=context.resolve_db(self.db,hist,hist,"fresh",now=now,zone="UTC")
+        self.assertEqual(r.trace()["procedure_ids"],[])
+        self.assertEqual([x["id"] for x in r.dated_procedures],["a"])
+        self.assertIn("Use blue marker.",r.prompt())
+        self.assertEqual(context.resolve_db(self.db,q,q,"fresh",now=now,zone="UTC",use_memory=False).dated_procedures,[])
+        experiences.forget(self.db,"a")
+        self.assertEqual(context.resolve_db(self.db,q,q,"fresh",now=now,zone="UTC").dated_procedures,[])
+
+    def test_dated_review_ambiguity_does_not_activate_a_method(self):
+        from datetime import datetime,timezone
+        self.f.msg("a","Remember to use the copper export method.",at="2026-12-08T12:00:00Z")
+        self.f.msg("b","Remember to use the silver export method.",at="2026-12-08T13:00:00Z")
+        learning.run_batch(self.db)
+        learning.review(self.db,"a",1,"approved")
+        learning.review(self.db,"b",1,"approved")
+        q="Use the export method from last Tuesday."
+        r=context.resolve_db(self.db,q,q,"fresh",now=datetime(2026,12,13,tzinfo=timezone.utc),zone="UTC")
+        self.assertEqual(r.trace()["procedure_ids"],[])
+        self.assertEqual({x["id"] for x in r.dated_procedures},{"a","b"})
+        self.assertTrue(r.unresolved_references)

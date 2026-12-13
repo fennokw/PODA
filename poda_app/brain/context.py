@@ -112,6 +112,7 @@ class Resolution:
     temporal_anchor_sequence: int | None = None
     branch_origin: dict | None = None
     branch_evidence: list = field(default_factory=list)
+    dated_procedures: list = field(default_factory=list)
 
     def recall(self, provider, limit=12, **options):
         """Use this resolution's exact evidence as semantic activation seeds.
@@ -139,7 +140,7 @@ class Resolution:
                 "active_objective_id":self.objective_id,"operation_mode":self.operation_mode,"resolved_intent":self.resolved_intent,
                 "referents":self.referents,"selected_objective_ids":self.selected_objective_ids,"constraints":self.constraints,
                 "unresolved_references":self.unresolved_references,"routing_hint":self.routing_hint,"target_label":self.target_label,"target_bundle":self.target_bundle,"refresh_only":self.refresh_only,
-                "procedure_ids":[p["id"] for p in self.procedures or []],"activated_nodes":self.activated_nodes,
+                "procedure_ids":[p["id"] for p in self.procedures or []],"dated_procedure_reviews":[{k:p[k] for k in ("id","version","occurred_at","reviewed_at","currently_eligible")} for p in self.dated_procedures],"activated_nodes":self.activated_nodes,
                 "active_adapter":self.active_adapter,"prompt_budget":self.prompt_budget,"goal_policy":self.goal_policy,
                 "reference_sources":[{"source":r["source"],"id":r["id"]} for r in self.references],
                 "route":vars(self.route) if self.route else None,"model_profile":self.model_profile,
@@ -170,6 +171,14 @@ class Resolution:
                 w=lesson["workflow_evidence"]
                 item["verified_workflow"]={"criterion":w["criterion"],"receipt":w["verification_receipt_id"],"verification_set":[[v["criterion"],v["receipt_id"]] for v in w.get("verifications",[])],"steps":[[s["tool"],s["receipt_id"]] for s in w["steps"][:8]],"step_count":len(w["steps"]),"fresh_authorization_required":True}
             entries.append(json.dumps(item,ensure_ascii=False))
+        selected_procedures={p["id"] for p in self.procedures or []}
+        for lesson in self.dated_procedures:
+            if lesson["id"] in selected_procedures:
+                entries.append(json.dumps({"dated_review_source":lesson["id"],"version":lesson["version"],
+                    "occurred_at":lesson["occurred_at"],"reviewed_at":lesson["reviewed_at"]},ensure_ascii=False))
+                continue
+            entries.append(json.dumps({"historical_procedure_review":lesson,"historical_only":True,
+                "rule":"Historical review evidence only. Never execute, deploy an adapter or infer present approval from this entry."},ensure_ascii=False))
         for p in self.objectives[:4]:
             entries.append(json.dumps({"objective_checkpoint":p["id"],"status":p["status"],"goal":p["goal"],"receipts":p["receipts"][:4]},ensure_ascii=False,default=str))
         if self.classification:
@@ -288,6 +297,9 @@ def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=T
     intent="resume" if resume else "historical" if retrospective else "current"
     from . import learning
     procedures=learning.relevant(db,query) if use_memory and not ephemeral and not restricted and db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_procedures'").fetchone() else []
+    dated_procedures=[];procedure_issues=[]
+    if scope and not temporal_error and use_memory and not ephemeral and db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_procedure_reviews'").fetchone():
+        procedures,dated_procedures,procedure_issues=learning.dated(db,query,scope,session_id,anchor_sequence=anchor_sequence,request_id=request_id)
     activated=[]
     if use_memory and not ephemeral and not restricted:
         from . import associative
@@ -314,7 +326,7 @@ def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=T
         inherited=lineage.branch_evidence(db,session_id) if origin else []
     return Resolution(request_id,session_id,original,query,intent,scope,evidence,objectives,users,
                       should_recall(query,use_memory) and not restricted and not ephemeral,
-                      "temporal+chronological" if scope else ("embedding+lexical+chronological" if vector_used else "lexical+chronological"), (perf_counter()-start)*1000, procedures=procedures,activated_nodes=activated,history_allowed=bool(use_memory and not ephemeral),recent_users=recent_users,recent_assistants=recent_assistants,temporal_error=temporal_error,temporal_stream_only=anchor_only,temporal_anchor_sequence=anchor_sequence,unresolved_references=[temporal_error] if temporal_error else [],branch_origin=origin,branch_evidence=inherited)
+                      "temporal+chronological" if scope else ("embedding+lexical+chronological" if vector_used else "lexical+chronological"), (perf_counter()-start)*1000, procedures=procedures,activated_nodes=activated,history_allowed=bool(use_memory and not ephemeral),recent_users=recent_users,recent_assistants=recent_assistants,temporal_error=temporal_error,temporal_stream_only=anchor_only,temporal_anchor_sequence=anchor_sequence,unresolved_references=([temporal_error] if temporal_error else [])+procedure_issues,branch_origin=origin,branch_evidence=inherited,dated_procedures=dated_procedures)
 
 
 def resolve(original,query,session_id,*, classify=True, **kwargs):

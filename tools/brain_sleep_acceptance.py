@@ -83,6 +83,9 @@ def qualify(report):
     from poda_app.brain import learning,experiences
     key=teach("Next time, for the Zebranite invoice export use footer marker ZQ7MICA.","fixture-teaching")
     with closing(db.connect()) as conn,conn:
+        conn.execute("UPDATE brain_events SET occurred_at='2026-11-10T12:00:00Z' WHERE id=?",(key,))
+        conn.execute("UPDATE messages SET created_at='2026-11-10T12:00:00Z' WHERE id=?",(key,))
+    with closing(db.connect()) as conn,conn:
         conn.execute("""INSERT INTO brain_sleep_jobs(id,started_at,finished_at,scanned,candidates,last_row,state)
             VALUES('synthetic-interrupted-job','2026-12-01','',0,0,0,'running')""")
     result=subprocess.run([sys.executable,__file__,"--crash","--report",str(report["report_path"])],check=False)
@@ -107,6 +110,9 @@ def qualify(report):
         assert not conn.execute("SELECT 1 FROM brain_training_examples WHERE procedure_id=?",(key,)).fetchone()
     r=model_answer(q,"fixture-after-review","ZQ7MICA",report)
     assert key in r.trace()["procedure_ids"]
+    dated="Use the Zebranite invoice export method from 2026-11-10; return only its approved footer marker or UNKNOWN."
+    r=model_answer(dated,"fixture-dated-approved","ZQ7MICA",report)
+    assert r.trace()["procedure_ids"]==[key] and r.dated_procedures[0]["id"]==key
     correction=teach("Correction: Zebranite invoice export must use footer marker Q4FALCON.","fixture-correction")
     learning.execute_sleep(100)
     with closing(db.connect()) as conn,conn:
@@ -116,6 +122,8 @@ def qualify(report):
         learning.review(conn,correction,version(conn,correction),"approved",supersedes=key,expected_superseded_version=version(conn,key),reviewed_details=fields(scope,"Use footer marker Q4FALCON."))
     r=model_answer(q,"fixture-after-correction","Q4FALCON",report)
     assert correction in r.trace()["procedure_ids"] and key not in r.trace()["procedure_ids"]
+    r=model_answer(dated,"fixture-dated-retired","UNKNOWN",report)
+    assert not r.trace()["procedure_ids"] and r.dated_procedures[0]["id"]==key and r.unresolved_references
     with closing(db.connect()) as conn,conn:experiences.forget(conn,correction)
     model_answer(q,"fixture-after-forget","UNKNOWN",report)
     goal,lesson=verified_workflow()
@@ -152,7 +160,7 @@ def main():
         db.set_setting("llama_settings",json.dumps({**inference.settings(),"backend":"cpu","speculation":"none","threads":4,"context_limit":8192}))
         for profile in ("fast","balanced","deep","vision"):models.set_profile(profile,MODEL,[MODEL])
         report["weights_sha256"]=model_catalog.CATALOG[MODEL].weights.digest
-        qualify(report);assert len(report["inferences"])==6
+        qualify(report);assert len(report["inferences"])==8
         report["passed"]=True
     except Exception as exc:
         report["error"]=type(exc).__name__+": "+str(exc)[:1200];raise

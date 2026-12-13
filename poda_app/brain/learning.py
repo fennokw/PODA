@@ -348,6 +348,95 @@ def relevant(db,query):
     candidates=list(dict.fromkeys([r["id"] for r in matches+result]))
     return [p for key in candidates if (p:=approved(db,key)) is not None][:4]
 
+METHOD_CUE=re.compile(r"\b(?:method|procedure|workflow|technique|formatting|how (?:we|you|i) (?:did|formatted|made|used|taught))\b",re.I)
+USE_METHOD=re.compile(r"\b(?:use|apply|follow|repeat|reuse|execute|perform|run|do)\b",re.I)
+_TEMPORAL_STOP=set("""please remember recall what which that this with from would could about have your use apply follow
+repeat reuse execute perform run do did method procedure workflow technique formatting how we you taught
+discussed discussed earlier last previous previously before after ago yesterday today week weeks as of
+monday tuesday wednesday thursday friday saturday sunday january february march april may june july august
+september october november december the and for our only its return exact approved unknown""".split())
+
+
+def dated(db,query,scope,session_id,*,anchor_sequence=None,request_id=None):
+    """Resolve reviewed procedures tied to retained events in an explicit time scope.
+
+    A historical review is evidence of what was reviewed, not current approval.
+    Only a unique, still-valid matching review can enter active procedure recall.
+    The date of the source and the date of its approval remain distinct.
+    """
+    import hashlib
+    from . import graph
+    from ..security.redact import redact_text
+    if not scope or not METHOD_CUE.search(query):
+        return [],[],[]
+    params=[request_id,request_id]
+    where=["e.state!='deleted'","e.redacted=0","e.content IS NOT NULL","(? IS NULL OR e.id!=?)"]
+    if anchor_sequence is not None:
+        where+=["e.stream_id=?","e.sequence_no<?"]
+        params+=["session:"+(session_id or ""),anchor_sequence]
+    else:
+        where+=["julianday(e.occurred_at)>=julianday(?)","julianday(e.occurred_at)<julianday(?)"]
+        params+=list(scope)
+    rows=graph.query_rows(db,"""SELECT e.*,p.state AS procedure_state,p.version AS procedure_version,p.updated_at AS procedure_updated_at
+        FROM brain_experience_view e JOIN brain_procedures p ON p.id=e.id WHERE """+" AND ".join(where)+
+        " ORDER BY julianday(e.occurred_at) DESC,e.stream_id,e.sequence_no DESC LIMIT 129",tuple(params))
+    clipped=len(rows)>128
+    terms=set(re.findall(r"[a-z][a-z0-9_]{2,}",query.casefold()))-_TEMPORAL_STOP
+    as_of=bool(re.search(r"\bas of\b",query,re.I))
+    matches=[]
+    active={}
+    for row in graph.historical_content(db,rows[:128],scope):
+        body=row["content"]
+        if not body or redact_text(body)!=body:continue
+        digest=hashlib.sha256(body.encode()).hexdigest()
+        args=[row["id"],digest]
+        time_clause=""
+        if as_of:
+            time_clause=" AND julianday(recorded_at)<julianday(?)"
+            args.append(scope[1])
+        review=db.execute("""SELECT revision,recorded_at,details_json FROM brain_procedure_reviews
+            WHERE procedure_id=? AND source_hash=? AND state='approved'"""+time_clause+
+            " ORDER BY revision DESC LIMIT 1",tuple(args)).fetchone()
+        current=approved(db,row["id"])
+        same_current=bool(current and hashlib.sha256(current["content"].encode()).hexdigest()==digest)
+        if review:
+            revision,reviewed_at,raw=review
+            reviewed=json.loads(raw)
+        elif same_current and not db.execute("SELECT 1 FROM brain_procedure_reviews WHERE procedure_id=?",(row["id"],)).fetchone():
+            # Legacy approved records have a current revision but no earlier
+            # review history. Do not invent a historical review.
+            reviewed_at=row["procedure_updated_at"]
+            if as_of and not db.execute("SELECT julianday(?)<julianday(?)",(reviewed_at,scope[1])).fetchone()[0]:continue
+            revision=current["version"];reviewed=current["details"]
+        else:continue
+        if reviewed and any(redact_text(v)!=v for v in reviewed.values() if isinstance(v,str)):continue
+        # Match terms against the source and the exact reviewed version, not
+        # against a later correction or unrelated current context.
+        searchable=body+" "+(" ".join(str(v) for v in reviewed.values()) if reviewed else "")
+        overlap=len(terms & set(re.findall(r"[a-z][a-z0-9_]{2,}",searchable.casefold())))
+        if terms and not overlap:continue
+        eligible=bool(same_current and current["version"]==revision)
+        item={"id":row["id"],"version":revision,"occurred_at":row["occurred_at"],"reviewed_at":reviewed_at,
+              "stream_id":row["stream_id"],"historical_revision":row.get("historical_revision"),
+              "current_state":row["procedure_state"],"currently_eligible":eligible,
+              "details":reviewed,"content":body[:800]}
+        matches.append((overlap,item))
+        if eligible:active[row["id"]]=current
+    matches.sort(key=lambda pair:(-pair[0],pair[1]["id"]))
+    # Never choose a single method from a clipped or ambiguous historical pool.
+    evidence=[item for _,item in matches[:4]]
+    issues=[]
+    if clipped:issues.append("historical procedure search is bounded; narrow the date or subject")
+    if len(matches)>1:issues.append("multiple reviewed historical procedures match; identify the intended method")
+    selected=[]
+    if USE_METHOD.search(query) and not as_of:
+        if len(matches)==1 and not clipped and evidence[0]["id"] in active:
+            selected=[active[evidence[0]["id"]]]
+        elif not issues:
+            issues.append("historical method is not uniquely currently approved; review applicability before use")
+    return selected,evidence,issues
+
+
 def call(fn,*args,**kwargs):
     from ..runtime.db import connect
     with closing(connect()) as db,db:
