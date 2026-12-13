@@ -91,7 +91,8 @@ def sync_ledger(snapshot: dict[str, Any] | None = None, *, conn=None) -> dict[st
             if key in {"verified_at", "authority"}:
                 continue
             conn.execute("""INSERT INTO capability_ledger (capability_key, state_json, source, last_verified_at) VALUES (?, ?, 'runtime_probe', ?)
-                            ON CONFLICT(capability_key) DO UPDATE SET state_json=excluded.state_json, source=excluded.source, last_verified_at=excluded.last_verified_at""",
+                            ON CONFLICT(capability_key) DO UPDATE SET state_json=excluded.state_json, source=excluded.source, last_verified_at=excluded.last_verified_at
+                            WHERE julianday(excluded.last_verified_at)>=julianday(capability_ledger.last_verified_at)""",
                          (key, json.dumps(value, default=str), verified_at))
         if own: conn.commit()
     finally:

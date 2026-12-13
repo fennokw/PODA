@@ -50,6 +50,13 @@ from .connectors.messaging.notifications import scheduler as notification_schedu
 
 STARTUP_REPORT: dict = {}
 
+async def deferred_start(factory, delay):
+    """Stagger optional startup workers so first interactive requests are not
+    contending with every encrypted-profile maintenance probe at once."""
+    await asyncio.sleep(delay)
+    await factory()
+
+
 
 def refresh_startup_capabilities() -> None:
     try:
@@ -76,14 +83,14 @@ async def lifespan(app: FastAPI):
     sleep_runner = asyncio.create_task(brain_learning.scheduler(), name="poda-brain-sleep")
     from .brain import training as brain_training
     training_runner = asyncio.create_task(brain_training.scheduler(), name="poda-brain-training")
-    runner = asyncio.create_task(daily_service.scheduler(), name='poda-daily-scheduler')
+    runner = asyncio.create_task(deferred_start(daily_service.scheduler,2), name='poda-daily-scheduler')
     from .brain import scheduler as brain_scheduler
-    verification_runner=asyncio.create_task(brain_scheduler.scheduler(),name='poda-verification-scheduler')
+    verification_runner=asyncio.create_task(deferred_start(brain_scheduler.scheduler,4),name='poda-verification-scheduler')
 
-    memory_runner = asyncio.create_task(background_sync(),name='poda-hindsight-sync')
-    message_runner = asyncio.create_task(messaging_scheduler(),name='poda-messaging-scheduler')
-    notification_runner = asyncio.create_task(notification_scheduler(), name='poda-notification-scheduler')
-    capability_runner = asyncio.create_task(asyncio.to_thread(refresh_startup_capabilities), name="poda-startup-capabilities")
+    memory_runner = asyncio.create_task(deferred_start(background_sync,6),name='poda-hindsight-sync')
+    message_runner = asyncio.create_task(deferred_start(messaging_scheduler,8),name='poda-messaging-scheduler')
+    notification_runner = asyncio.create_task(deferred_start(notification_scheduler,10),name='poda-notification-scheduler')
+    capability_runner = asyncio.create_task(deferred_start(lambda: asyncio.to_thread(refresh_startup_capabilities),12), name="poda-startup-capabilities")
     try:
         yield
     finally:

@@ -323,8 +323,11 @@ def stop_all():
 async def scheduler():
     import asyncio
     from ..runtime.db import connect
-    with closing(connect()) as db,db:
-        db.execute("UPDATE brain_training_jobs SET state='interrupted',error='Restarted before completion',updated_at=? WHERE state='running'",(now(),))
+    def recover():
+        with closing(connect()) as db,db:
+            db.execute("UPDATE brain_training_jobs SET state='interrupted',error='Restarted before completion',updated_at=? WHERE state='running'",(now(),))
+    await asyncio.sleep(3)
+    await asyncio.to_thread(recover)
     while True:
         await asyncio.sleep(8)
         await asyncio.to_thread(next_job)

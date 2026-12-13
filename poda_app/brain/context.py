@@ -113,6 +113,7 @@ class Resolution:
     branch_origin: dict | None = None
     branch_evidence: list = field(default_factory=list)
     dated_procedures: list = field(default_factory=list)
+    dated_method_use: bool = False
 
     def recall(self, provider, limit=12, **options):
         """Use this resolution's exact evidence as semantic activation seeds.
@@ -172,12 +173,16 @@ class Resolution:
                 item["verified_workflow"]={"criterion":w["criterion"],"receipt":w["verification_receipt_id"],"verification_set":[[v["criterion"],v["receipt_id"]] for v in w.get("verifications",[])],"steps":[[s["tool"],s["receipt_id"]] for s in w["steps"][:8]],"step_count":len(w["steps"]),"fresh_authorization_required":True}
             entries.append(json.dumps(item,ensure_ascii=False))
         selected_procedures={p["id"] for p in self.procedures or []}
+        blocked_method=self.dated_method_use and not self.procedures
+        if blocked_method:
+            entries.append(json.dumps({"procedure_use_blocked":True,"rule":"No uniquely currently approved dated method. Ask for clarification or report that no approved method is available; do not infer its instructions."}))
         for lesson in self.dated_procedures:
             if lesson["id"] in selected_procedures:
                 entries.append(json.dumps({"dated_review_source":lesson["id"],"version":lesson["version"],
                     "occurred_at":lesson["occurred_at"],"reviewed_at":lesson["reviewed_at"]},ensure_ascii=False))
                 continue
-            entries.append(json.dumps({"historical_procedure_review":lesson,"historical_only":True,
+            historical=lesson if not self.dated_method_use else {k:lesson[k] for k in ("id","version","occurred_at","reviewed_at","current_state","currently_eligible")}
+            entries.append(json.dumps({"historical_procedure_review":historical,"historical_only":True,
                 "rule":"Historical review evidence only. Never execute, deploy an adapter or infer present approval from this entry."},ensure_ascii=False))
         for p in self.objectives[:4]:
             entries.append(json.dumps({"objective_checkpoint":p["id"],"status":p["status"],"goal":p["goal"],"receipts":p["receipts"][:4]},ensure_ascii=False,default=str))
@@ -194,6 +199,7 @@ class Resolution:
                 entries.append(json.dumps({"branch_event":row["id"],"stream":row["stream_id"],"sequence":row["sequence_no"],"at":row["occurred_at"],"role":row["role"],"historical_revision":row.get("historical_revision"),"text":row["content"][:650]},ensure_ascii=False))
                 represented.add(row["id"])
         for r in self.evidence:
+            if self.dated_method_use:continue # Only reviewed applicable instructions, never raw historical echoes.
             if r["id"] in represented:continue
             if r.get("procedure_state")=="retired" and not self.time_scope:
                 entries.append(json.dumps({"event":r["id"],"at":r["occurred_at"],"procedure_state":"retired","rule":"Obsolete lesson. Do not apply as a current procedure."},ensure_ascii=False))
@@ -327,7 +333,7 @@ def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=T
         inherited=lineage.branch_evidence(db,session_id) if origin else []
     return Resolution(request_id,session_id,original,query,intent,scope,evidence,objectives,users,
                       should_recall(query,use_memory) and not restricted and not ephemeral,
-                      "temporal+chronological" if scope else ("embedding+lexical+chronological" if vector_used else "lexical+chronological"), (perf_counter()-start)*1000, procedures=procedures,activated_nodes=activated,history_allowed=bool(use_memory and not ephemeral),recent_users=recent_users,recent_assistants=recent_assistants,temporal_error=temporal_error,temporal_stream_only=anchor_only,temporal_anchor_sequence=anchor_sequence,unresolved_references=([temporal_error] if temporal_error else [])+procedure_issues,branch_origin=origin,branch_evidence=inherited,dated_procedures=dated_procedures)
+                      "temporal+chronological" if scope else ("embedding+lexical+chronological" if vector_used else "lexical+chronological"), (perf_counter()-start)*1000, procedures=procedures,activated_nodes=activated,history_allowed=bool(use_memory and not ephemeral),recent_users=recent_users,recent_assistants=recent_assistants,temporal_error=temporal_error,temporal_stream_only=anchor_only,temporal_anchor_sequence=anchor_sequence,unresolved_references=([temporal_error] if temporal_error else [])+procedure_issues,branch_origin=origin,branch_evidence=inherited,dated_procedures=dated_procedures,dated_method_use=bool(scope and learning.METHOD_CUE.search(query) and learning.USE_METHOD.search(query) and not re.search(r"\bas of\b",query,re.I)))
 
 
 def resolve(original,query,session_id,*, classify=True, **kwargs):

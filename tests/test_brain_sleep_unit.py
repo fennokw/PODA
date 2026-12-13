@@ -89,6 +89,8 @@ class SleepTests(unittest.TestCase):
         self.assertFalse(r.dated_procedures[0]["currently_eligible"])
         self.assertTrue(r.unresolved_references)
         self.assertIn("historical_only",r.prompt())
+        self.assertIn("procedure_use_blocked",r.prompt())
+        self.assertNotIn("Use blue marker.",r.prompt())
         self.assertNotIn("Use orange marker.",r.prompt())
         hist="What was the Amberstone export method as of 2026-12-08?"
         r=context.resolve_db(self.db,hist,hist,"fresh",now=now,zone="UTC")
