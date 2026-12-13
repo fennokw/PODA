@@ -111,3 +111,20 @@ class SleepTests(unittest.TestCase):
         self.assertEqual(r.trace()["procedure_ids"],[])
         self.assertEqual({x["id"] for x in r.dated_procedures},{"a","b"})
         self.assertTrue(r.unresolved_references)
+
+    def test_live_domain_date_belongs_to_method_only_when_explicit(self):
+        from datetime import datetime,timezone
+        self.f.msg("a","Remember to use the Amberstone email workflow.",at="2026-12-08T12:00:00Z")
+        self.f.msg("b","Remember to use the unrelated calendar workflow.",session="else",at="2026-12-09T12:00:00Z")
+        learning.run_batch(self.db)
+        learning.review(self.db,"a",1,"approved")
+        learning.review(self.db,"b",1,"approved")
+        now=datetime(2026,12,13,tzinfo=timezone.utc)
+        q="Use the Amberstone email workflow from last Tuesday."
+        r=context.resolve_db(self.db,q,q,"fresh",now=now,zone="UTC")
+        self.assertEqual(r.trace()["procedure_ids"],["a"])
+        self.assertIsNotNone(r.time_scope)
+        q="Use the Amberstone workflow to find emails from yesterday."
+        r=context.resolve_db(self.db,q,q,"fresh",now=now,zone="UTC")
+        self.assertIsNone(r.time_scope)
+        self.assertEqual(r.dated_procedures,[])

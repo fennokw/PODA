@@ -348,10 +348,13 @@ def relevant(db,query):
     candidates=list(dict.fromkeys([r["id"] for r in matches+result]))
     return [p for key in candidates if (p:=approved(db,key)) is not None][:4]
 
-METHOD_CUE=re.compile(r"\b(?:method|procedure|workflow|technique|formatting|how (?:we|you|i) (?:did|formatted|made|used|taught))\b",re.I)
+METHOD_CUE=re.compile(r"\b(?:methods?|procedures?|workflows?|techniques?|formatting|how (?:we|you|i) (?:did|formatted|made|used|taught))\b",re.I)
+# A date attached to a named historical method differs from a date attached
+# to the email/calendar data being processed by a current method.
+METHOD_DATE=re.compile(r"\b(?:methods?|procedures?|workflows?|techniques?)\s+(?:(?:we|you|i)\s+(?:discussed|used|learned|taught)\s+)?(?:from|on|as of)\s+",re.I)
 USE_METHOD=re.compile(r"\b(?:use|apply|follow|repeat|reuse|execute|perform|run|do)\b",re.I)
 _TEMPORAL_STOP=set("""please remember recall what which that this with from would could about have your use apply follow
-repeat reuse execute perform run do did method procedure workflow technique formatting how we you taught
+repeat reuse execute perform run do did method methods procedure procedures workflow workflows technique techniques formatting how we you taught
 discussed discussed earlier last previous previously before after ago yesterday today week weeks as of
 monday tuesday wednesday thursday friday saturday sunday january february march april may june july august
 september october november december the and for our only its return exact approved unknown""".split())
@@ -409,7 +412,7 @@ def dated(db,query,scope,session_id,*,anchor_sequence=None,request_id=None):
             if as_of and not db.execute("SELECT julianday(?)<julianday(?)",(reviewed_at,scope[1])).fetchone()[0]:continue
             revision=current["version"];reviewed=current["details"]
         else:continue
-        if reviewed and any(redact_text(v)!=v for v in reviewed.values() if isinstance(v,str)):continue
+        if reviewed and (not isinstance(reviewed,dict) or any(not isinstance(v,str) or redact_text(v)!=v for v in reviewed.values())):continue
         # Match terms against the source and the exact reviewed version, not
         # against a later correction or unrelated current context.
         searchable=body+" "+(" ".join(str(v) for v in reviewed.values()) if reviewed else "")

@@ -235,11 +235,13 @@ class Resolution:
 
 def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=True, ephemeral=False, now=None, zone=None, vector=None, vector_model=None):
     start=perf_counter()
+    from . import learning
+    historical_method=bool(learning.METHOD_DATE.search(query) and graph.DATE_QUERY.search(query))
     history=bool(HISTORY.search(query) or re.search(r"\bas of\b",query,re.I))
     resume=bool(RESUME.search(query) and (history or re.fullmatch(r"\s*(?:please\s+)?(?:continue|resume|retry|try again)[.!]?\s*",query,re.I)))
     # For scheduled requests "yesterday" usually refers to live mail/calendar,
     # never automatically expose cross-chat history to unattended workflows.
-    retrospective=history and not ephemeral and use_memory and (not LIVE.search(query) or bool(re.search(r"\b(?:we|discussed|remember|recall|working|instructions)\b",query,re.I)))
+    retrospective=history and not ephemeral and use_memory and (historical_method or not LIVE.search(query) or bool(re.search(r"\b(?:we|discussed|remember|recall|working|instructions)\b",query,re.I)))
     scope=graph.temporal_scope(query,now,zone) if retrospective else None
     temporal_error=""
     anchor_only=False
@@ -295,7 +297,6 @@ def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=T
         users=[r["content"] for r in recent_users]
     objectives=checkpoints(db,session_id) if not restricted and not ephemeral and (resume or history) else []
     intent="resume" if resume else "historical" if retrospective else "current"
-    from . import learning
     procedures=learning.relevant(db,query) if use_memory and not ephemeral and not restricted and db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_procedures'").fetchone() else []
     dated_procedures=[];procedure_issues=[]
     if scope and not temporal_error and use_memory and not ephemeral and db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_procedure_reviews'").fetchone():
