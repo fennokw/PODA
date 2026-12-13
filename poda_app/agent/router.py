@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 from typing import Any
+from contextlib import closing
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from ..runtime import capability
+from ..runtime.db import connect
 from . import grants, receipts, tools, orchestrator, approval_policy
 
 router = APIRouter()
@@ -22,16 +24,27 @@ class GrantRequest(BaseModel):
 
 @router.get("/agent/grants")
 def list_grants(include_inactive: bool = False) -> dict[str, Any]:
-    return {"grants": grants.list_grants(include_inactive), "capability": grants.filesystem_capability()}
+    with closing(connect()) as db:
+        return {"grants": grants.list_grants(include_inactive,conn=db), "capability": grants.filesystem_capability(conn=db)}
 
 
 @router.post("/agent/grants")
 def add_grant(req: GrantRequest) -> dict[str, Any]:
-    try:
-        grant = grants.add_grant(req.root_path, req.mode, req.label, req.allow_execute, req.ttl_minutes)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    return {"grant": grant, "capability": capability.sync_filesystem_ledger()}
+    # One encrypted connection and commit for the grant and its derived ledger.
+    # Do not return a failed HTTP response after committing a new permission.
+    with closing(connect()) as db:
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            grant = grants.add_grant(req.root_path, req.mode, req.label, req.allow_execute, req.ttl_minutes,conn=db)
+            fs = capability.sync_filesystem_ledger(conn=db)
+            db.commit()
+        except ValueError as exc:
+            db.rollback()
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception:
+            db.rollback()
+            raise
+        return {"grant": grant, "capability": fs}
 
 
 @router.delete("/agent/grants/{grant_id}")

@@ -105,21 +105,23 @@ def remembered_approval(owner,name,args):
         key="local_approval:"+hashlib.sha256((owner+"\u001f"+scope).encode()).hexdigest()
         return get_setting(key,"")==generation
 
-def list_grants(include_inactive: bool = False) -> list[dict[str, Any]]:
-    conn = connect()
+def list_grants(include_inactive: bool = False, *, conn=None) -> list[dict[str, Any]]:
+    own = conn is None
+    conn = connect() if own else conn
     try:
         if include_inactive:
             return rows(conn, "SELECT * FROM fs_grants ORDER BY created_at DESC")
         result = rows(conn, f"SELECT * FROM fs_grants WHERE {_active_filter()} ORDER BY created_at DESC", (now_iso(),))
-        if broad_access_enabled():
+        setting = one(conn, "SELECT value FROM settings WHERE key='broad_access_enabled'")
+        if setting and setting["value"] == "true":
             roots = [f"{letter}:\\" for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if Path(f"{letter}:\\").is_dir()] if config.WINDOWS else ["/"]
             result += [{"id": "broad-access:" + (root[0] if config.WINDOWS else "all"), "root_path": root, "mode": "edit", "label": "Broad access (OS permissions apply)", "created_at": "", "expires_at": None, "revoked_at": None, "allow_execute": 1, "target_kind": "directory"} for root in roots]
         return result
     finally:
-        conn.close()
+        if own: conn.close()
 
 
-def add_grant(root_path: str, mode: str, label: str | None = None, allow_execute: bool = False, ttl_minutes: int | None = None) -> dict[str, Any]:
+def add_grant(root_path: str, mode: str, label: str | None = None, allow_execute: bool = False, ttl_minutes: int | None = None, *, conn=None) -> dict[str, Any]:
     if mode not in MODES:
         raise ValueError(f"mode must be one of {sorted(MODES)}")
     permission_hint = (" Allow PODA to access the folder in System Settings → Privacy & Security → Files and Folders."
@@ -165,13 +167,14 @@ def add_grant(root_path: str, mode: str, label: str | None = None, allow_execute
         expires = (datetime.now(timezone.utc) + timedelta(minutes=ttl_minutes or 60)).isoformat()
     grant = {"id": str(uuid.uuid4()), "root_path": str(root), "mode": mode, "label": label or root.name, "created_at": now_iso(),
              "expires_at": expires, "revoked_at": None, "allow_execute": 1 if allow_execute else 0, "target_kind": "file" if is_file else "directory"}
-    conn = connect()
+    own = conn is None
+    conn = connect() if own else conn
     try:
         conn.execute("INSERT INTO fs_grants (id, root_path, mode, label, created_at, expires_at, revoked_at, allow_execute, target_kind) VALUES (?,?,?,?,?,?,?,?,?)",
                      (grant["id"], grant["root_path"], grant["mode"], grant["label"], grant["created_at"], grant["expires_at"], None, grant["allow_execute"], grant["target_kind"]))
-        conn.commit()
+        if own: conn.commit()
     finally:
-        conn.close()
+        if own: conn.close()
     return grant
 
 
@@ -224,12 +227,13 @@ def resolve(path: str, need: str = "read") -> tuple[Path, dict[str, Any]]:
     raise PermissionError(f"No active grant permits '{need}' at {target}")
 
 
-def filesystem_capability() -> dict[str, Any]:
-    grants = list_grants()
+def filesystem_capability(*, conn=None) -> dict[str, Any]:
+    grants = list_grants(conn=conn) if conn is not None else list_grants()
     readable = [g for g in grants]
     writable = [g for g in grants if g["mode"] in {"edit", "temp"}]
     executable = [g for g in grants if g["allow_execute"] and g["mode"] in {"edit", "temp"}]
-    run_allowed = sandbox.execution_mode() != "blocked_no_os_sandbox"
+    execution_mode = sandbox.execution_mode()
+    run_allowed = execution_mode != "blocked_no_os_sandbox"
     desktop = Path.home() / "Desktop"
 
     def covers_desktop(grant):
@@ -243,7 +247,7 @@ def filesystem_capability() -> dict[str, Any]:
         "code_execution": bool(executable) and run_allowed,
         "desktop_access": any(covers_desktop(g) for g in readable),
         "desktop_write_access": any(covers_desktop(g) for g in writable),
-        "execution_isolation": sandbox.execution_mode(), "granted_roots": [{"id": g["id"], "path": g["root_path"], "target_kind": g.get("target_kind", "directory"), "mode": g["mode"], "allow_execute": bool(g["allow_execute"]), "expires_at": g["expires_at"], "label": g["label"]} for g in grants],
+        "execution_isolation": execution_mode, "granted_roots": [{"id": g["id"], "path": g["root_path"], "target_kind": g.get("target_kind", "directory"), "mode": g["mode"], "allow_execute": bool(g["allow_execute"]), "expires_at": g["expires_at"], "label": g["label"]} for g in grants],
         "detail": (f"{len(grants)} file or folder grant(s) active: " + "; ".join(f"{g['root_path']} ({g['mode']}{', exec' if g['allow_execute'] else ''})" for g in grants))
                   if grants else "No file or folder grants are active. Use Files & Agent to grant access to existing user files.",
     }

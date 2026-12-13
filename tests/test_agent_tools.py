@@ -241,3 +241,40 @@ def test_low_level_process_and_atomic_write_require_live_claim(granted):
     with pytest.raises(PermissionError):
         exec_tools._run([sys.executable,"-c","print(1)"],folder,10)
     assert not target.exists()
+
+
+def test_grant_api_uses_one_transaction_for_grant_and_ledger(client,tmp_folder,monkeypatch):
+    import json
+    from poda_app.agent import router as grant_router
+    from poda_app.runtime import capability
+    from poda_app.runtime.db import connect
+    from contextlib import closing
+    calls=[]
+    def only_connection():
+        calls.append(1)
+        return connect()
+    def unexpected(*a,**k):
+        raise AssertionError("Grant refresh opened an additional database connection")
+    monkeypatch.setattr(grant_router,"connect",only_connection)
+    monkeypatch.setattr(grants,"connect",unexpected)
+    monkeypatch.setattr(capability,"connect",unexpected)
+    # Direct endpoint call avoids unrelated middleware/background connection probes.
+    result=grant_router.add_grant(grant_router.GrantRequest(root_path=str(tmp_folder),mode="read"))
+    assert calls==[1]
+    gid=result["grant"]["id"]
+    with closing(connect()) as db,db:
+        assert db.execute("SELECT id FROM fs_grants WHERE id=?",(gid,)).fetchone()
+        state=json.loads(db.execute("SELECT state_json FROM capability_ledger WHERE capability_key='filesystem'").fetchone()[0])
+        assert gid in {r["id"] for r in state["granted_roots"]}
+        db.execute("DELETE FROM fs_grants WHERE id=?",(gid,))
+    original=capability.sync_filesystem_ledger
+    def fail(*,conn):
+        original(conn=conn)
+        raise RuntimeError("synthetic ledger failure")
+    monkeypatch.setattr(capability,"sync_filesystem_ledger",fail)
+    with pytest.raises(RuntimeError,match="synthetic ledger failure"):
+        grant_router.add_grant(grant_router.GrantRequest(root_path=str(tmp_folder),mode="read"))
+    assert calls==[1,1]
+    with closing(connect()) as db:
+        assert not db.execute("SELECT 1 FROM fs_grants WHERE root_path=? AND revoked_at IS NULL",(str(tmp_folder.resolve()),)).fetchone()
+        assert db.execute("SELECT 1 FROM capability_ledger WHERE capability_key='filesystem'").fetchone()

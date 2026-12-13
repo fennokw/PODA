@@ -79,10 +79,13 @@ def manifest() -> dict[str, Any]:
     }
 
 
-def sync_ledger(snapshot: dict[str, Any] | None = None) -> dict[str, Any]:
-    state = snapshot or manifest()
+def sync_ledger(snapshot: dict[str, Any] | None = None, *, conn=None) -> dict[str, Any]:
+    if conn is not None and snapshot is None:
+        raise ValueError("A transaction-bound capability refresh requires an explicit snapshot.")
+    state = snapshot if snapshot is not None else manifest()
     verified_at = state.get("verified_at") or now_iso()
-    conn = connect()
+    own = conn is None
+    conn = connect() if own else conn
     try:
         for key, value in state.items():
             if key in {"verified_at", "authority"}:
@@ -90,22 +93,23 @@ def sync_ledger(snapshot: dict[str, Any] | None = None) -> dict[str, Any]:
             conn.execute("""INSERT INTO capability_ledger (capability_key, state_json, source, last_verified_at) VALUES (?, ?, 'runtime_probe', ?)
                             ON CONFLICT(capability_key) DO UPDATE SET state_json=excluded.state_json, source=excluded.source, last_verified_at=excluded.last_verified_at""",
                          (key, json.dumps(value, default=str), verified_at))
-        conn.commit()
+        if own: conn.commit()
     finally:
-        conn.close()
+        if own: conn.close()
     return state
 
 
-def sync_filesystem_ledger() -> dict[str, Any]:
+def sync_filesystem_ledger(*, conn=None) -> dict[str, Any]:
     """Refresh the affected live capability only; grants must not wait for
     unrelated model, email, calendar, or application discovery probes."""
-    fs=filesystem_capability()
+    fs=filesystem_capability(conn=conn) if conn is not None else filesystem_capability()
     state={"filesystem":{**fs,"poda_sandbox":{"can_read":True,"can_create":True,"can_edit":True},
                          "managed_internal_paths":[str(config.DATA_DIR),str(config.STATIC_DIR)]},
            "code":{"can_generate_code_text":True,"can_create_user_code_files":fs["general_user_file_create"],
                    "can_execute_user_code":fs["code_execution"],"can_run_shell_commands":False,
                    "detail":"Scoped filesystem/code tools require independent folder grants."}}
-    sync_ledger(state)
+    if conn is None: sync_ledger(state)
+    else: sync_ledger(state,conn=conn)
     return fs
 
 
