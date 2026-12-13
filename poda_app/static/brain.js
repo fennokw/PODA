@@ -184,12 +184,20 @@
         body.replaceChildren(el('p',{class:'muted small'},'Local, incremental extraction of explicit user lessons and supported verified workflows. Approval is required before recall; no model training occurs here.'),el('div',{class:'row'},run,toggle));
         for(const p of data.procedures){
           const buttons=el('div',{class:'row'});
+          const prior=el('select',{class:'input','aria-label':'Supersede approved procedure'},el('option',{value:''},'No supersession'),...data.procedures.filter(x=>x.state==='approved'&&x.id!==p.id).map(x=>el('option',{value:x.id},x.content.slice(0,100))));
+          const fields={};
+          if(p.state==='candidate'){
+            for(const key of ['scope','prerequisites','steps','expected_effect','verification','failure_modes']){
+              fields[key]=el('textarea',{class:'input','aria-label':key,placeholder:key.replaceAll('_',' ')});
+              if(key==='steps')fields[key].value=p.content;
+            }
+          }
           for(const state of p.state==='candidate'?['approved','retired']:p.state==='approved'?['retired']:[]){
             const b=el('button',{class:'btn btn-sm'},state==='approved'?'Approve':'Retire');
-            b.onclick=async()=>{try{await api('/brain/learning/procedures/'+encodeURIComponent(p.id)+'/review',{method:'POST',body:{state,expected_version:p.version}});await refresh();}catch(e){body.append(errorNode(e));}};
+            b.onclick=async()=>{try{await api('/brain/learning/procedures/'+encodeURIComponent(p.id)+'/review',{method:'POST',body:{state,expected_version:p.version,...(state==='approved'?{details:Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,v.value])),supersedes:prior.value||null,expected_superseded_version:data.procedures.find(x=>x.id===prior.value)?.version||null}:{})}});await refresh();}catch(e){body.append(errorNode(e));}};
             buttons.append(b);
           }
-          body.append(el('article',{class:'notice'},el('strong',{},p.state+' · revision '+p.version),el('p',{},p.content),el('p',{class:'mono small'},p.id),buttons));
+          body.append(el('article',{class:'notice'},el('strong',{},p.state+' · revision '+p.version),el('p',{},p.content),el('p',{class:'mono small'},p.id),...(p.state==='candidate'?[prior,...Object.values(fields)]:[]),el('details',{},el('summary',{},'Review and verification evidence'),el('pre',{class:'json'},JSON.stringify({details:p.details,workflow:p.workflow_evidence,reviews:p.reviews},null,2))),buttons));
         }
         body.append(el('details',{},el('summary',{},'Consolidation job history'),el('pre',{class:'json'},JSON.stringify(data.jobs,null,2))));
       }catch(e){body.replaceChildren(errorNode(e));}

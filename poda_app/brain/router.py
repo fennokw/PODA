@@ -90,11 +90,13 @@ class ProcedureReview(BaseModel):
     state: str
     expected_version: int = Field(ge=1)
     supersedes: str | None = None
+    expected_superseded_version: int | None = Field(default=None,ge=1)
+    details: dict[str,str] | None = None
 
 @router.post("/learning/procedures/{identifier}/review")
 def brain_procedure_review(identifier: str,body: ProcedureReview):
     try:
-        return {"version":learning.call(learning.review,identifier,body.expected_version,body.state,body.supersedes)}
+        return {"version":learning.call(learning.review,identifier,body.expected_version,body.state,body.supersedes,reviewed_details=body.details,expected_superseded_version=body.expected_superseded_version)}
     except KeyError as exc:
         raise HTTPException(404,str(exc)) from exc
     except ValueError as exc:

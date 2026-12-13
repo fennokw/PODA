@@ -164,6 +164,7 @@ class Resolution:
             entries.append(json.dumps({"utc_interval":self.time_scope,"before_sequence":self.temporal_anchor_sequence,"coverage":"bounded retained events, not proof of exhaustive history"}))
         for lesson in self.procedures or []:
             item={"approved_procedure":lesson["id"],"version":lesson["version"],"text":lesson["content"][:800]}
+            if lesson.get("details"):item["reviewed_details"]=lesson["details"]
             if lesson.get("workflow_evidence"):
                 w=lesson["workflow_evidence"]
                 item["verified_workflow"]={"criterion":w["criterion"],"receipt":w["verification_receipt_id"],"steps":w["steps"][:8],"fresh_authorization_required":True}
