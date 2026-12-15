@@ -1,4 +1,4 @@
-name: PODA CPU adapter inference and rollback (milestone 3)
+name: PODA CPU adapter inference and sequential retention
 on:
   workflow_dispatch:
   push:
@@ -80,7 +80,7 @@ jobs:
             gguf="$quantized"
             foreign="$f16"
           fi
-          python tools/brain_real_model_acceptance.py --source "$RUNNER_TEMP/public-model" --gguf "$gguf" --foreign-gguf "$foreign" --steps 200 --cycles 1 --verify-rollback --report "$RUNNER_TEMP/brain-model-report.json"
+          python tools/brain_real_model_acceptance.py --source "$RUNNER_TEMP/public-model" --gguf "$gguf" --foreign-gguf "$foreign" --steps 200 --cycles 2 --verify-rollback --report "$RUNNER_TEMP/brain-model-report.json"
       - uses: actions/upload-artifact@v6
         if: always()
         with:

@@ -77,6 +77,40 @@ class TrainingContextTests(unittest.TestCase):
         self.assertEqual(len(set(prompt+target)),len(prompt+target))
         self.assertEqual(training_worker.prediction_positions(3,5),([0,1],[2,3]))
 
+class SequentialInitializationTests(unittest.TestCase):
+    def test_source_replay_includes_each_example_and_is_deterministic(self):
+        examples = [{"source_index": i} for i in (0, 0, 0, 1, 1, 2)]
+        order = training_worker.replay_order(examples, 42)
+        self.assertEqual(sorted(order), list(range(len(examples))))
+        self.assertEqual([examples[i]["source_index"] for i in order[:3]], [0, 1, 2])
+        self.assertEqual(order, training_worker.replay_order(examples, 42))
+
+    def test_exported_factors_restore_exactly_and_reject_tampering(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("Optional numerical training dependency not installed")
+        from types import SimpleNamespace
+        import hashlib
+        adapter = SimpleNamespace(a=torch.randn(2, 3), b=torch.randn(4, 2))
+        name = "blk.1.attn_output.weight"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "candidate.gguf"
+            training_worker.export_gguf(output, [(name, adapter)], 2)
+            raw = output.read_bytes()
+            parent = training.prepare_parent(
+                {"artifact": raw, "adapter_sha256": hashlib.sha256(raw).hexdigest()}, root,
+                [{"tensor": name, "dimensions": [3, 4]}], 2)
+            restored = SimpleNamespace(a=torch.zeros_like(adapter.a), b=torch.zeros_like(adapter.b))
+            training_worker.restore_parent(parent, [(name, restored)])
+            self.assertTrue(torch.equal(adapter.a, restored.a))
+            self.assertTrue(torch.equal(adapter.b, restored.b))
+            Path(parent["path"]).write_bytes(raw[:-1])
+            with self.assertRaises(ValueError):
+                training_worker.restore_parent(parent, [(name, restored)])
+
+
 class FrozenPrefixTests(unittest.TestCase):
     def test_exact_forward_gradient_and_frozen_teacher(self):
         try:

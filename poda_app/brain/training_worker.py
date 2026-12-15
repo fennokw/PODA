@@ -230,6 +230,37 @@ def choose_device(requested,mps_available,working_set,parameter_bytes):
         return "cpu","mps_working_set_budget"
     return "mps","within_working_set_budget"
 
+def restore_parent(parent, adapters):
+    import hashlib
+    import numpy as np
+    import torch
+    with open(parent["path"], "rb") as file, torch.no_grad():
+        if hashlib.file_digest(file, "sha256").hexdigest() != parent["sha256"]:
+            raise ValueError("Parent bytes changed before initialization")
+        for name, factors in adapters:
+            for suffix, parameter in ((".lora_a", factors.a), (".lora_b", factors.b)):
+                file.seek(parent["offsets"][name + suffix])
+                values = np.fromfile(file, dtype="<f4", count=parameter.numel())
+                if values.size != parameter.numel() or not np.isfinite(values).all():
+                    raise ValueError("Invalid parent numerical factors")
+                parameter.copy_(torch.from_numpy(values.reshape(tuple(parameter.shape))))
+
+
+def replay_order(examples, seed):
+    """Interleave sources throughout each pass without dropping examples."""
+    import random
+    from itertools import zip_longest
+    batches = {}
+    for index, example in enumerate(examples):
+        batches.setdefault(example.get("source_index", 0), []).append(index)
+    if len(batches) == 1:
+        return list(range(len(examples)))
+    rng = random.Random(seed)
+    for indices in batches.values():
+        rng.shuffle(indices)
+    return [index for row in zip_longest(*batches.values()) for index in row if index is not None]
+
+
 def run(job_path):
     began=time.monotonic()
     # Network-denied subprocess; environment also disables library downloads.
@@ -291,6 +322,9 @@ def run(job_path):
         if not isinstance(projection,torch.nn.Linear) or [projection.in_features,projection.out_features]!=target["dimensions"]:raise ValueError("Checkpoint tensor shape mismatch")
         adapted=LowRank(projection);setattr(parent,attribute,adapted)
         adapters.append((target["tensor"],adapted))
+    parent = cfg.get("parent")
+    if parent:
+        restore_parent(parent, adapters)
     params=[p for _,a in adapters for p in (a.a,a.b)]
     stage("dataset_encoding")
     def encode(e):
@@ -299,6 +333,9 @@ def run(job_path):
         labels=[-100]*len(prefix)+full[len(prefix):]
         return torch.tensor([full],device=device),torch.tensor([labels],device=device),len(prefix)
     groups={k:[encode(e) for e in cfg["examples"] if e["split"]==k] for k in ("train","eval","control")}
+    train_examples = [e for e in cfg["examples"] if e["split"] == "train"]
+    order = replay_order(train_examples, cfg["seed"])
+    validation_sources = [e.get("source_index", 0) for e in cfg["examples"] if e["split"] == "eval"]
     # All adapted projections lie in this suffix. Lower layers and their
     # parameters are frozen; repeated forward computation is unnecessary.
     stage("prefix_cache")
@@ -337,11 +374,30 @@ def run(job_path):
     def score(enabled):
         for _,adapted in adapters:adapted.enabled=enabled
         with torch.no_grad():
-            return {k:sum(float(loss(p)) for p in groups[k])/len(groups[k]) for k in ("eval","control")}
+            errors = [float(loss(pair)) for pair in groups["eval"]]
+            scores = {"eval": sum(errors) / len(errors),
+                      "control": sum(float(loss(p)) for p in groups["control"]) / len(groups["control"])}
+            for source in set(validation_sources):
+                values = [v for v, index in zip(errors, validation_sources) if index == source]
+                scores[f"source_{source}"] = sum(values) / len(values)
+            return scores
     stage("baseline_loss")
     baseline=score(False)
     if not all(math.isfinite(v) for v in baseline.values()):raise ValueError("Non-finite supervised baseline")
     for _,adapted in adapters:adapted.enabled=True
+    initial = score(True) if parent else baseline
+    def qualified(measured):
+        if not all(math.isfinite(value) for value in measured.values()):
+            return False
+        if measured["eval"] >= baseline["eval"] or measured["control"] > baseline["control"] + .05:
+            return False
+        if parent:
+            if measured["source_0"] >= min(initial["source_0"], baseline["source_0"]):
+                return False
+            return all(measured[f"source_{i}"] <= initial[f"source_{i}"] + .05
+                       for i in set(validation_sources) if i)
+        return True
+
     optimizer=torch.optim.AdamW(params,lr=cfg["learning_rate"])
     before_a=[a.a.detach().clone() for _,a in adapters]
     losses=[];validation=[];best=None;best_metrics=None;best_step=None
@@ -373,7 +429,7 @@ def run(job_path):
     for i in range(cfg["steps"]):
         optimizer.zero_grad(set_to_none=True)
         stage("training_forward")
-        l=regularized(groups["train"][i%len(groups["train"])])
+        l=regularized(groups["train"][order[i % len(order)]])
         if not bool(torch.isfinite(l)):raise ValueError("Non-finite supervised combined loss")
         stage("training_gradient")
         l.backward()
@@ -383,7 +439,7 @@ def run(job_path):
         if (i+1)%interval==0 or i+1==cfg["steps"]:
             stage("validation_loss")
             measured=score(True);validation.append({"step":i+1,**measured})
-            if measured["eval"]<baseline["eval"] and measured["control"]<=baseline["control"]+.05 and (best_metrics is None or measured["eval"]<best_metrics["eval"]):
+            if qualified(measured) and (best_metrics is None or measured["source_0"] < best_metrics["source_0"]):
                 best=[p.detach().cpu().clone() for p in params];best_metrics=measured;best_step=i+1
         # The step count is an upper budget, not a promise to discard a
         # validated checkpoint if the resource deadline is near. Leave a
@@ -409,7 +465,8 @@ def run(job_path):
              "steps":cfg["steps"],"steps_executed":len(losses),"stop_reason":stop_reason,"training_dtype":str(dtype),"prefix_cache":{"verified_examples":suffix.verified,"rejected_examples":suffix.rejected,"hits":suffix.hits,"bytes":suffix.bytes,"teacher_bytes":teacher_bytes,"frozen_parameter_bytes_released":suffix.released_bytes},"selected_step":best_step,"validation_curve":validation,"architecture":architecture,
              "response_policy":cfg["response_policy"],"preservation_position_budget":PRESERVATION_POSITION_BUDGET,"preservation_weight":float(cfg.get("preservation_weight",.15)),"samples":{k:len(v) for k,v in groups.items()},
              "peak_rss_raw":resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
-             "gate_passed":candidate["eval"]<baseline["eval"] and candidate["control"]<=baseline["control"]+.05}
+             "parent_sha256":parent["sha256"] if parent else None,"initial_validation":initial,
+             "gate_passed":best_step is not None and qualified(candidate)}
     Path(cfg["metrics"]).write_text(json.dumps(metrics,allow_nan=False))
 
 if __name__=="__main__":

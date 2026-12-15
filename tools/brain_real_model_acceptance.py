@@ -25,14 +25,14 @@ def main():
     p.add_argument("--foreign-gguf",type=Path)
     args=p.parse_args()
     if args.training_only and args.cycles!=1:p.error("Training-only requires one cycle; full sequential acceptance is a separate gate")
-    if args.verify_rollback and (args.training_only or args.cycles!=1 or not args.foreign_gguf):p.error("Rollback qualification requires one inference cycle and a foreign GGUF")
+    if args.verify_rollback and (args.training_only or not args.foreign_gguf):p.error("Rollback qualification requires inference and a foreign GGUF")
     if not os.environ.get("PODA_DATA_DIR") or not os.environ.get("PODA_DB_KEY_HEX"):
         raise SystemExit("Use a new explicit encrypted test profile, never the normal PODA profile")
     from poda_app.runtime import config,db,model_catalog,llama_install,inference
     from poda_app.brain import training,neural,learning,adapter_quality
     from poda_app.memory import store
     if config.DB_PATH.exists():raise SystemExit("Test profile must be empty")
-    report={"scope":"single-cycle F16 numerical training only" if args.training_only else "single-cycle runtime isolation and rollback" if args.verify_rollback else "sequential synthetic lessons on actual local pretrained checkpoint","deployed":False,"training_only":args.training_only,"verify_rollback":args.verify_rollback}
+    report={"scope":"single-cycle F16 numerical training only" if args.training_only else "single-cycle runtime isolation and rollback" if args.verify_rollback and args.cycles == 1 else "sequential synthetic lessons on actual local pretrained checkpoint","deployed":False,"training_only":args.training_only,"verify_rollback":args.verify_rollback}
     try:
         db.init_database()
         if not llama_install.executable():raise RuntimeError("Install the pinned local llama.cpp runtime first")
@@ -199,7 +199,7 @@ def main():
             result=adapter_quality.evaluate(row["adapter_id"],model,"communication",cases,True,public_fixture_diagnostics=cycle["public_fixture_outputs"])
             cycle["runtime_quality"]=result
             if not result["passed"]:raise RuntimeError("Actual llama.cpp role quality or prior capability retention failed")
-            if args.verify_rollback:rollback_test(row["adapter_id"],event,cases,cycle)
+            if args.verify_rollback and prior is None:rollback_test(row["adapter_id"],event,cases,cycle)
             cycle["passed"]=True;cycle["adapter_id"]=row["adapter_id"]
             return row["adapter_id"]
         first=run_cycle(event,examples,cases)

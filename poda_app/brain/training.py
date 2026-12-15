@@ -178,6 +178,8 @@ def stage(db,procedure_id,model_id,base_sha,source,source_sha,steps,consent,prio
     bytes_estimate=sum(4*rank*sum(t["dimensions"]) for t in targets)
     if bytes_estimate>neural.MAX_ADAPTER//2:raise ValueError("Adaptation exceeds safe artifact budget")
     replay=replay_sources(db,prior_adapter_id,model_id,base_sha)
+    if procedure_id in replay:
+        raise ValueError("The new procedure is already in the parent adapter")
     examples=dataset(db,procedure_id,replay)
     if prior_adapter_id:
         from .adapter_quality import normalized
@@ -216,6 +218,30 @@ def worker_failure(path):
     except (OSError,ValueError,KeyError,TypeError,AttributeError):pass
     return "worker:unreported_failure"
 
+def prepare_parent(record, root, targets, rank):
+    """Materialize only the reviewed trainer's exact FP32 factor layout."""
+    artifact = record["artifact"]
+    if hashlib.sha256(artifact).hexdigest() != record["adapter_sha256"]:
+        raise ValueError("Parent adapter fingerprint changed")
+    path = root / "parent.gguf"
+    with path.open("xb") as file:
+        file.write(artifact)
+    layout = neural.inspect_gguf(path)
+    expected = {}
+    for target in targets:
+        width, height = target["dimensions"]
+        expected[target["tensor"] + ".lora_a"] = [width, rank]
+        expected[target["tensor"] + ".lora_b"] = [rank, height]
+    if layout["metadata"].get("adapter.lora.alpha") != rank or len(layout["tensors"]) != len(expected):
+        raise ValueError("Parent adapter scale or target count changed")
+    offsets = {}
+    for tensor in layout["tensors"]:
+        name = tensor["name"]
+        if name in offsets or tensor["ggml_type"] != 0 or tensor["shape"] != expected.get(name):
+            raise ValueError("Parent adapter factor type or dimensions changed")
+        offsets[name] = layout["data_offset"] + tensor["offset"]
+    return {"path": str(path), "sha256": record["adapter_sha256"], "offsets": offsets}
+
 def next_job():
     from ..runtime.db import connect
     from ..runtime import inference
@@ -249,7 +275,12 @@ def next_job():
         if source_hash(cfg["source"])!=job["source_sha256"]:raise ValueError("Source checkpoint changed")
         with tempfile.TemporaryDirectory(prefix="poda-brain-train-") as d:
             root=Path(d);os.chmod(root,0o700)
-            cfg.update({"examples":[{k:e[k] for k in ("input","target","split")} for e in examples],
+            if cfg.get("prior_adapter_id"):
+                parent = neural.load(cfg["prior_adapter_id"], job["model_id"], evaluation=True)
+                cfg["parent"] = prepare_parent(parent, root, cfg["targets"], cfg["rank"])
+            source_order = list(dict.fromkeys([job["procedure_id"], *cfg.get("replay_procedures", [])]))
+            cfg.update({"examples":[dict(input=e["input"], target=e["target"], split=e["split"],
+                                          source_index=source_order.index(e["procedure_id"])) for e in examples],
                         "progress":str(root/"progress.json"),"metrics":str(root/"metrics.json"),"output":str(root/"adapter.gguf"),"failure":str(root/"failure.json")})
             path=root/"job.json"
             with os.fdopen(os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),"w") as f:json.dump(cfg,f)
@@ -298,6 +329,11 @@ def next_job():
                     if not state or state[0]!="running":return
                     if ids!={e["id"] for e in dataset(db,job["procedure_id"],cfg.get("replay_procedures",[]))}:raise ValueError("Dataset changed")
                     if source_hash(cfg["source"])!=job["source_sha256"]:raise ValueError("Source checkpoint changed")
+                    if cfg.get("prior_adapter_id"):
+                        if replay_sources(db,cfg["prior_adapter_id"],job["model_id"],job["base_sha256"]) != cfg["replay_procedures"]:
+                            raise ValueError("Parent adapter review changed during training")
+                        if metrics.get("parent_sha256") != cfg["parent"]["sha256"]:
+                            raise ValueError("Missing numerical parent initialization evidence")
                     adapter=neural.register(db,job["model_id"],job["base_sha256"],job["procedure_id"],cfg["output"])
                     db.execute("UPDATE brain_training_jobs SET state='succeeded',metrics_json=?,adapter_id=?,updated_at=? WHERE id=?",(json.dumps(metrics),adapter,now(),job["id"]))
             finally:
