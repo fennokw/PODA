@@ -789,6 +789,7 @@
 
   async function loadMemoryViewer() {
     const generation=++loadGeneration;
+    $('#addCloud').disabled = $('#addMemoryNode').disabled = true;
     setStatus('LOADING MEMORY SCENE…', 'busy');
     const data = await api('/memory/open3d/scene');
     if(generation!==loadGeneration)return;
@@ -800,6 +801,7 @@
     $('#commitMemoryChanges').disabled = true; setStatus('NO PENDING CHANGES', 'clean');
     memoryScene = new Open3DMemoryWeb($('#memoryGL'), $('#memoryLabels'), data, showNode, markDirty);
     window.__podaScene = memoryScene;
+    $('#addCloud').disabled = $('#addMemoryNode').disabled = false;
     const overlayToggle=$('#brainOverlay');if(overlayToggle){overlayToggle.setAttribute('aria-pressed','true');overlayToggle.onclick=()=>{if(!memoryScene)return;memoryScene.brainOverlayShown=!memoryScene.brainOverlayShown;overlayToggle.setAttribute('aria-pressed',String(memoryScene.brainOverlayShown));};}
     $$('.density-seg button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.density === memoryScene.density ? 'true' : 'false'));
     $$('.surface-seg button').forEach((b) => b.setAttribute('aria-pressed', (b.dataset.surfaces === 'shown') === memoryScene.surfacesShown ? 'true' : 'false'));

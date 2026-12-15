@@ -6,7 +6,7 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from ..runtime import config
 from ..runtime.db import connect, now_iso, rows, one, get_setting, set_setting
@@ -72,6 +72,11 @@ class MemoryDraftNode(BaseModel):
     z: float = 0.0
     pinned: bool = True
     importance: float = 0.5
+
+    @field_validator("reference_triggers", mode="before")
+    @classmethod
+    def empty_legacy_triggers(cls, value):
+        return "" if value is None else value
 
 
 class MemoryCommitRequest(BaseModel):

@@ -1,0 +1,116 @@
+"""Exercise the real Brain viewer with Chromium and an isolated encrypted profile."""
+import argparse
+from contextlib import closing
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.request import urlopen
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def exercise(browser, address, count):
+    from playwright.sync_api import expect
+
+    page = browser.new_page()
+    errors = []
+    def page_error(exc):
+        errors.append(str(exc))
+        print("Browser error:", exc, flush=True)
+    page.on("pageerror", page_error)
+    page.goto(address + "/")
+    page.goto(address + "/memory-viewer")
+    expect(page.locator("#rendererBadge")).to_contain_text("VOLUMETRIC CLOUDS")
+    views = {
+        "brainTimeline": "select",
+        "brainObjectives": "p",
+        "brainLearning": "button.btn-primary",
+        "brainRegions": "button.btn-primary",
+        "brainTraining": "[aria-label='Dataset split']",
+        "brainNeural": "[aria-label='Base model']",
+        "brainExperiments": "input",
+    }
+    dialog = page.locator("dialog[open]")
+    for button, content in views.items():
+        page.locator("#" + button).click()
+        expect(dialog.locator(content).first).to_be_visible()
+        expect(dialog.locator(".notice-danger")).to_have_count(0)
+        dialog.get_by_role("button", name="Close", exact=True).click()
+
+    def draft(marker):
+        page.locator("#addMemoryNode").click()
+        dialog.locator("textarea").fill(marker)
+        dialog.get_by_role("button", name="Save", exact=True).click()
+        expect(page.locator("#commitMemoryChanges")).to_be_enabled()
+        assert count(marker) == 0
+
+    draft("Disposable draft memory")
+    page.locator("#discardDraft").click()
+    dialog.get_by_role("button", name="Discard draft", exact=True).click()
+    expect(page.locator("#commitMemoryChanges")).to_be_disabled()
+    assert count("Disposable draft memory") == 0
+    draft("Persistent synthetic memory")
+    with page.expect_response(lambda response: response.url.endswith("/memory/transaction/commit")) as saved:
+        page.locator("#commitMemoryChanges").click()
+    assert saved.value.ok, saved.value.text()
+    expect(page.locator("#memoryDraftStatus")).to_have_attribute("data-mode", "clean")
+    assert count("Persistent synthetic memory") == 1
+    page.reload()
+    page.locator("#memorySearchInput").fill("Persistent synthetic memory")
+    expect(page.locator("#memorySearchResults")).to_contain_text("Persistent synthetic memory")
+    assert count("Disposable draft memory") == 0
+    assert not errors, errors
+    print(f"{len(views)} live views, discard, commit and reload passed", flush=True)
+
+
+def main():
+    from playwright.sync_api import sync_playwright
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--chromium", help="Use an installed Chromium executable")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as root, socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        address = f"http://127.0.0.1:{port}"
+        os.environ.update(PODA_DATA_DIR=root + "/profile", PODA_BACKUP_DIR=root + "/backups",
+                          PODA_PORT=str(port), PODA_DB_ENCRYPTION="required", PODA_DB_KEY_HEX=os.urandom(32).hex())
+        sys.path.insert(0, str(ROOT))
+        from poda_app.runtime.db import connect
+
+        def count(marker):
+            with closing(connect()) as conn:
+                return conn.execute("SELECT count(*) FROM memory_nodes WHERE title=?", (marker,)).fetchone()[0]
+
+        proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "poda_app.main:app", "--fd", str(listener.fileno())],
+                                cwd=ROOT, pass_fds=(listener.fileno(),))
+        try:
+            deadline = time.monotonic() + 45
+            while True:
+                try:
+                    with urlopen(address + "/", timeout=1):
+                        break
+                except OSError:
+                    if proc.poll() is not None or time.monotonic() > deadline:
+                        raise
+                    time.sleep(.1)
+            with sync_playwright() as runner:
+                browser = runner.chromium.launch(executable_path=args.chromium, args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"])
+                try:
+                    exercise(browser, address, count)
+                finally:
+                    browser.close()
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+
+if __name__ == "__main__":
+    main()
