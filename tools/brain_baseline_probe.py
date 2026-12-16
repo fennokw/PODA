@@ -22,7 +22,7 @@ def fixture():
                  and len(node.targets)==1 and isinstance(node.targets[0],ast.Name) and node.targets[0].id==name]
         if len(matches)!=1:raise ValueError("Public acceptance fixture identity changed")
         return ast.literal_eval(matches[0])
-    return literal("cases"),literal("examples")
+    return [literal("cases"), literal("cases2")], literal("examples")
 
 
 def probe_tokens(worker,model,tokenizer,architecture,examples):
@@ -63,8 +63,8 @@ def main():
     try:
         db.init_database()
         db.set_setting("llama_settings",json.dumps({**inference.settings(),"backend":"cpu","speculation":"none"}))
-        cases,examples=fixture()
-        controls=[c for c in cases if c["split"]=="control"]
+        suites,examples=fixture()
+        controls=[[c for c in cases if c["split"]=="control"] for cases in suites]
         tokenizer=AutoTokenizer.from_pretrained(str(args.source),local_files_only=True,trust_remote_code=False)
         architecture=json.loads((args.source/"config.json").read_text())["model_type"]
         report["source_sha256"]=training.source_hash(str(args.source.resolve()))
@@ -74,17 +74,21 @@ def main():
             result={"file":path.name,"base_sha256":neural.fingerprint(item["path"])}
             report["models"].append(result)
             began=time.perf_counter()
-            actual=inference.baseline_brain_suite(model,[c["prompt"] for c in controls])
-            if len(actual)!=len(controls) or any(x["verified_loaded"] for x in actual):raise RuntimeError("Invalid adapter-free diagnostic")
-            result["controls"]=[{"case":c,"observed":a} for c,a in zip(controls,actual)]
-            result["correct"]=sum(adapter_quality.normalized(c["expected"])==adapter_quality.normalized(a["text"]) for c,a in zip(controls,actual))
-            result["n"]=len(controls)
+            result["cycles"] = []
+            for cycle, group in enumerate(controls, start=1):
+                actual=inference.baseline_brain_suite(model,[c["prompt"] for c in group])
+                if len(actual)!=len(group) or any(x["verified_loaded"] for x in actual):
+                    raise RuntimeError("Invalid adapter-free diagnostic")
+                correct=sum(adapter_quality.normalized(c["expected"])==adapter_quality.normalized(a["text"])
+                            for c,a in zip(group,actual))
+                result["cycles"].append({"cycle":cycle,"correct":correct,"n":len(group),
+                    "controls":[{"case":c,"observed":a} for c,a in zip(group,actual)]})
             with inference._chat.lease(model,4096) as worker:
                 inference.verify_adapter_state(worker)
                 result["template_checks"]=probe_tokens(worker,model,tokenizer,architecture,examples)
             inference.shutdown()
             result["elapsed_s"]=round(time.perf_counter()-began,3)
-            result["passed"]=result["correct"]>=adapter_quality.MIN_CONTROL and all(x["equal"] for x in result["template_checks"])
+            result["passed"]=all(c["correct"]>=adapter_quality.MIN_CONTROL for c in result["cycles"]) and all(x["equal"] for x in result["template_checks"])
         report["passed"]=all(x["passed"] for x in report["models"])
         if not report["passed"]:raise RuntimeError("Baseline or tokenizer parity diagnostic failed")
     finally:

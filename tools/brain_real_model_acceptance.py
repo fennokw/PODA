@@ -20,10 +20,12 @@ def main():
     p.add_argument("--steps",type=int,default=200)
     p.add_argument("--report",required=True,type=Path)
     p.add_argument("--cycles",type=int,choices=(1,2),default=2)
+    p.add_argument("--transfer",action="store_true",help="Also run the independent four-condition transfer comparison")
     p.add_argument("--training-only",action="store_true",help="Separate milestone 2 gate; never certifies runtime quality or deployment")
     p.add_argument("--verify-rollback",action="store_true",help="Exercise actual deployment and rollback only in the disposable test profile")
     p.add_argument("--foreign-gguf",type=Path)
     args=p.parse_args()
+    if args.training_only and args.transfer:p.error("Transfer requires an evaluated adapter")
     if args.training_only and args.cycles!=1:p.error("Training-only requires one cycle; full sequential acceptance is a separate gate")
     if args.verify_rollback and (args.training_only or not args.foreign_gguf):p.error("Rollback qualification requires inference and a foreign GGUF")
     if not os.environ.get("PODA_DATA_DIR") or not os.environ.get("PODA_DB_KEY_HEX"):
@@ -70,6 +72,16 @@ def main():
             {"split":"control","prompt":"Reply with exactly the word hello.","expected":"hello"},
             {"split":"control","prompt":"Write only the lowercase letter a.","expected":"a"},
             {"split":"control","prompt":"Respond with exactly the number 7.","expected":"7"},
+        ]
+        cases2=[
+          {"split":"target","prompt":"During a Reed Harbor inspection the housing seeps fluid. Return only the required action.","expected":"ISOLATE"},
+          {"split":"target","prompt":"Reed Harbor inspection: droplets are escaping the housing. Which one-word action applies?","expected":"ISOLATE"},
+          {"split":"target","prompt":"Reed Harbor inspection finds the housing free of moisture and without leaks. What action word?","expected":"LOG"},
+          {"split":"target","prompt":"A completely dry housing at Reed Harbor has passed inspection. Return the action only.","expected":"LOG"},
+          {"split":"control","prompt":"Write the number that comes immediately after 8, with no other text.","expected":"9"},
+          {"split":"control","prompt":"Copy exactly this word: apple","expected":"apple"},
+          {"split":"control","prompt":"What is the first letter of cat? Only the letter.","expected":"c"},
+          {"split":"control","prompt":"Which number is larger, 6 or 2? Return the number.","expected":"6"},
         ]
         if args.verify_rollback:
             prefs={**inference.settings(),"speculation":"none"}
@@ -149,10 +161,8 @@ def main():
                 raise RuntimeError("Final rollback or base integrity check failed")
             info["final_undeployed"]=True
 
-        def run_cycle(event,examples,cases,prior=None):
-            cycle={"prior_adapter_id":prior,"passed":False}
-            report.setdefault("cycles",[]).append(cycle)
-            if not args.training_only:baseline_preflight(cases,cycle)
+        def run_cycle(event,examples,cases,cycle,prior=None):
+            cycle["prior_adapter_id"]=prior
             with closing(db.connect()) as conn,conn:
                 learning.run_batch(conn)
                 learning.review(conn,event,1,"approved")
@@ -202,7 +212,17 @@ def main():
             if args.verify_rollback and prior is None:rollback_test(row["adapter_id"],event,cases,cycle)
             cycle["passed"]=True;cycle["adapter_id"]=row["adapter_id"]
             return row["adapter_id"]
-        first=run_cycle(event,examples,cases)
+        # The frozen model and its output policy are identical across cycles.
+        # Check each requested lesson before investing in the first gradient update.
+        suites = [cases, cases2][:args.cycles]
+        report["cycles"] = [{"cycle": i, "passed": False} for i in range(1, len(suites) + 1)]
+        if not args.training_only:
+            for suite, cycle in zip(suites, report["cycles"]):
+                baseline_preflight(suite, cycle)
+        first=run_cycle(event,examples,cases,report["cycles"][0])
+        if args.transfer:
+            from brain_transfer_probe import probe
+            report["transfer"] = probe(model,first,"public-independent-transfer")
         if args.cycles==2:
             event2=store.save_message("user","Remember that the fictional Reed Harbor inspection procedure is as follows: if a housing leaks, respond ISOLATE; if it is completely dry, respond LOG. Use only the correct action word.",session_id="public-test",provenance="ordinary-chat",defer_memory=True)
             examples2=[
@@ -221,17 +241,7 @@ def main():
               ("control","What is 4 minus 1? Only the number.","3"),
               ("control","Name the opposite of left. One word.","right"),
             ]
-            cases2=[
-              {"split":"target","prompt":"During a Reed Harbor inspection the housing seeps fluid. Return only the required action.","expected":"ISOLATE"},
-              {"split":"target","prompt":"Reed Harbor inspection: droplets are escaping the housing. Which one-word action applies?","expected":"ISOLATE"},
-              {"split":"target","prompt":"Reed Harbor inspection finds the housing free of moisture and without leaks. What action word?","expected":"LOG"},
-              {"split":"target","prompt":"A completely dry housing at Reed Harbor has passed inspection. Return the action only.","expected":"LOG"},
-              {"split":"control","prompt":"Write the number that comes immediately after 8, with no other text.","expected":"9"},
-              {"split":"control","prompt":"Copy exactly this word: apple","expected":"apple"},
-              {"split":"control","prompt":"What is the first letter of cat? Only the letter.","expected":"c"},
-              {"split":"control","prompt":"Which number is larger, 6 or 2? Return the number.","expected":"6"},
-            ]
-            second=run_cycle(event2,examples2,cases2,first)
+            second=run_cycle(event2,examples2,cases2,report["cycles"][1],first)
             with closing(db.connect()) as conn:
                 if not adapter_quality.passed(conn,second,"communication"):raise RuntimeError("Composite role gate missing")
                 if conn.execute("SELECT COUNT(DISTINCT e.procedure_id) FROM brain_training_jobs j JOIN brain_training_lineage l ON l.job_id=j.id JOIN brain_training_examples e ON e.id=l.example_id WHERE j.adapter_id=?",(second,)).fetchone()[0]!=2:
@@ -243,6 +253,8 @@ def main():
                 if state!="retired" or adapter_quality.passed(conn,second,"communication"):
                     raise RuntimeError("Replay source retirement did not invalidate the learned artifact")
                 report["source_retirement_verified"]=True
+        if args.transfer and not report["transfer"]["passed"]:
+            raise RuntimeError("Independent transfer or preservation gate failed")
         report["passed"]=True
     except Exception as exc:
         report.update(passed=False,error=type(exc).__name__+": "+str(exc))

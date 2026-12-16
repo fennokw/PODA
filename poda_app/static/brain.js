@@ -361,7 +361,7 @@
     try{
       const [f,p,n,l]=await Promise.all([api('/brain/features'),api('/brain/patches'),api('/brain/neural'),api('/brain/learning')]);
       const proc=el('select',{class:'input','aria-label':'Approved source procedure'},...l.procedures.filter(x=>x.state==='approved').map(x=>el('option',{value:x.id},x.content.slice(0,100))));
-      const source=el('input',{class:'input',placeholder:'Local Llama safetensors directory'});
+      const source=el('input',{class:'input',placeholder:'Local Llama or Qwen2 text safetensors directory'});
       const sha=el('input',{class:'input',placeholder:'Source fingerprint'});
       const hash=el('button',{class:'btn'},'Fingerprint source');
       const layer=el('input',{class:'input',type:'number',min:0,value:0,'aria-label':'Transformer layer'});

@@ -722,11 +722,14 @@ def verify_adapter_state(worker,record=None):
 def baseline_brain_suite(model,prompts):
     return compare_brain_adapter_suite(model,None,prompts)["baseline"]
 
-def compare_brain_adapter_suite(model,record,prompts,*,reference=None):
+def compare_brain_adapter_suite(model,record,prompts,*,reference=None,evidence=None):
     """Frozen baseline and actual GGUF adapter, same seed and decoding, one
     worker per variant. No tools, approvals, external requests or side effects."""
     from ..brain import neural
     if not 1<=len(prompts)<=24:raise ValueError("Invalid suite size")
+    if evidence is not None and (len(evidence)!=len(prompts) or
+            any(not isinstance(item,str) or len(item)>3500 for item in evidence)):
+        raise ValueError("Each prompt requires its own bounded retrieved evidence")
     if not _chat.lock.acquire(blocking=False):raise InferenceError("The chat model is busy")
     began=time.perf_counter()
     try:
@@ -746,7 +749,10 @@ def compare_brain_adapter_suite(model,record,prompts,*,reference=None):
                 for prompt in prompts:
                     # Identical production formatting policy; no memory,
                     # example answers, tools, or benchmark-specific hints.
-                    payload=_payload(response_policy.review_messages(prompt),model,{"temperature":0.,"num_predict":256,"seed":42,"cache_prompt":False},None,False,None,False)
+                    messages=response_policy.review_messages(prompt)
+                    if evidence is not None:
+                        messages[0]["content"]+="\n"+evidence[len(results)]
+                    payload=_payload(messages,model,{"temperature":0.,"num_predict":256,"seed":42,"cache_prompt":False},None,False,None,False)
                     count=_count_prompt(worker,payload)
                     if count is not None and count+384>context:raise ContextOverflow(count,context)
                     response=next(_complete_sync(payload,worker,120))

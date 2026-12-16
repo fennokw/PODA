@@ -19,3 +19,14 @@ class IdentityTests(unittest.TestCase):
         for change in ({"quantizer_sha256":""},{"quantizer_threads":2},{"format":"unknown"},{"intermediate_format":"q4"}):
             self.assertFalse(valid({"checkpoint_identity":{**proof,**change}},"a"*64,"b"*64))
         with self.assertRaises(ValueError):format_for_file_type(999)
+
+    def test_calibrated_identity_requires_matrix_digest_and_safe_filename(self):
+        proof = {"method":"exact_local_calibrated_quantization", "source_sha256":"a"*64,
+                 "base_sha256":"b"*64, "converter_sha256":"c"*64, "quantizer_sha256":"d"*64,
+                 "format":"Q4_K_M", "intermediate_format":"f16", "quantizer_threads":1,
+                 "imatrix_file":"calibration/public.gguf", "imatrix_sha256":"e"*64}
+        def accepts(**overrides):
+            return valid({"checkpoint_identity":{**proof, **overrides}},"a"*64,"b"*64)
+        self.assertTrue(accepts())
+        self.assertFalse(accepts(imatrix_sha256="unknown"))
+        self.assertFalse(accepts(imatrix_file="calibration/../public.gguf"))
