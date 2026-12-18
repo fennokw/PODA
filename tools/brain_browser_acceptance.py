@@ -14,10 +14,12 @@ from urllib.request import urlopen
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def exercise(browser, address, count):
+def exercise(browser, address, count, fixture_objective):
     from playwright.sync_api import expect
 
     page = browser.new_page()
+    page.set_default_timeout(30000)
+    expect.set_options(timeout=30000)
     errors = []
     def page_error(exc):
         errors.append(str(exc))
@@ -46,6 +48,8 @@ def exercise(browser, address, count):
     }
     dialog = page.locator("dialog[open]")
     page.locator("#brainTimeline").click()
+    from poda_app.imports.service import identity
+    dialog.get_by_label("Provenance stream").select_option("import-" + identity("claude", "browser-import"))
     expect(dialog).to_contain_text(marker)
     dialog.get_by_role("button",name="Close",exact=True).click()
     page.locator("#memorySearchInput").fill(marker)
@@ -55,6 +59,18 @@ def exercise(browser, address, count):
         expect(dialog.locator(content).first).to_be_visible()
         expect(dialog.locator(".notice-danger")).to_have_count(0)
         dialog.get_by_role("button", name="Close", exact=True).click()
+
+    # Inspect and change a real objective through the actual UI. No grants
+    # or external effects are created by these transitions.
+    page.locator("#brainObjectives").click()
+    expect(dialog).to_contain_text(fixture_objective)
+    dialog.get_by_role("button", name="paused", exact=True).click()
+    page.get_by_role("button", name="Confirm", exact=True).click()
+    expect(dialog).to_contain_text("paused · " + fixture_objective)
+    dialog.get_by_role("button", name="active", exact=True).click()
+    page.get_by_role("button", name="Confirm", exact=True).click()
+    expect(dialog).to_contain_text("active · " + fixture_objective)
+    dialog.get_by_role("button", name="Close", exact=True).click()
 
     def draft(marker):
         page.locator("#addMemoryNode").click()
@@ -78,8 +94,28 @@ def exercise(browser, address, count):
     page.locator("#memorySearchInput").fill("Persistent synthetic memory")
     expect(page.locator("#memorySearchResults")).to_contain_text("Persistent synthetic memory")
     assert count("Disposable draft memory") == 0
+    page.locator("#memorySearchResults").get_by_role("option").filter(has_text="Persistent synthetic memory").click()
+    page.get_by_role("button", name="Association weights & revisions").click()
+    weight = dialog.get_by_label("Association weight").first
+    expect(weight).to_be_enabled()
+    original = weight.input_value()
+    edited = "0.31" if original != "0.31" else "0.63"
+    weight.fill(edited)
+    dialog.get_by_role("button", name="Discard", exact=True).first.click()
+    expect(weight).to_have_value(original)
+    weight.fill(edited)
+    with page.expect_response(lambda r: "/brain/associations/" in r.url and r.url.endswith("/commit")) as changed:
+        dialog.get_by_role("button", name="Commit weight", exact=True).first.click()
+    assert changed.value.ok
+    expect(weight).to_have_value(edited)
+    dialog.get_by_role("button", name="Revisions", exact=True).first.click()
+    with page.expect_response(lambda r: "/brain/associations/revisions/" in r.url and r.url.endswith("/rollback")) as reversed_edit:
+        dialog.get_by_role("button", name="Rollback", exact=True).first.click()
+    assert reversed_edit.value.ok
+    expect(weight).to_have_value(original)
+    dialog.get_by_role("button", name="Close", exact=True).click()
     assert not errors, errors
-    print(f"{len(views)} live views, discard, commit and reload passed", flush=True)
+    print(f"{len(views)} live views, objective pause/resume, weight discard/commit/rollback and graph reload passed", flush=True)
 
 
 def main():
@@ -112,10 +148,18 @@ def main():
                     if proc.poll() is not None or time.monotonic() > deadline:
                         raise
                     time.sleep(.1)
+            from poda_app.memory import store
+            from poda_app.brain import objectives
+            objective = "Synthetic browser objective"
+            store.save_message("user", objective, session_id="browser-objective", defer_memory=False)
+            # The native save function returns the retained message identity.
+            with closing(connect()) as conn, conn:
+                event_id = conn.execute("SELECT id FROM brain_events WHERE stream_id='session:browser-objective' AND role='user'").fetchone()[0]
+                assert objectives.begin(conn, event_id, "browser-objective")
             with sync_playwright() as runner:
                 browser = runner.chromium.launch(executable_path=args.chromium, args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"])
                 try:
-                    exercise(browser, address, count)
+                    exercise(browser, address, count, objective)
                 finally:
                     browser.close()
         finally:

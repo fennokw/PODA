@@ -25,7 +25,7 @@ On each continuation, complete the earliest unfinished milestone. Implement, int
 | 11 | Context and generic computer use | Actual-model reference resolution and unfamiliar application fixtures pass without app-name hardcoding | PASS — 20/20 exact reference identities, zero wrong targets, both unfamiliar UI fixtures and regression gates passed |
 | 12 | Unified experience and memory | Retained chronology, committed graph-edit influence, temporal retrieval, associative regions and bounded context verified | PASS — cross-stream lineage, historical source version, production chat and timeline wiring; all four exact-revision qualification workflows passed |
 | 13 | Procedural learning and Sleep | Verified experiences form durable, reviewed reusable procedures with provenance | PASS — durable queue and crash recovery, full typed proof sets, revisioned review, actual local-model recall and fresh planner reapplication, Linux/macOS gates |
-| 14 | Sequential continual neural learning | Actual successive cycles demonstrate new learning, prior retention and source-retirement enforcement | Pending |
+| 14 | Sequential continual neural learning | Actual successive cycles demonstrate new learning, prior retention and source-retirement enforcement | Prior qualified F16 and calibrated Q4 evidence accepted; exact release rerun pending |
 | 15 | Generalization, preservation, identity | Independent reasoning, coding, communication and transfer tests; baseline/retrieval/neural/combined comparisons | Pending |
 | 16 | Experimental neural interventions | Supported real numerical feature, activation and weight interventions measured and reversible; unsupported features clearly labeled | Pending |
 | 17 | UI and diagnostics | Graph edits, objectives, learning, neural inspector, revisions, history and controls tested end to end | Pending |
@@ -565,3 +565,28 @@ The earlier successful desktop artifact is not a downloadable build of these
 changes. Do not mark milestones 14–20 or the entire release certified until all
 applicable final gates have passed. All new measurements use synthetic profiles;
 the owner's real large-export and physical Mac checks remain separate.
+
+
+### Follow-up browser and scalability checks
+
+On the production-equivalent `d08f4dc` / `f5d1516` source, isolated Chromium also
+paused and resumed an actual synthetic objective through the UI, discarded an
+association weight draft, committed a new weight, inspected its recorded revision,
+and rolled back to the original weight through the real API. The test checks
+the rendered numeric values and HTTP success; it is not a substitute for an
+actual-model neural inspector experiment. The expanded browser test exercised
+multiple chronology streams by selecting the exact imported stream rather than
+assuming it was first.
+
+The fresh 100,000-event synthetic chronology gate reconstructed 100,000/100,000
+events (1,000 archived), including recall of the earliest retained item. Indexed
+synthetic-vector top-1 was 24/24 at 1k, 10k and 100k; at 100k median/p95 indexed
+97.547/121.398 ms vs bounded baseline 183.873/329.906 ms. This benchmark used
+64-dimensional synthetic embeddings and concurrent workloads, not a claim of
+real-model or end-user latency.
+
+Local JS regressions 25 passed; separate memory pairing 8 passed. An initial
+unfiltered Python run yielded 716 passed, 21 skipped and 6 failures: five
+packaged-backend tests require the absent macOS build, and scanned PDF OCR lacked
+the declared RapidOCR dependency. The isolated OCR case passed after installing
+the pinned package. The Mac packaging workflow is still a required release gate.
