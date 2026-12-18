@@ -34,7 +34,7 @@ def _chatgpt_zip() -> bytes:
     return buf.getvalue()
 
 
-def test_chatgpt_export_import_creates_visible_memories_and_clouds(client, monkeypatch):
+def test_chatgpt_export_import_creates_native_events_and_visible_memories(client, monkeypatch):
     # Keep the test deterministic/offline; the importer must still succeed without llama.cpp.
     from poda_app.imports import service
     monkeypatch.setattr(service, "derive_profile", lambda convs: {
@@ -53,18 +53,19 @@ def test_chatgpt_export_import_creates_visible_memories_and_clouds(client, monke
     assert payload["provider"] == "chatgpt"
     assert payload["conversations"] == 2
     assert payload["memories"] >= 3  # two exchanges + visible profile node
-    assert len(payload["clouds"]) >= 1
-
     conn = connect()
     try:
-        imported = conn.execute("SELECT COUNT(*) FROM memory_nodes WHERE source_ref LIKE 'llm-import:%'").fetchone()[0]
-        domains = conn.execute("SELECT COUNT(*) FROM memory_nodes WHERE node_type='domain' AND tags_json LIKE '%topic-cloud%'").fetchone()[0]
-        exchange = conn.execute("SELECT COUNT(*) FROM memory_nodes WHERE memory_kind='exchange' AND source_ref LIKE 'llm-import:%'").fetchone()[0]
+        events = conn.execute("""SELECT e.stream_id,e.id,e.content,e.sequence_no FROM brain_experience_view e
+            JOIN brain_import_sources i ON i.event_id=e.id WHERE i.provider='chatgpt'
+            ORDER BY e.stream_id,e.sequence_no""").fetchall()
+        assert len(events) == 4
+        assert [row["sequence_no"] for row in events] == [1,2,1,2]
+        for stream, eid, content, sequence in events:
+            assert conn.execute("SELECT 1 FROM memory_nodes WHERE source_message_id=?", (eid,)).fetchone()
+            timeline = client.get("/brain/timeline",params={"session_id":stream.removeprefix("session:")}).json()
+            assert any(e["id"] == eid and e["content"] == content for e in timeline["events"])
     finally:
         conn.close()
-    assert imported >= 3
-    assert domains >= 1
-    assert exchange == 2
     assert "concise patches" in get_setting("imported_user_profile")
 
 
@@ -95,19 +96,91 @@ def test_imported_profile_is_injected_as_fallible_personalization_context(client
     assert "never overrides" in block
 
 
-def test_future_chat_can_match_imported_topic_cloud(client):
-    from poda_app.memory import store
-    conn = connect()
-    try:
-        cloud = conn.execute("SELECT id,title,tags_json FROM memory_nodes WHERE node_type='domain' AND tags_json LIKE '%topic-cloud%' LIMIT 1").fetchone()
-        assert cloud is not None
-        import json as _json
-        tags = _json.loads(cloud["tags_json"] or "[]")
-        cue = next((t for t in tags if t not in {"imported", "topic-cloud"}), cloud["title"])
-        chosen = store.parent_for_text(f"I want to continue working on {cue} today", conn)
-        # Another imported topic cloud may legitimately rank higher when their
-        # tags overlap; reject only orphaned/nonexistent destinations.
-        assert chosen in {"seed-project-priorities", "seed-calendar-events", "seed-email-triage", "seed-personal-memory", store.CONVERSATION_CLOUD} or conn.execute(
-            "SELECT 1 FROM memory_nodes WHERE id=? AND node_type='domain'", (chosen,)).fetchone() is not None
-    finally:
-        conn.close()
+def test_current_brain_retrieves_imported_experience(client):
+    from poda_app.brain import graph
+    with connect() as conn:
+        found = graph.lexical(conn, "concise patch-style code changes", "fresh", None, global_history=True)
+    assert any("concise patch-style" in row["content"] for row in found)
+
+def test_claude_raw_overlap_and_forgotten_memory(client):
+    from poda_app.imports.service import identity
+    text = "A" * 26_000 + " retained ending"
+    chat = {"uuid":"claude-test","chat_messages":[
+        {"uuid":"m1","sender":"human","text":"","content":[{"type":"text","text":text}],"created_at":"2020-01-01"},
+        {"uuid":"m2","sender":"assistant","text":"Synthetic reply","parent_message_uuid":"m1","created_at":"2020-01-02"}]}
+    def send():
+        return client.post("/imports/llm-export?filename=conversations.json&apply_profile=false",
+                           content=json.dumps([chat]),headers={"content-type":"application/json"})
+    assert send().json()["messages"] == 2
+    eid = identity("claude","claude-test","m1")
+    with connect() as db:
+        assert db.execute("SELECT content FROM brain_experience_view WHERE id=?",(eid,)).fetchone()[0] == text
+        assert db.execute("SELECT parent_id FROM brain_event_relations WHERE child_id=? AND kind='REPLY_TO'",
+                          (identity("claude","claude-test","m2"),)).fetchone()[0] == eid
+    assert client.post("/brain/events/"+eid+"/forget",json={"confirm":True}).status_code == 200
+    chat["chat_messages"].append({"uuid":"m3","sender":"human","text":"a new turn"})
+    out = send().json()
+    assert out["messages"] == 1 and out["details"]["duplicates"] == 2
+    with connect() as db:
+        assert db.execute("SELECT state,content FROM brain_experience_view WHERE id=?",(eid,)).fetchone()[0] == "deleted"
+
+def test_saved_memory_and_atomic_failure(client):
+    records=[{"id":"saved-one","memory":"The saved preference is amber."}]
+    r=client.post("/imports/llm-export?filename=memories.json&apply_profile=false",json=records)
+    assert r.status_code==200 and r.json()["memories"]==1
+    with connect() as db:
+        before=db.execute("SELECT count(*) FROM brain_events").fetchone()[0]
+    broken=json.dumps([{"id":"incomplete","messages":[{"role":"user","text":"this rolls back"}]}])[:-1]+",!"
+    assert client.post("/imports/llm-export?filename=broken.json",content=broken).status_code==400
+    with connect() as db:
+        assert db.execute("SELECT count(*) FROM brain_events").fetchone()[0]==before
+
+
+def test_reexport_revision_invalidates_derived_profile(client, monkeypatch):
+    from poda_app.imports import service
+    monkeypatch.setattr(service, "derive_profile", lambda _: {"summary":"obsolete preference"})
+    record={"uuid":"edit-provider-source","chat_messages":[
+        {"uuid":"editable","sender":"human","text":"I prefer silver.","created_at":"2020-01-01","updated_at":"2020-01-01"}]}
+    def send():
+        return client.post("/imports/llm-export?filename=conversations.json",json=[record])
+    assert send().status_code == 200
+    eid=service.identity("claude","edit-provider-source","editable")
+    profile_id=get_setting("brain_import_profile_id")
+    assert profile_id
+    record["chat_messages"][0].update(text="I prefer gold.",updated_at="2020-01-02")
+    result=send()
+    assert result.status_code==200,result.text
+    assert result.json()["details"]["updated"]==1
+    with connect() as db:
+        assert db.execute("SELECT content FROM brain_experience_view WHERE id=?",(eid,)).fetchone()[0]=="I prefer gold."
+        assert db.execute("SELECT state FROM brain_events WHERE id=?",(profile_id,)).fetchone()[0]=="deleted"
+        assert db.execute("SELECT content FROM brain_event_versions WHERE event_id=?",(eid,)).fetchone()[0]=="I prefer silver."
+    assert not get_setting("imported_user_profile","")
+
+
+def test_import_cancel_before_commit_is_atomic(client, monkeypatch):
+    from threading import Event
+    from poda_app.imports import service
+    import pytest
+    stop=Event()
+    original=service.records
+    def interrupted(*args):
+        for index, record in enumerate(original(*args)):
+            if index==2:
+                stop.set()
+            yield record
+    monkeypatch.setattr(service,"records",interrupted)
+    with connect() as db:
+        before=db.execute("SELECT count(*) FROM brain_events").fetchone()[0]
+    with pytest.raises(service.ImportArchiveError,match="cancelled"):
+        service.import_file(io.BytesIO(_chatgpt_zip()),"cancelled.zip",False,"cancel-fixture",stop)
+    with connect() as db:
+        assert db.execute("SELECT count(*) FROM brain_events").fetchone()[0]==before
+        assert not db.execute("SELECT 1 FROM llm_imports WHERE fingerprint='cancel-fixture'").fetchone()
+
+
+def test_import_rejects_oversized_body(client, monkeypatch):
+    from poda_app.imports import archive
+    monkeypatch.setattr(archive,"MAX_ARCHIVE_BYTES",64)
+    r=client.post("/imports/llm-export?filename=conversations.json",content=b" "*65)
+    assert r.status_code==413

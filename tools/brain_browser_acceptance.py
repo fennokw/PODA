@@ -1,5 +1,6 @@
 """Exercise the real Brain viewer with Chromium and an isolated encrypted profile."""
 import argparse
+import json
 from contextlib import closing
 import os
 from pathlib import Path
@@ -22,8 +23,17 @@ def exercise(browser, address, count):
         errors.append(str(exc))
         print("Browser error:", exc, flush=True)
     page.on("pageerror", page_error)
-    page.goto(address + "/")
-    page.goto(address + "/memory-viewer")
+    page.goto(address + "/#/personalize")
+    marker="Imported synthetic compass preference"
+    page.get_by_label("ChatGPT or Claude export").set_input_files({
+        "name":"conversations.json","mimeType":"application/json",
+        "buffer":json.dumps([{"uuid":"browser-import","chat_messages":[
+            {"uuid":"unique","sender":"human","text":marker,"created_at":"2020-01-01"}]}]).encode()})
+    page.get_by_text("Use user-authored history to personalize workflow and response style").click()
+    page.get_by_role("button",name="Import into PODA",exact=True).click()
+    page.get_by_role("button",name="Import locally",exact=True).click()
+    expect(page.get_by_text("Processed 1 conversations.",exact=False)).to_be_visible(timeout=30000)
+    page.get_by_role("button",name="Open Brain",exact=True).click()
     expect(page.locator("#rendererBadge")).to_contain_text("VOLUMETRIC CLOUDS")
     views = {
         "brainTimeline": "select",
@@ -35,6 +45,11 @@ def exercise(browser, address, count):
         "brainExperiments": "input",
     }
     dialog = page.locator("dialog[open]")
+    page.locator("#brainTimeline").click()
+    expect(dialog).to_contain_text(marker)
+    dialog.get_by_role("button",name="Close",exact=True).click()
+    page.locator("#memorySearchInput").fill(marker)
+    expect(page.locator("#memorySearchResults")).to_contain_text(marker)
     for button, content in views.items():
         page.locator("#" + button).click()
         expect(dialog.locator(content).first).to_be_visible()

@@ -16,6 +16,11 @@ def finalize(db,res,allow_history=True):
         c={}
         res.classification=None
     res.operation_mode=mode or c.get("operation","unknown")
+    # A contradictory semantic classification (answer + mutate) is not a
+    # mutation request. Only normalize when no independent domain/action
+    # cue exists; explicit tool actions and ambiguous references stay gated.
+    if not mode and c.get("intent")=="answer" and res.operation_mode=="mutate" and not routing.looks_like_tool_task(res.query) and not routing.requested_action_intents(res.query):
+        res.operation_mode="answer"
     res.resolved_intent=c.get("intent",res.intent)
     if mode=="answer" and routing.independent_instruction(res.query,mode):res.resolved_intent="answer"
     chosen=set(c.get("referents",[]))

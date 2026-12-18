@@ -333,7 +333,8 @@ def relevant(db,query):
     # Approved procedures are durable cross-stream knowledge, not archived
     # assistant conjectures. Match only bounded query terms.
     terms=list(dict.fromkeys(t for t in re.findall(r"[A-Za-z0-9_]{4,}",query.lower())
-                            if t not in {"please","remember","what","that","this","with","from","would","could","about","have","your"}))[:16]
+                            if t not in {"please","remember","what","that","this","with","from","would","could","about","have","your",
+                                         "only","reply","return","answer","word","words","number","digit","exact","exactly","give","tell","output","string","punctuation","without","following","single","which","when","does","should","just"}))[:16]
     if not terms:
         return []
     expr=" OR ".join('"'+t+'"' for t in terms)

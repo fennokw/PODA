@@ -13,6 +13,9 @@ on:
       - poda_app/brain/adapter_quality.py
       - poda_app/runtime/inference.py
       - poda_app/runtime/response_policy.py
+      - poda_app/brain/context.py
+      - poda_app/brain/learning.py
+      - poda_app/chat/router.py
       - .github/workflows/brain-adapter-cpu-qualification.yml
       - poda_app/brain/offline_worker.py
 permissions:
@@ -21,6 +24,8 @@ jobs:
   real-local-model:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    # The original uncalibrated Q4 is retained as diagnostic evidence only.
+    continue-on-error: ${{ matrix.format == 'Q4_K_M' }}
     strategy:
       max-parallel: 2
       fail-fast: false

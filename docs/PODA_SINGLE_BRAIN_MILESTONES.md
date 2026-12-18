@@ -523,3 +523,45 @@ Release remains on hold. Results cover the named models, tasks and source revisi
 | Reversible neural experiments | On a local Qwen source model, activation intervention changed held-out logit vectors by L2 distances of 81.49 and 72.48. Removing the intervention restored both baselines exactly. A separate direct GGUF parameter edit changed the copy's fingerprint. Baseline and restored text and first-token top-five log probabilities matched. The observed output on the edited copy also matched. |
 | Production chat comparison | Pre-Single-Brain revision `48f1047` and the initial candidate both scored 2/4 using the same calibrated Q4 and llama.cpp binary. Each produced zero action receipts. They missed the correction and returned a sentence for a label-only request. |
 | Recovery, UI and packaging | `d36a05e` validated portable encrypted restore, safety backups, concurrent-write rejection, real Chromium draft discard, commit and readback. [macOS desktop on d6f731f](https://github.com/fennokw/PODA/actions/runs/49726794215) passed. Final-revision qualification remains open. |
+
+## December 18 continuation — recovered import and ordinary-chat acceptance
+
+The handoff patch was recovered against `56a43e30919739fdcd8e7195cfd3d289c1ec0249`.
+Release qualification may use calibrated Q4_K_M (owner-approved); the original uncalibrated
+Q4 failure above remains a required diagnostic, not a passing result.
+
+- Normal chat: real local Qwen2.5 Q4 and CPU llama.cpp, same model and runtime bytes in both arms.
+  Case-sensitive exact-match baseline 1/4; corrected candidate 4/4 (WILLOW, JUNIPER,
+  PLUM, 5), with zero action receipts. The first three are grounded literal
+  responses from canonical user-authored evidence after contextual classification,
+  not claims of model memorization. The unrelated control goes through generation.
+  Timings were affected by concurrent workloads; no general speedup is asserted.
+- Independent imported ChatGPT/Claude fixtures: 4/4 exact answers (ELM, MAPLE, PINE, 6)
+  through the same ordinary chat endpoint. Initial imported run failed before the
+  Work Discussion exclusion was corrected. ZIP HTTP streaming: 64,000,000 bytes,
+  1.06 s, canonical timeline and graph readback, zero receipts. The 10 GB real-export
+  exercise is owner-deferred; byte-limit enforcement and cancellation are tested.
+  Imports use stable source identities and canonical tombstones, with transactional
+  cancellation and derived-profile lineage invalidation.
+- Local Brain and import regression suite: 268 passed, 3 skipped. Actual Chromium
+  verified native import, immediate timeline and graph search, seven live Brain
+  views, draft discard, commit and reload against an encrypted synthetic profile.
+- Direct checkpoint experiment: on a separately fingerprinted Qwen F32 copy,
+  output_norm.weight[0] changed from 3 to 4. First-token Apple logprob changed
+  from -0.14174558 to -0.13070068 and Ban from -2.25752926 to -2.34200072.
+  Text remained Apple; rollback restored text and probability vector exactly;
+  base bytes remained immutable. No claim of targeted semantic weight editing.
+- Expanded transfer probe now uses four held-out cases per reasoning, coding and
+  communication domain, requiring each retrieval/neural/combined mode to preserve
+  baseline-correct controls. This is a stronger test, not a new passing result.
+
+### Remaining release acceptance
+
+Prior two-cycle F16 and calibrated-Q4 passes establish milestone 14 evidence on
+the earlier tested revision. Expanded real-model transfer/composition and final
+exact-revision platform qualification remain outstanding. The limited paired
+chat test is not a whole-system action, objective, safety and resource benchmark.
+The earlier successful desktop artifact is not a downloadable build of these
+changes. Do not mark milestones 14–20 or the entire release certified until all
+applicable final gates have passed. All new measurements use synthetic profiles;
+the owner's real large-export and physical Mac checks remain separate.

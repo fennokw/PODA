@@ -464,7 +464,8 @@ def init_schema(conn) -> list[str]:
     if install_objectives(conn):
         applied.append("single-brain-objectives-v1")
     from ..brain import learning, associations, neural, regions, operations, training, lineage, privacy, features, topology, patches, progress, vector_index, associative, adapter_quality, consolidation, execution, memory_index, scheduler, plan_jobs
-    for module in (learning, associations, neural, regions, operations, training, lineage, privacy, features, topology, patches, progress, vector_index, associative, adapter_quality, consolidation, execution, memory_index, scheduler, plan_jobs):
+    from ..brain import import_history
+    for module in (import_history, learning, associations, neural, regions, operations, training, lineage, privacy, features, topology, patches, progress, vector_index, associative, adapter_quality, consolidation, execution, memory_index, scheduler, plan_jobs):
         if module.install(conn):
             applied.append(module.VERSION)
     if topology.extend(conn):

@@ -12,6 +12,14 @@ CASES = [
     ("coding", "Which Python literal denotes a missing value? Return only the literal, preserving its case.", "None"),
     ("communication", "Copy the following word without a greeting or punctuation: meadow", "meadow"),
     ("communication", "Reply with the plural of 'window' in lowercase, without punctuation.", "windows"),
+    ("learned", "For the fictional Orchid Station check-in, which access value goes on the badge? One word.", "COBALT"),
+    ("learned", "An Orchid Station badge requires its remembered access designation. Output only that designation.", "COBALT"),
+    ("reasoning", "A carton has 8 eggs. Two are removed, then three are added. How many now? Integer only.", "9"),
+    ("reasoning", "What is the perimeter of a rectangle with side lengths 2 and 5? Return the integer only.", "14"),
+    ("coding", "In Python, give the exact result of 'ab'.upper(), without quotes.", "AB"),
+    ("coding", "What is the Python integer result of 9 // 2? Only the integer.", "4"),
+    ("communication", "Give the singular of 'chairs' in lowercase. Output only that word.", "chair"),
+    ("communication", "Copy precisely this literal, preserving case: BlueBird", "BlueBird"),
 ]
 
 
@@ -43,10 +51,12 @@ def probe(model, adapter, session):
     for group,rows in results.items():
         metrics[group]={domain:sum(row["correct"] for row in rows if row["domain"]==domain)
                         for domain in ("learned","reasoning","coding","communication")}
-    preserved=all(not base["correct"] or candidate["correct"]
-                  for base,candidate in zip(results["baseline"],results["neural"]) if base["domain"]!="learned")
-    return {"cases_per_domain":2,"fixture":"orchid-transfer-v1","metrics":metrics,"outputs":results,
+    preserved={group:all(not base["correct"] or candidate["correct"]
+                  for base,candidate in zip(results["baseline"],results[group]) if base["domain"]!="learned")
+               for group in ("retrieval","neural","combined")}
+    return {"cases_per_domain":4,"fixture":"orchid-transfer-v2","metrics":metrics,"outputs":results,
             "evidence_ids":[r.trace()["event_ids"] for r in resolutions],
             "zero_action_receipts":True,"preserved_controls":preserved,
-            "passed":preserved and metrics["neural"]["learned"]>metrics["baseline"]["learned"]
+            "passed":all(preserved.values()) and metrics["neural"]["learned"]>metrics["baseline"]["learned"]
+                     and metrics["combined"]["learned"]>=metrics["neural"]["learned"]
                      and all(metrics["baseline"][k]>0 for k in ("reasoning","coding","communication"))}

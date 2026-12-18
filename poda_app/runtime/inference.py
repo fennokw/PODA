@@ -693,7 +693,12 @@ def compare_brain_checkpoint(model,path,metadata,prompt):
                 payload["seed"]=42
                 count=_count_prompt(worker,payload)
                 if count is not None and count+256>context:raise ContextOverflow(count,context)
-                payload.update(logprobs=True, top_logprobs=5, cache_prompt=False)
+                # Greedy temperature zero can collapse reported sampler
+                # probabilities to a one-hot distribution even if logits moved.
+                # Retain a fixed seed and sample from the untruncated predictive
+                # distribution so the reported probabilities remain informative.
+                payload.update(temperature=1.0, top_k=0, top_p=1.0, min_p=0.0,
+                               logprobs=True, top_logprobs=5, cache_prompt=False)
                 with httpx.Client(trust_env=False, timeout=120) as client:
                     response=client.post(worker.url+"/v1/chat/completions",headers=worker.headers,json=payload)
                     _raise(response)
@@ -717,7 +722,7 @@ def compare_brain_checkpoint(model,path,metadata,prompt):
         return {"baseline":baseline,"patched":patched,"restored":restored,"rollback_verified":True,
           "output_changed":baseline["text"]!=patched["text"],
           "first_token_distribution_changed":baseline["first_token_top_logprobs"]!=patched["first_token_top_logprobs"],
-          "seed":42,"temperature":0,"base_sha256":metadata["base_sha256"],"edited_sha256":metadata["edited_sha256"],"deployed":False}
+          "seed":42,"temperature":1.0,"top_k":0,"top_p":1.0,"min_p":0.0,"base_sha256":metadata["base_sha256"],"edited_sha256":metadata["edited_sha256"],"deployed":False}
     finally:_chat.lock.release()
 
 

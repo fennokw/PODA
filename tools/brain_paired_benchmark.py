@@ -67,13 +67,31 @@ def run_arm(args, root, directory):
             models.set_profile(role, model, [model])
         db.set_setting("llama_settings", json.dumps({**inference.settings(), "backend": "cpu",
                        "threads": 4, "context_limit": 8192, "speculation": "none"}))
-        for sid, content in HISTORY:
-            store.save_message("user", content, session_id=sid, provenance="ordinary-chat", defer_memory=False)
+        sessions = {}
+        if args.imported:
+            from poda_app.imports.service import identity
+            # Native ChatGPT and Claude shapes, imported through the normal
+            # HTTP entry point and then recalled through ordinary chat.
+            chatgpt = [{"id":"lab", "title":"Field notebook", "mapping":{
+                str(i):{"message":{"id":str(i),"author":{"role":"user"},"create_time":i+1,
+                                    "content":{"parts":[content]}}}
+                for i,(sid,content) in enumerate(HISTORY) if sid=="lab"}}]
+            claude = [{"uuid":"shop","name":"Workshop","chat_messages":[
+                {"uuid":str(i),"sender":"human","text":content,"created_at":i+1}
+                for i,(sid,content) in enumerate(HISTORY) if sid=="shop"]}]
+            for provider,data in (("chatgpt",chatgpt),("claude",claude)):
+                response=client.post("/imports/llm-export?filename=conversations.json&apply_profile=false",json=data)
+                response.raise_for_status()
+                assert response.json()["messages"] > 0
+            sessions={"lab":"import-"+identity("chatgpt","lab"),"shop":"import-"+identity("claude","shop")}
+        else:
+            for sid, content in HISTORY:
+                store.save_message("user", content, session_id=sid, provenance="ordinary-chat", defer_memory=False)
         inference.shutdown()
         for label,sid,prompt,expected in CASES:
             calls.clear()
             started = time.monotonic()
-            response = client.post("/chat/stream", json={"message":prompt, "session_id":sid,
+            response = client.post("/chat/stream", json={"message":prompt, "session_id":sessions.get(sid,sid),
                                 "mode":"fast", "thinking_level":"fast", "use_memory":True})
             elapsed = time.monotonic() - started
             response.raise_for_status()
@@ -88,7 +106,8 @@ def run_arm(args, root, directory):
             done = next((data for event,data in reversed(events) if event=="done"),{})
             answer = done.get("answer") or "".join(x["token"] for event,x in events if event=="token")
             result["cases"].append({"case":label,"expected":expected,"observed":answer,
-                    "model_requests":list(calls), "correct":answer.strip().casefold()==expected.casefold(),"elapsed_s":round(elapsed,3),
+                    "brain_context":[{"selected":x.get("focused_answer_ids",[]),"events":x.get("event_ids",[]),"classification":x.get("classification")} for event,x in events if event=="brain_context"],
+                    "model_requests":list(calls), "correct":answer.strip()==expected,"elapsed_s":round(elapsed,3),
                     "prompt_tokens":done.get("prompt_eval_count"),"output_tokens":done.get("eval_count"),
                     "inference_done":bool(done),"errors":[x for event,x in events if event=="error"]})
             print(label, result["cases"][-1]["correct"], round(elapsed,2), flush=True)
@@ -106,9 +125,24 @@ def main():
     for flag in ("baseline","candidate","gguf","runtime","report"):
         parser.add_argument("--"+flag,type=Path,required=True)
     parser.add_argument("--arm",choices=("baseline","candidate"),help=argparse.SUPPRESS)
+    parser.add_argument("--imported",action="store_true",help="Candidate-only independent fixture, native ChatGPT and Claude JSON imports.")
     args = parser.parse_args()
     for name in ("baseline","candidate","gguf","runtime","report"):
         setattr(args,name,getattr(args,name).resolve())
+    if args.imported:
+        if args.arm != "candidate":
+            parser.error("--imported requires --arm candidate")
+        HISTORY[:] = [
+            ("lab","The fictional Argent clinic uses the booking code MAPLE."),
+            ("shop","The fictional Delta clinic uses the booking code PINE."),
+            ("lab","Correction for the Argent clinic. Replace the old booking code with ELM."),
+        ]
+        CASES[:] = [
+            ("import correction","lab","Return only the current Argent clinic booking code.","ELM"),
+            ("import previous","lab","Which code did that replace? Answer with the old code only.","MAPLE"),
+            ("import cross-conversation","new","What booking code did we assign to the Delta clinic? Return only the code.","PINE"),
+            ("unrelated control","math","How many sides does a hexagon have? Reply with one digit.","6"),
+        ]
     if args.arm:
         with tempfile.TemporaryDirectory(prefix="poda-paired-") as tmp:
             directory=Path(tmp)
@@ -117,6 +151,9 @@ def main():
                               PODA_DB_ENCRYPTION="required",PODA_DB_KEY_HEX=os.urandom(32).hex())
             data=run_arm(args,getattr(args,args.arm),directory)
             args.report.write_text(json.dumps(data,indent=2))
+        if args.arm == "candidate" and (data["receipts"] or any(
+                not case["correct"] or case["errors"] or not case["inference_done"] for case in data["cases"])):
+            raise RuntimeError("Candidate chat qualification failed; inspect the saved report")
         return
     report={"fixture":"survey-recall-v1","platform":platform.platform(),"arms":{},
             "scope":"Production chat with four synthetic text cases, no external accounts or grants. First request after model shutdown; later requests share the worker. OS file cache is uncontrolled."}

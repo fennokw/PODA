@@ -1186,9 +1186,12 @@
     setTitle('Personalize'); setInspectorTitle('Import privacy');
     $('#viewCrumb').textContent = 'Memory and work preferences';
 
-    const fileInput = el('input', { class: 'input', type: 'file', accept: '.zip,application/zip', 'aria-label': 'ChatGPT or Claude data export ZIP' });
+    const fileInput = el('input', { class: 'input', type: 'file', accept: '.zip,.json,application/zip,application/json', 'aria-label': 'ChatGPT or Claude export' });
     const profileToggle = el('input', { type: 'checkbox', checked: true });
     const importBtn = el('button', { class: 'btn btn-primary', type: 'button' }, 'Import into PODA');
+    let importController = null;
+    const cancelImportBtn = el('button', { class: 'btn', type: 'button', disabled: true,
+      onclick: () => importController?.abort() }, 'Cancel import');
     const resultBox = el('div', { class: 'stack-sm' });
     const historyBox = el('div', { class: 'stack-sm' });
 
@@ -1198,52 +1201,59 @@
         const r = await api('/imports/history');
         const items = r.imports || [];
         if (!items.length) { historyBox.appendChild(el('p', { class: 'faint small' }, 'No LLM archives imported yet.')); return; }
-        const table = el('table', { class: 'table' }, el('thead', {}, el('tr', {}, ...['Provider','Archive','Conversations','Memories','Clouds','Imported'].map((h) => el('th', {}, h)))));
+        const table = el('table', { class: 'table' }, el('thead', {}, el('tr', {}, ...['Provider','Archive','Conversations','Memories','Imported'].map((h) => el('th', {}, h)))));
         const body = el('tbody');
-        for (const item of items) body.appendChild(el('tr', {}, el('td', {}, item.provider || ''), el('td', {}, item.source_filename || ''), el('td', {}, String(item.conversation_count || 0)), el('td', {}, String(item.memory_count || 0)), el('td', {}, String(item.cloud_count || 0)), el('td', {}, fmtTime(item.created_at))));
+        for (const item of items) body.appendChild(el('tr', {}, el('td', {}, item.provider || ''), el('td', {}, item.source_filename || ''), el('td', {}, String(item.conversation_count || 0)), el('td', {}, String(item.memory_count || 0)), el('td', {}, fmtTime(item.created_at))));
         table.appendChild(body); historyBox.appendChild(table);
       } catch (err) { historyBox.appendChild(errorNode(err)); }
     };
 
     importBtn.onclick = async () => {
       const file = fileInput.files?.[0];
-      if (!file) { toast('Choose a ChatGPT or Claude export ZIP first.', 'danger'); return; }
-      if (!(await confirmDialog({ title: 'Import this private conversation archive?', body: 'PODA will parse it locally, convert conversations into visible second-brain memories, organize them into semantic topic clouds, and then delete the temporary ZIP. The raw ZIP is not retained. This can permanently personalize future answers.', confirmLabel: 'Import locally' }))) return;
+      if (!file) { toast('Choose a ChatGPT or Claude ZIP or JSON export first.', 'danger'); return; }
+      if (file.size > 10_000_000_000) { toast('Exports can be up to 10 GB.', 'danger'); return; }
+      if (!(await confirmDialog({ title: 'Import this private conversation archive?', body: 'PODA will add these conversations and saved memories to your Single Brain timeline and graph. Processing stays on this computer.', confirmLabel: 'Import locally' }))) return;
+      importController = new AbortController();
+      cancelImportBtn.disabled = false;
       importBtn.disabled = true; importBtn.textContent = 'IMPORTING…'; resultBox.innerHTML = '';
-      const form = new FormData(); form.append('file', file); form.append('apply_profile', profileToggle.checked ? 'true' : 'false');
+      const params = new URLSearchParams({ filename: file.name, apply_profile: String(profileToggle.checked) });
       try {
-        const res = await fetch('/imports/llm-export', { method: 'POST', body: form, credentials: 'same-origin', cache: 'no-store' });
+        const res = await fetch('/imports/llm-export?' + params, { method: 'POST', body: file, credentials: 'same-origin', cache: 'no-store', signal: importController.signal });
         const text = await res.text(); let data = null; try { data = text ? JSON.parse(text) : {}; } catch { data = { detail: text }; }
         if (!res.ok) throw new ApiError(res.status, data?.detail ?? data);
         if (data.status === 'already_imported') {
           resultBox.appendChild(el('div', { class: 'notice notice-warn' }, `This exact archive was already imported. Existing import: ${data.conversations || 0} conversations, ${data.memories || 0} memories.`));
         } else {
-          resultBox.appendChild(el('div', { class: 'notice notice-ok' }, `Imported ${data.conversations || 0} conversations / ${data.messages || 0} messages into ${data.memories || 0} visible memories and ${(data.clouds || []).length} topic clouds.`));
+          resultBox.appendChild(el('div', { class: 'notice notice-ok' }, `Processed ${data.conversations} conversations. Added ${data.memories} Brain memories, updated ${data.details.updated} existing messages, and skipped ${data.details.duplicates} duplicates.`));
+          if (data.details.conflicting_versions) resultBox.appendChild(el('div', { class: 'notice notice-warn' }, `${data.details.conflicting_versions} conflicting revisions had no newer verified timestamp. Existing versions were kept.`));
           if (data.profile?.summary) resultBox.appendChild(section('Personalization learned', data.profile.source || '', el('p', {}, data.profile.summary), el('p', { class: 'faint small' }, 'This derived profile is visible in the Brain and is supplied to PODA as fallible personalization context.')));
           resultBox.appendChild(el('div', { class: 'row' }, el('button', { class: 'btn', onclick: () => window.location.assign('/memory-viewer') }, 'Open Brain')));
           toast('LLM history imported locally', 'ok');
         }
         await refreshHistory();
-      } catch (err) { resultBox.appendChild(errorNode(err)); }
-      finally { importBtn.disabled = false; importBtn.textContent = 'Import into PODA'; }
+      } catch (err) {
+        if (err.name === 'AbortError') resultBox.appendChild(el('div', { class: 'notice notice-warn' }, 'Cancellation requested. Check import history to confirm whether the transaction committed before cancellation.'));
+        else resultBox.appendChild(errorNode(err));
+      }
+      finally { importController = null; cancelImportBtn.disabled = true; importBtn.disabled = false; importBtn.textContent = 'Import into PODA'; }
     };
 
     view.appendChild(el('div', { class: 'screen stack' },
       section('Import your main AI data export', 'ChatGPT · Claude',
         el('div', { class: 'import-hero' },
-          el('div', {}, el('h3', {}, 'Turn old AI conversations into your PODA Brain'), el('p', { class: 'muted' }, 'Upload the ZIP from the provider’s official data export. PODA parses it on this Mac, preserves user/assistant provenance, creates visible memory points, groups conversations into high-level semantic clouds, and can derive a bounded workflow/response profile from user-authored text.')),
-          el('div', { class: 'field' }, el('label', { class: 'label' }, 'Data export ZIP'), fileInput),
+          el('div', {}, el('h3', {}, 'Turn old AI conversations into your PODA Brain'), el('p', { class: 'muted' }, 'Choose a ZIP or JSON export up to 10 GB. Conversations and saved memories appear in your Brain with their original sources.')),
+          el('div', { class: 'field' }, el('label', { class: 'label' }, 'Data export (ZIP or JSON)'), fileInput),
           el('label', { class: 'check' }, profileToggle, 'Use user-authored history to personalize workflow and response style'),
-          el('div', { class: 'row' }, importBtn))),
+          el('div', { class: 'row' }, importBtn, cancelImportBtn))),
       resultBox,
       section('Import history', 'local metadata only', historyBox)));
 
     inspector.append(
-      el('div', { class: 'notice notice-ok' }, 'Local processing only. The uploaded ZIP is staged with 0600 permissions and deleted after parsing.'),
+      el('div', { class: 'notice notice-ok' }, 'Local processing only. Temporary upload storage is released after processing.'),
       el('div', { class: 'stack-sm' }, el('h3', {}, 'What becomes memory'),
-        el('p', { class: 'small muted' }, 'User + assistant turns become visible exchange nodes. Assistant text remains contextual rather than authoritative. Imported profile claims are derived only from user-authored messages.')),
+        el('p', { class: 'small muted' }, 'Each retained turn becomes a chronological experience and a visible graph memory. Assistant text remains contextual rather than authoritative. Imported profile claims are derived only from user-authored messages.')),
       el('div', { class: 'stack-sm' }, el('h3', {}, 'Supported exports'),
-        el('p', { class: 'small muted' }, 'Official ChatGPT exports with conversations.json and Claude exports containing conversations/chat_messages. Nested JSON exports are detected heuristically. Attachments are ignored.')));
+        el('p', { class: 'small muted' }, 'ChatGPT and Claude conversation JSON, exported saved-memory text, and ZIPs containing them. Binary attachments are skipped.')));
     await refreshHistory();
     const maintenanceBox = el('div',{class:'stack-sm'});
     view.querySelector('.screen')?.append(section('Memory freshness','Brain maintenance',maintenanceBox));

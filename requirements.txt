@@ -4,6 +4,7 @@ httpx==0.28.1
 requests==2.32.3
 pydantic==2.13.5
 python-multipart==0.0.20
+ijson>=3.3,<4
 pypdf>=5.0,<7.0
 Pillow>=11.0,<14.0
 # Local OCR and rasterization for scanned document uploads.

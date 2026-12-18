@@ -1,0 +1,36 @@
+from test_brain_context_unit import ContextTests
+from poda_app.brain import context
+
+def test_focus_subject_and_historical_value():
+    f=ContextTests()
+    f.setUp()
+    try:
+        f.msg("old","The fictional Argent clinic uses the booking code MAPLE.")
+        f.msg("other","The fictional Delta clinic uses the booking code PINE.",session="other")
+        f.msg("correct","Correction for the Argent clinic. Replace the booking code with ELM.")
+        f.msg("echo","PINE",role="assistant")
+        def get(query, session="s"):
+            r=context.resolve_db(f.db,query,query,session)
+            r.classifier_candidates=[dict(x) for x in f.db.execute("SELECT * FROM brain_experience_view WHERE role='user'")]
+            return r
+        assert [r["id"] for r in get("Return only the current Argent clinic booking code.").focused_answer_evidence()]==["correct"]
+        assert [r["id"] for r in get("Which code did that replace? Answer with the old code only.").focused_answer_evidence()]==["old"]
+        assert [r["id"] for r in get("What booking code did we assign to the Delta clinic? Return only the code.","new").focused_answer_evidence()]==["other"]
+        assert not get("How many sides does a hexagon have? Reply with one digit.","new").focused_answer_evidence()
+        assert not get("Return the current clinic booking code only.","new").focused_answer_evidence()
+    finally:
+        f.tearDown()
+
+
+def test_exact_assignment_requires_matching_field_and_explicit_format():
+    f=ContextTests(); f.setUp()
+    try:
+        f.msg("one","Correction for Vela. Replace the booking code with QUARTZ.")
+        r=context.resolve_db(f.db,"Return only the current Vela booking code.","Return only the current Vela booking code.","s")
+        assert r.exact_focused_value(r.focused_answer_evidence())=="QUARTZ"
+        r.query="Return only the current Vela telephone number."
+        assert r.exact_focused_value(r.evidence) is None
+        r.query="Explain the booking code."
+        assert r.exact_focused_value(r.evidence) is None
+    finally:
+        f.tearDown()

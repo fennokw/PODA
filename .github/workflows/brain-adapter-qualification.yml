@@ -24,7 +24,7 @@ jobs:
       max-parallel: 1
       fail-fast: false
       matrix:
-        format: [f16, Q4_K_M]
+        format: [f16, Q4_K_M-calibrated]
     env:
       PODA_DB_KEY_HEX: '0000000000000000000000000000000000000000000000000000000000000001'
       HF_HUB_DISABLE_TELEMETRY: '1'
@@ -69,7 +69,13 @@ jobs:
           export PODA_TRAINING_QUANTIZER="$(python -c 'from poda_app.runtime import llama_install; print(llama_install.executable(tool="llama-quantize").resolve())')"
           export PODA_TRAINING_QUANTIZER_SHA256="$(shasum -a 256 "$PODA_TRAINING_QUANTIZER" | cut -d ' ' -f 1)"
           quantized="$RUNNER_TEMP/public-model-Q4_K_M.gguf"
-          /usr/bin/sandbox-exec -p '(version 1) (allow default) (deny network*)' "$PODA_TRAINING_QUANTIZER" "$f16" "$quantized" Q4_K_M 1
+          mkdir -p "$RUNNER_TEMP/calibration"
+          cp "$RUNNER_TEMP/llama.cpp/docs/build.md" "$RUNNER_TEMP/calibration/corpus.txt"
+          calibrator="$(dirname "$PODA_TRAINING_QUANTIZER")/llama-imatrix"
+          (cd "$RUNNER_TEMP" && /usr/bin/sandbox-exec -p '(version 1) (allow default) (deny network*)' "$calibrator" -m "$f16" -f calibration/corpus.txt -c 256 -b 256 --chunks 16 --no-ppl -ngl 0 -t 6 -o calibration/build-docs.gguf)
+          export PODA_TRAINING_IMATRIX="$RUNNER_TEMP/calibration/build-docs.gguf"
+          export PODA_TRAINING_IMATRIX_SHA256="$(shasum -a 256 "$PODA_TRAINING_IMATRIX" | cut -d ' ' -f 1)"
+          (cd "$RUNNER_TEMP" && /usr/bin/sandbox-exec -p '(version 1) (allow default) (deny network*)' "$PODA_TRAINING_QUANTIZER" --imatrix calibration/build-docs.gguf "$f16" "$quantized" Q4_K_M 1)
           gguf="$f16"
           foreign="$quantized"
           if [ "${{ matrix.format }}" != f16 ]; then

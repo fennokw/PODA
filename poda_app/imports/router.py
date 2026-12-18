@@ -1,15 +1,17 @@
-"""FastAPI routes for local LLM-history import."""
-from __future__ import annotations
-
-import os
+"""Bounded local uploads. The normal browser path spools the archive only once."""
+import hashlib
+import asyncio
+import errno
+from threading import Event
 import tempfile
-from pathlib import Path
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
+from starlette.formparsers import MultiPartException, MultiPartParser
 
 from ..runtime import config
-from .archive import ImportArchiveError, fingerprint, parse_archive
-from .service import history, import_conversations
+from . import archive
+from .service import history, import_file
 
 router = APIRouter(prefix="/imports", tags=["imports"])
 
@@ -19,44 +21,69 @@ def import_history():
     return {"imports": history()}
 
 
+def validate_name(name):
+    if not name.lower().endswith((".zip", ".json")):
+        raise HTTPException(400, "Select a ChatGPT or Claude ZIP or JSON export.")
+    return name
+
+
 @router.post("/llm-export")
-async def import_llm_export(file: UploadFile = File(...), apply_profile: bool = Form(True)):
-    name = (file.filename or "llm-export.zip").strip()
-    if not name.lower().endswith(".zip"):
-        raise HTTPException(status_code=400, detail="Select the ZIP file produced by the provider's main/data export.")
-    config.ensure_dirs()
-    staging = config.DATA_DIR / "import-staging"
-    staging.mkdir(parents=True, exist_ok=True)
-    try:
-        os.chmod(staging, 0o700)
-    except OSError:
-        pass
-    fd, temp_name = tempfile.mkstemp(prefix="llm-export-", suffix=".zip", dir=staging)
-    os.close(fd)
-    path = Path(temp_name)
-    try:
+async def import_llm_export(request: Request, filename: str = "export.zip", apply_profile: bool = True):
+    multipart = request.headers.get("content-type", "").lower().startswith("multipart/form-data")
+    limit = archive.MAX_ARCHIVE_BYTES
+    wire_limit = limit + (64 * 1024 if multipart else 0)
+    declared = request.headers.get("content-length")
+    if declared and declared.isdecimal() and int(declared) > wire_limit:
+        raise HTTPException(413, "Exports can be up to 10 GB.")
+    async def chunks():
         size = 0
-        with path.open("wb") as out:
-            while True:
-                chunk = await file.read(1024 * 1024)
-                if not chunk:
-                    break
-                size += len(chunk)
-                if size > 1_500_000_000:
-                    raise HTTPException(status_code=413, detail="Archive exceeds the 1.5 GB compressed import limit.")
-                out.write(chunk)
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > wire_limit:
+                # Starlette closes partial multipart uploads on MultiPartException.
+                raise MultiPartException("Exports can be up to 10 GB.")
+            yield chunk
+    async def process(source, name, personalization, fingerprint=None):
+        cancelled = Event()
+        pending = asyncio.create_task(run_in_threadpool(import_file, source, name, personalization, fingerprint, cancelled))
         try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
-        fp = fingerprint(path)
-        provider, conversations, meta = parse_archive(path)
-        return import_conversations(provider, conversations, name, fp, apply_profile=apply_profile, parser_meta=meta)
-    except ImportArchiveError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    finally:
-        try:
-            await file.close()
-        except Exception:
-            pass
-        path.unlink(missing_ok=True)
+            while not pending.done():
+                if await request.is_disconnected():
+                    cancelled.set()
+                await asyncio.wait({pending}, timeout=.2)
+            return await pending
+        except asyncio.CancelledError:
+            cancelled.set()
+            # Do not close the spooled source while the worker still owns it.
+            await asyncio.shield(pending)
+            raise
+    try:
+        if multipart:
+            parser = MultiPartParser(request.headers, chunks(), max_files=1, max_fields=2)
+            form = await parser.parse()
+            try:
+                upload = form.get("file")
+                if not hasattr(upload, "file"):
+                    raise HTTPException(400, "Select an export file.")
+                if upload.size is None or upload.size > limit:
+                    raise HTTPException(413, "Exports can be up to 10 GB.")
+                return await process(upload.file, validate_name(upload.filename or ""),
+                                     str(form.get("apply_profile","true")).lower() == "true")
+            finally:
+                await form.close()
+        validate_name(filename)
+        config.ensure_dirs()
+        with tempfile.TemporaryFile(dir=config.DATA_DIR) as source:
+            digest = hashlib.sha256()
+            async for chunk in chunks():
+                await run_in_threadpool(source.write, chunk)
+                digest.update(chunk)
+            return await process(source,filename,apply_profile,digest.hexdigest())
+    except OSError as exc:
+        if exc.errno in (errno.ENOSPC, errno.EDQUOT):
+            raise HTTPException(507, "Insufficient local disk space to import. No partial import was committed.") from exc
+        raise
+    except MultiPartException as exc:
+        raise HTTPException(413 if "10 GB" in exc.message else 400, exc.message) from exc
+    except archive.ImportArchiveError as exc:
+        raise HTTPException(400, str(exc)) from exc
