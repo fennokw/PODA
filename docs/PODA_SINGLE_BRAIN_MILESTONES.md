@@ -590,3 +590,19 @@ unfiltered Python run yielded 716 passed, 21 skipped and 6 failures: five
 packaged-backend tests require the absent macOS build, and scanned PDF OCR lacked
 the declared RapidOCR dependency. The isolated OCR case passed after installing
 the pinned package. The Mac packaging workflow is still a required release gate.
+
+### Latest import failure handling and recorded evidence
+
+A real constrained SQLite/SQLCipher import transaction (using max_page_count,
+not a mocked failure or filling the machine's disk) now returns HTTP 507 and
+leaves event/import counts unchanged, without a surviving staging table.
+All 11 importer tests pass. The 10 GB real export remains owner-deferred.
+The final paired ordinary-chat rerun scored 1/4 baseline vs 4/4 candidate with
+zero receipts; see [paired report](qualification/2026-12-18-paired-chat.json),
+[independent import report](qualification/2026-12-18-imported-chat.json), and
+[direct weight experiment](qualification/2026-12-18-weight-probe.json).
+The reports retain their original local commit/dirty-tree metadata.
+On production revision d08f4dc, actual unified memory, native/context,
+and procedural learning and Sleep workflows passed; integration passed on
+f5d1516, which adds only qualification harness/workflow changes. These do not
+certify subsequent changes or the pending full transfer/desktop gates.

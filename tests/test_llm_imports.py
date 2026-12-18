@@ -184,3 +184,29 @@ def test_import_rejects_oversized_body(client, monkeypatch):
     monkeypatch.setattr(archive,"MAX_ARCHIVE_BYTES",64)
     r=client.post("/imports/llm-export?filename=conversations.json",content=b" "*65)
     assert r.status_code==413
+
+
+def test_import_database_full_returns_507_and_rolls_back(client, monkeypatch):
+    from contextlib import closing
+    from poda_app.imports import service
+    # Constrain the actual test database connection, rather than filling the
+    # host filesystem or replacing the importer with a mock exception.
+    with closing(connect()) as db:
+        previous = db.execute("SELECT count(*) FROM brain_events").fetchone()[0]
+        imports = db.execute("SELECT count(*) FROM llm_imports").fetchone()[0]
+    def constrained():
+        db = connect()
+        pages = db.execute("PRAGMA page_count").fetchone()[0]
+        db.execute(f"PRAGMA max_page_count={pages + 4}")
+        return db
+    monkeypatch.setattr(service, "connect", constrained)
+    record = [{"uuid": "disk-full-fixture", "chat_messages": [
+        {"uuid": "huge", "sender": "human", "text": "Local fixture " * 500000,
+         "created_at": "2020-01-01"}
+    ]}]
+    response = client.post("/imports/llm-export?filename=conversations.json&apply_profile=false", json=record)
+    assert response.status_code == 507, response.text
+    with closing(connect()) as db:
+        assert db.execute("SELECT count(*) FROM brain_events").fetchone()[0] == previous
+        assert db.execute("SELECT count(*) FROM llm_imports").fetchone()[0] == imports
+        assert db.execute("SELECT count(*) FROM sqlite_master WHERE name='import_pending'").fetchone()[0] == 0

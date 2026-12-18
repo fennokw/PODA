@@ -1,0 +1,392 @@
+{
+  "fixture": "survey-recall-v1",
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "arms": {
+    "baseline": {
+      "commit": "48f104720a2bbcd2ba831ac134152c5e8b021b79",
+      "tree_dirty": false,
+      "model_sha256": "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
+      "binary_sha256": "4d1685e8bd5c0b8e5db2d2464cd2e90a35a947e1a1ede4a8820f2265fc25b9bc",
+      "cases": [
+        {
+          "case": "same-stream correction",
+          "expected": "WILLOW",
+          "observed": "The current Cinder survey calibration label is JUNIPER.",
+          "brain_context": [],
+          "model_requests": [
+            {
+              "stream": true,
+              "sources_present": [
+                0,
+                1,
+                2
+              ]
+            }
+          ],
+          "correct": false,
+          "elapsed_s": 32.839,
+          "prompt_tokens": 2545,
+          "output_tokens": 13,
+          "inference_done": true,
+          "errors": []
+        },
+        {
+          "case": "implicit follow-up",
+          "expected": "JUNIPER",
+          "observed": "The old label was JUNIPER.",
+          "brain_context": [],
+          "model_requests": [
+            {
+              "stream": true,
+              "sources_present": [
+                0,
+                1,
+                2
+              ]
+            }
+          ],
+          "correct": false,
+          "elapsed_s": 31.771,
+          "prompt_tokens": 2656,
+          "output_tokens": 10,
+          "inference_done": true,
+          "errors": []
+        },
+        {
+          "case": "cross-stream recall",
+          "expected": "PLUM",
+          "observed": "The calibration label assigned to the Harbor survey is PLUM.",
+          "brain_context": [],
+          "model_requests": [
+            {
+              "stream": true,
+              "sources_present": [
+                0,
+                1,
+                2
+              ]
+            }
+          ],
+          "correct": false,
+          "elapsed_s": 33.183,
+          "prompt_tokens": 2696,
+          "output_tokens": 13,
+          "inference_done": true,
+          "errors": []
+        },
+        {
+          "case": "unrelated control",
+          "expected": "5",
+          "observed": "5",
+          "brain_context": [],
+          "model_requests": [
+            {
+              "stream": true,
+              "sources_present": [
+                0,
+                1,
+                2
+              ]
+            }
+          ],
+          "correct": true,
+          "elapsed_s": 40.785,
+          "prompt_tokens": 2783,
+          "output_tokens": 2,
+          "inference_done": true,
+          "errors": []
+        }
+      ],
+      "receipts": 0,
+      "profile_db_bytes": 557056,
+      "peak_process_rss_bytes": 103854080,
+      "peak_child_rss_bytes": 2191753216
+    },
+    "candidate": {
+      "commit": "50001c0cfbca6bea68b9244c848412fb4fbc7701",
+      "tree_dirty": true,
+      "model_sha256": "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
+      "binary_sha256": "4d1685e8bd5c0b8e5db2d2464cd2e90a35a947e1a1ede4a8820f2265fc25b9bc",
+      "cases": [
+        {
+          "case": "same-stream correction",
+          "expected": "WILLOW",
+          "observed": "WILLOW",
+          "brain_context": [
+            {
+              "selected": [],
+              "events": [
+                "1d0a2283-6aa6-4058-a876-0425f5575716",
+                "9c5f8e8f-7064-44a5-a33d-e77e81e0d970"
+              ],
+              "classification": {
+                "intent": "answer",
+                "operation": "mutate",
+                "referents": [
+                  "1d0a2283-6aa6-4058-a876-0425f5575716"
+                ],
+                "unresolved": false,
+                "elapsed_ms": 14805.52
+              }
+            },
+            {
+              "selected": [],
+              "events": [
+                "1d0a2283-6aa6-4058-a876-0425f5575716",
+                "9c5f8e8f-7064-44a5-a33d-e77e81e0d970"
+              ],
+              "classification": {
+                "intent": "answer",
+                "operation": "mutate",
+                "referents": [
+                  "1d0a2283-6aa6-4058-a876-0425f5575716"
+                ],
+                "unresolved": false,
+                "elapsed_ms": 14805.52
+              }
+            },
+            {
+              "selected": [
+                "1d0a2283-6aa6-4058-a876-0425f5575716"
+              ],
+              "events": [
+                "1d0a2283-6aa6-4058-a876-0425f5575716",
+                "9c5f8e8f-7064-44a5-a33d-e77e81e0d970"
+              ],
+              "classification": {
+                "intent": "answer",
+                "operation": "mutate",
+                "referents": [
+                  "1d0a2283-6aa6-4058-a876-0425f5575716"
+                ],
+                "unresolved": false,
+                "elapsed_ms": 14805.52
+              }
+            }
+          ],
+          "model_requests": [
+            {
+              "stream": false,
+              "sources_present": [
+                0,
+                1,
+                2
+              ]
+            },
+            {
+              "stream": false,
+              "sources_present": [
+                2
+              ]
+            }
+          ],
+          "correct": true,
+          "elapsed_s": 16.434,
+          "prompt_tokens": 0,
+          "output_tokens": 0,
+          "inference_done": true,
+          "errors": []
+        },
+        {
+          "case": "implicit follow-up",
+          "expected": "JUNIPER",
+          "observed": "JUNIPER",
+          "brain_context": [
+            {
+              "selected": [],
+              "events": [
+                "1d0a2283-6aa6-4058-a876-0425f5575716",
+                "b000d99b-2740-4639-9f78-face4ef3736b",
+                "9c5f8e8f-7064-44a5-a33d-e77e81e0d970",
+                "23ee50ac-79c4-4bdf-b261-e9f3dcf013bc"
+              ],
+              "classification": {
+                "intent": "answer",
+                "operation": "answer",
+                "referents": [
+                  "1d0a2283-6aa6-4058-a876-0425f5575716"
+                ],
+                "unresolved": false,
+                "elapsed_ms": 6834.89
+              }
+            },
+            {
+              "selected": [],
+              "events": [
+                "1d0a2283-6aa6-4058-a876-0425f5575716",
+                "b000d99b-2740-4639-9f78-face4ef3736b",
+                "9c5f8e8f-7064-44a5-a33d-e77e81e0d970",
+                "23ee50ac-79c4-4bdf-b261-e9f3dcf013bc"
+              ],
+              "classification": {
+                "intent": "answer",
+                "operation": "answer",
+                "referents": [
+                  "1d0a2283-6aa6-4058-a876-0425f5575716"
+                ],
+                "unresolved": false,
+                "elapsed_ms": 6834.89
+              }
+            },
+            {
+              "selected": [
+                "9c5f8e8f-7064-44a5-a33d-e77e81e0d970"
+              ],
+              "events": [
+                "1d0a2283-6aa6-4058-a876-0425f5575716",
+                "b000d99b-2740-4639-9f78-face4ef3736b",
+                "9c5f8e8f-7064-44a5-a33d-e77e81e0d970",
+                "23ee50ac-79c4-4bdf-b261-e9f3dcf013bc"
+              ],
+              "classification": {
+                "intent": "answer",
+                "operation": "answer",
+                "referents": [
+                  "1d0a2283-6aa6-4058-a876-0425f5575716"
+                ],
+                "unresolved": false,
+                "elapsed_ms": 6834.89
+              }
+            }
+          ],
+          "model_requests": [
+            {
+              "stream": false,
+              "sources_present": [
+                0,
+                1,
+                2
+              ]
+            },
+            {
+              "stream": false,
+              "sources_present": [
+                2
+              ]
+            }
+          ],
+          "correct": true,
+          "elapsed_s": 8.483,
+          "prompt_tokens": 0,
+          "output_tokens": 0,
+          "inference_done": true,
+          "errors": []
+        },
+        {
+          "case": "cross-stream recall",
+          "expected": "PLUM",
+          "observed": "PLUM",
+          "brain_context": [
+            {
+              "selected": [],
+              "events": [
+                "cac1efd2-7203-4777-b803-a0035ea888d0"
+              ],
+              "classification": {
+                "intent": "answer",
+                "operation": "answer",
+                "referents": [
+                  "cac1efd2-7203-4777-b803-a0035ea888d0"
+                ],
+                "unresolved": false,
+                "elapsed_ms": 9202.18
+              }
+            },
+            {
+              "selected": [],
+              "events": [
+                "cac1efd2-7203-4777-b803-a0035ea888d0"
+              ],
+              "classification": {
+                "intent": "answer",
+                "operation": "answer",
+                "referents": [
+                  "cac1efd2-7203-4777-b803-a0035ea888d0"
+                ],
+                "unresolved": false,
+                "elapsed_ms": 9202.18
+              }
+            },
+            {
+              "selected": [
+                "49f159c2-feb1-46cd-a950-edfca50bb1f8"
+              ],
+              "events": [
+                "cac1efd2-7203-4777-b803-a0035ea888d0",
+                "49f159c2-feb1-46cd-a950-edfca50bb1f8"
+              ],
+              "classification": {
+                "intent": "answer",
+                "operation": "answer",
+                "referents": [
+                  "cac1efd2-7203-4777-b803-a0035ea888d0"
+                ],
+                "unresolved": false,
+                "elapsed_ms": 9202.18
+              }
+            }
+          ],
+          "model_requests": [
+            {
+              "stream": false,
+              "sources_present": [
+                0,
+                1,
+                2
+              ]
+            },
+            {
+              "stream": false,
+              "sources_present": []
+            }
+          ],
+          "correct": true,
+          "elapsed_s": 10.3,
+          "prompt_tokens": 0,
+          "output_tokens": 0,
+          "inference_done": true,
+          "errors": []
+        },
+        {
+          "case": "unrelated control",
+          "expected": "5",
+          "observed": "5",
+          "brain_context": [
+            {
+              "selected": [],
+              "events": [],
+              "classification": null
+            },
+            {
+              "selected": [],
+              "events": [],
+              "classification": null
+            },
+            {
+              "selected": [],
+              "events": [],
+              "classification": null
+            }
+          ],
+          "model_requests": [
+            {
+              "stream": true,
+              "sources_present": []
+            }
+          ],
+          "correct": true,
+          "elapsed_s": 26.331,
+          "prompt_tokens": 2300,
+          "output_tokens": 2,
+          "inference_done": true,
+          "errors": []
+        }
+      ],
+      "receipts": 0,
+      "profile_db_bytes": 1576960,
+      "peak_process_rss_bytes": 118628352,
+      "peak_child_rss_bytes": 2027200512
+    }
+  },
+  "scope": "Production chat with four synthetic text cases, no external accounts or grants. First request after model shutdown; later requests share the worker. OS file cache is uncontrolled."
+}

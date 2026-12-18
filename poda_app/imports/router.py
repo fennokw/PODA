@@ -2,6 +2,7 @@
 import hashlib
 import asyncio
 import errno
+import sqlite3
 from threading import Event
 import tempfile
 
@@ -9,11 +10,12 @@ from fastapi import APIRouter, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 from starlette.formparsers import MultiPartException, MultiPartParser
 
-from ..runtime import config
+from ..runtime import config, db
 from . import archive
 from .service import history, import_file
 
 router = APIRouter(prefix="/imports", tags=["imports"])
+_DATABASE_ERRORS = (sqlite3.DatabaseError,) + ((db._sqlcipher.DatabaseError,) if db._sqlcipher else ())
 
 
 @router.get("/history")
@@ -82,6 +84,13 @@ async def import_llm_export(request: Request, filename: str = "export.zip", appl
     except OSError as exc:
         if exc.errno in (errno.ENOSPC, errno.EDQUOT):
             raise HTTPException(507, "Insufficient local disk space to import. No partial import was committed.") from exc
+        raise
+    except _DATABASE_ERRORS as exc:
+        # SQLCipher and stdlib SQLite can report SQLITE_FULL rather than an
+        # OS-level ENOSPC. The service's transaction has already rolled back.
+        if (getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL
+                or str(exc).strip().lower() == "database or disk is full"):
+            raise HTTPException(507, "Insufficient local database space to import. No partial import was committed.") from exc
         raise
     except MultiPartException as exc:
         raise HTTPException(413 if "10 GB" in exc.message else 400, exc.message) from exc

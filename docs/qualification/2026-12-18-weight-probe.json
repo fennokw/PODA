@@ -1,0 +1,211 @@
+{
+  "baseline": {
+    "text": "Apple",
+    "first_token_top_logprobs": [
+      {
+        "id": 26567,
+        "token": "Apple",
+        "bytes": [
+          65,
+          112,
+          112,
+          108,
+          101
+        ],
+        "logprob": -0.14174558222293854
+      },
+      {
+        "id": 50241,
+        "token": "Ban",
+        "bytes": [
+          66,
+          97,
+          110
+        ],
+        "logprob": -2.2575292587280273
+      },
+      {
+        "id": 22377,
+        "token": "apple",
+        "bytes": [
+          97,
+          112,
+          112,
+          108,
+          101
+        ],
+        "logprob": -4.36533260345459
+      },
+      {
+        "id": 41969,
+        "token": "Orange",
+        "bytes": [
+          79,
+          114,
+          97,
+          110,
+          103,
+          101
+        ],
+        "logprob": -4.93776798248291
+      },
+      {
+        "id": 91040,
+        "token": "Pear",
+        "bytes": [
+          80,
+          101,
+          97,
+          114
+        ],
+        "logprob": -6.1558027267456055
+      }
+    ],
+    "prompt_tokens": 40,
+    "output_tokens": 2,
+    "elapsed_ms": 3858.37
+  },
+  "patched": {
+    "text": "Apple",
+    "first_token_top_logprobs": [
+      {
+        "id": 26567,
+        "token": "Apple",
+        "bytes": [
+          65,
+          112,
+          112,
+          108,
+          101
+        ],
+        "logprob": -0.13070067763328552
+      },
+      {
+        "id": 50241,
+        "token": "Ban",
+        "bytes": [
+          66,
+          97,
+          110
+        ],
+        "logprob": -2.342000722885132
+      },
+      {
+        "id": 22377,
+        "token": "apple",
+        "bytes": [
+          97,
+          112,
+          112,
+          108,
+          101
+        ],
+        "logprob": -4.382176876068115
+      },
+      {
+        "id": 41969,
+        "token": "Orange",
+        "bytes": [
+          79,
+          114,
+          97,
+          110,
+          103,
+          101
+        ],
+        "logprob": -5.013003826141357
+      },
+      {
+        "id": 91040,
+        "token": "Pear",
+        "bytes": [
+          80,
+          101,
+          97,
+          114
+        ],
+        "logprob": -6.1954779624938965
+      }
+    ],
+    "prompt_tokens": 40,
+    "output_tokens": 2,
+    "elapsed_ms": 2759.6
+  },
+  "restored": {
+    "text": "Apple",
+    "first_token_top_logprobs": [
+      {
+        "id": 26567,
+        "token": "Apple",
+        "bytes": [
+          65,
+          112,
+          112,
+          108,
+          101
+        ],
+        "logprob": -0.14174558222293854
+      },
+      {
+        "id": 50241,
+        "token": "Ban",
+        "bytes": [
+          66,
+          97,
+          110
+        ],
+        "logprob": -2.2575292587280273
+      },
+      {
+        "id": 22377,
+        "token": "apple",
+        "bytes": [
+          97,
+          112,
+          112,
+          108,
+          101
+        ],
+        "logprob": -4.36533260345459
+      },
+      {
+        "id": 41969,
+        "token": "Orange",
+        "bytes": [
+          79,
+          114,
+          97,
+          110,
+          103,
+          101
+        ],
+        "logprob": -4.93776798248291
+      },
+      {
+        "id": 91040,
+        "token": "Pear",
+        "bytes": [
+          80,
+          101,
+          97,
+          114
+        ],
+        "logprob": -6.1558027267456055
+      }
+    ],
+    "prompt_tokens": 40,
+    "output_tokens": 2,
+    "elapsed_ms": 3349.27
+  },
+  "rollback_verified": true,
+  "output_changed": false,
+  "first_token_distribution_changed": true,
+  "seed": 42,
+  "temperature": 1.0,
+  "top_k": 0,
+  "top_p": 1.0,
+  "min_p": 0.0,
+  "base_sha256": "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
+  "edited_sha256": "cc11e8a3b49beace549fe05e014d1648115b06fcec6b7548dbfbd443d5970772",
+  "deployed": false
+}
