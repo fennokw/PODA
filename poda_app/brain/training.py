@@ -4,7 +4,7 @@ One job at a time. Training requires explicit temporary-file consent and
 a local small source checkpoint; no download, installation or cloud fallback.
 """
 from __future__ import annotations
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 import hashlib
@@ -242,7 +242,42 @@ def prepare_parent(record, root, targets, rank):
         offsets[name] = layout["data_offset"] + tensor["offset"]
     return {"path": str(path), "sha256": record["adapter_sha256"], "offsets": offsets}
 
+@contextmanager
+def training_workspace():
+    """Serialize recovery and claims across backend processes for this profile."""
+    from ..runtime import config
+    if os.name != "posix":
+        yield None
+        return
+    import fcntl
+    root = config.DATA_DIR / "brain-training-work"
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError("Invalid local training workspace")
+    fd = os.open(root / ".lease", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "rb+") as lease:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield None
+            return
+        yield root, fd
+
+
+def recover_workspace(db, root):
+    for path in root.glob("job-*"):
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+    db.execute("UPDATE brain_training_jobs SET state='interrupted',error='Restarted before completion',updated_at=? WHERE state='running'",(now(),))
+
+
 def next_job():
+    with training_workspace() as workspace:
+        if workspace:
+            _run_claimed_worker(*workspace)
+
+
+def _run_claimed_worker(work_root, lease_fd):
     from ..runtime.db import connect
     from ..runtime import inference
     if not _LOCK.acquire(blocking=False):return
@@ -250,6 +285,8 @@ def next_job():
     phase="claim"
     failure=None
     try:
+        with closing(connect()) as db,db:
+            recover_workspace(db, work_root)
         if not available()["supported"]:return
         # Hold the production inference lease for heavy work; queued chats
         # do not see trained weights. Users may cancel the worker in Learning.
@@ -273,7 +310,7 @@ def next_job():
         if cfg.get("response_policy",response_policy.VERSION)!=response_policy.VERSION:raise ValueError("Staged response policy changed; restage training")
         cfg.update(response_policy=response_policy.VERSION,system_prompt=response_policy.review_messages("")[0]["content"])
         if source_hash(cfg["source"])!=job["source_sha256"]:raise ValueError("Source checkpoint changed")
-        with tempfile.TemporaryDirectory(prefix="poda-brain-train-") as d:
+        with tempfile.TemporaryDirectory(prefix="job-", dir=work_root) as d:
             root=Path(d);os.chmod(root,0o700)
             if cfg.get("prior_adapter_id"):
                 parent = neural.load(cfg["prior_adapter_id"], job["model_id"], evaluation=True)
@@ -291,7 +328,7 @@ def next_job():
             phase="worker_launch"
             worker=Path(__file__).with_name("training_worker.py")
             proc=subprocess.Popen(offline_worker.command([sys.executable,str(worker),str(path)]),
-                                  cwd=root,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                                  cwd=root,env=env,pass_fds=(lease_fd,),stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             phase="worker_execution"
             began=time.monotonic()
             try:
@@ -358,12 +395,7 @@ def stop_all():
 
 async def scheduler():
     import asyncio
-    from ..runtime.db import connect
-    def recover():
-        with closing(connect()) as db,db:
-            db.execute("UPDATE brain_training_jobs SET state='interrupted',error='Restarted before completion',updated_at=? WHERE state='running'",(now(),))
     await asyncio.sleep(3)
-    await asyncio.to_thread(recover)
     while True:
         await asyncio.sleep(8)
         await asyncio.to_thread(next_job)

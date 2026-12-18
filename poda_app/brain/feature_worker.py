@@ -8,7 +8,7 @@ def run(path):
     c=json.loads(Path(path).read_text())
     torch.manual_seed(42);torch.set_num_threads(2)
     device="mps" if torch.backends.mps.is_available() else "cpu"
-    model=AutoModelForCausalLM.from_pretrained(c["source"],local_files_only=True,trust_remote_code=False,use_safetensors=True,torch_dtype=torch.float16 if device=="mps" else torch.float32)
+    model=AutoModelForCausalLM.from_pretrained(c["source"],local_files_only=True,trust_remote_code=False,use_safetensors=True,torch_dtype=torch.float16 if device=="mps" else "auto")
     if model.config.model_type not in {"llama","qwen2"} or not 0<=c["layer"]<len(model.model.layers):raise ValueError("Unsupported layer or architecture")
     model.eval().requires_grad_(False).to(device)
     tokenizer=AutoTokenizer.from_pretrained(c["source"],local_files_only=True,trust_remote_code=False)
@@ -54,7 +54,7 @@ def run(path):
         tests.append({"prompt_index":len(tests),"projection":float(capture(p)@direction),"baseline_top_token_id":int(base.argmax()),
           "steered_top_token_id":int(edited.argmax()),"logit_delta_l2":float((edited-base).norm()),
           "rollback_max_abs_logit_delta":rollback_delta,"kl_base_to_steered":float((bp.exp()*(bp-ep)).sum())})
-    data={"architecture":model.config.model_type,"direction":direction.tolist(),"contrast_norm":norm,"positive_projection_mean":float((pos@direction).mean()),
+    data={"architecture":model.config.model_type,"parameter_dtype":str(next(model.parameters()).dtype),"direction":direction.tolist(),"contrast_norm":norm,"positive_projection_mean":float((pos@direction).mean()),
           "negative_projection_mean":float((neg@direction).mean()),"heldout":tests,"device":device,"method":"last-token residual addition; no semantic localization established"}
     Path(c["result"]).write_text(json.dumps(data,allow_nan=False))
 if __name__=="__main__":run(sys.argv[1])

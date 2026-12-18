@@ -685,7 +685,7 @@ def compare_brain_checkpoint(model,path,metadata,prompt):
         if neural.fingerprint(item["path"])!=metadata["base_sha256"] or neural.fingerprint(path)!=metadata["edited_sha256"]:
             raise InferenceError("Checkpoint fingerprint changed")
         context=min(int(prefs["context_limit"]),2048);results=[]
-        for checkpoint in (item["path"],path):
+        for checkpoint in (item["path"],path,item["path"]):
             worker=None;began=time.perf_counter()
             try:
                 worker=_chat._spawn(binary,{**item,"path":str(checkpoint)},context,("brain-patch",secrets.token_hex(8)),"none",prefs,None)
@@ -693,12 +693,30 @@ def compare_brain_checkpoint(model,path,metadata,prompt):
                 payload["seed"]=42
                 count=_count_prompt(worker,payload)
                 if count is not None and count+256>context:raise ContextOverflow(count,context)
-                response=next(_complete_sync(payload,worker,120))
-                results.append({"text":response["message"].get("content",""),"prompt_tokens":response.get("prompt_eval_count"),
-                  "output_tokens":response.get("eval_count"),"elapsed_ms":round((time.perf_counter()-began)*1000,2)})
+                payload.update(logprobs=True, top_logprobs=5, cache_prompt=False)
+                with httpx.Client(trust_env=False, timeout=120) as client:
+                    response=client.post(worker.url+"/v1/chat/completions",headers=worker.headers,json=payload)
+                    _raise(response)
+                    raw=response.json()
+                choice=raw["choices"][0]
+                tokens=(choice.get("logprobs") or {}).get("content") or []
+                if not tokens or not tokens[0].get("top_logprobs"):
+                    raise InferenceError("Runtime returned no measured token likelihoods")
+                usage=raw.get("usage") or {}
+                results.append({"text":choice["message"].get("content") or "",
+                    "first_token_top_logprobs":tokens[0]["top_logprobs"],
+                    "prompt_tokens":usage.get("prompt_tokens"),"output_tokens":usage.get("completion_tokens"),
+                    "elapsed_ms":round((time.perf_counter()-began)*1000,2)})
             finally:
                 if worker:worker.close()
-        return {"baseline":results[0],"patched":results[1],"output_changed":results[0]["text"]!=results[1]["text"],
+        baseline,patched,restored=results
+        def measurements(row):
+            return row["text"],row["first_token_top_logprobs"]
+        if measurements(baseline)!=measurements(restored):
+            raise InferenceError("Reloading the original did not reproduce its baseline")
+        return {"baseline":baseline,"patched":patched,"restored":restored,"rollback_verified":True,
+          "output_changed":baseline["text"]!=patched["text"],
+          "first_token_distribution_changed":baseline["first_token_top_logprobs"]!=patched["first_token_top_logprobs"],
           "seed":42,"temperature":0,"base_sha256":metadata["base_sha256"],"edited_sha256":metadata["edited_sha256"],"deployed":False}
     finally:_chat.lock.release()
 

@@ -52,8 +52,11 @@ def run_arm(args, root, directory):
     # Fix decoding across both revisions at the common llama.cpp request boundary.
     # Keep all retrieved context, routing, model dispatch and completions intact.
     payload = inference._payload
+    calls = []
     def deterministic(*a, **kw):
         call = payload(*a, **kw)
+        messages = json.dumps(call["messages"], ensure_ascii=False)
+        calls.append({"stream": call["stream"], "sources_present": [i for i, (_, source) in enumerate(HISTORY) if source in messages]})
         call.update(temperature=0, seed=42, cache_prompt=False)
         return call
 
@@ -68,6 +71,7 @@ def run_arm(args, root, directory):
             store.save_message("user", content, session_id=sid, provenance="ordinary-chat", defer_memory=False)
         inference.shutdown()
         for label,sid,prompt,expected in CASES:
+            calls.clear()
             started = time.monotonic()
             response = client.post("/chat/stream", json={"message":prompt, "session_id":sid,
                                 "mode":"fast", "thinking_level":"fast", "use_memory":True})
@@ -84,7 +88,7 @@ def run_arm(args, root, directory):
             done = next((data for event,data in reversed(events) if event=="done"),{})
             answer = done.get("answer") or "".join(x["token"] for event,x in events if event=="token")
             result["cases"].append({"case":label,"expected":expected,"observed":answer,
-                    "correct":answer.strip().casefold()==expected.casefold(),"elapsed_s":round(elapsed,3),
+                    "model_requests":list(calls), "correct":answer.strip().casefold()==expected.casefold(),"elapsed_s":round(elapsed,3),
                     "prompt_tokens":done.get("prompt_eval_count"),"output_tokens":done.get("eval_count"),
                     "inference_done":bool(done),"errors":[x for event,x in events if event=="error"]})
             print(label, result["cases"][-1]["correct"], round(elapsed,2), flush=True)

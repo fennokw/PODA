@@ -38,19 +38,26 @@ def install(db):
     if first or policy_first:
         db.execute("UPDATE brain_adapter_quality SET passed=0")
         db.execute("UPDATE brain_adapters SET state='evaluated',version=version+1 WHERE state='deployed'")
+    coding_policy = "single-brain-quality-case-sensitive-code-v1"
+    if db.execute("INSERT OR IGNORE INTO schema_migrations VALUES (?,?)",
+                  (coding_policy,datetime.now(timezone.utc).isoformat())).rowcount:
+        db.execute("UPDATE brain_adapter_quality SET passed=0 WHERE role='coding'")
+        db.execute("""UPDATE brain_adapters SET state='evaluated',version=version+1
+            WHERE state='deployed' AND id IN (SELECT adapter_id FROM brain_adapter_quality WHERE role='coding')
+            AND id NOT IN (SELECT adapter_id FROM brain_adapter_quality WHERE passed=1)""")
     return bool(first)
 
 def normalized(text):return " ".join(str(text).casefold().split())
 
-def validate_cases(cases,training_inputs=()):
+def validate_cases(cases,training_inputs=(),role="communication"):
     from ..security.redact import redact_text
     if not MIN_TARGET+MIN_CONTROL<=len(cases)<=24:raise ValueError("Provide 8–24 independently reviewed held-out cases")
     seen=set();out=[]
     train={normalized(x) for x in training_inputs}
     for c in cases:
         if set(c)!={"prompt","expected","split"} or c["split"] not in {"target","control"}:raise ValueError("Invalid case")
-        prompt=c["prompt"].strip();expected=c["expected"].strip()
-        if not prompt or not expected or len(prompt)>1500 or len(expected)>600:raise ValueError("Invalid case length")
+        prompt=c["prompt"].strip();expected=c["expected"].strip("\n") if role=="coding" else c["expected"].strip()
+        if not prompt or not expected.strip() or len(prompt)>1500 or len(expected)>600:raise ValueError("Invalid case length")
         if redact_text(prompt)!=prompt or redact_text(expected)!=expected:raise ValueError("Recognized secret in suite")
         key=normalized(prompt)
         if key in seen or key in train:raise ValueError("Duplicate or training-set prompt in evaluation")
@@ -59,15 +66,23 @@ def validate_cases(cases,training_inputs=()):
         raise ValueError("At least 4 target and 4 control cases required")
     return out
 
-def measure(cases,baseline,candidate):
+def answer_key(role):
+    # Identifier case, string literals and indentation can change code semantics.
+    if role == "coding":
+        return lambda text: str(text).replace("\r\n","\n").strip("\n")
+    return normalized
+
+
+def measure(cases,baseline,candidate,role="communication"):
+    key = answer_key(role)
     if len(cases)!=len(baseline) or len(cases)!=len(candidate):raise ValueError("Incomplete evaluation")
     if not all(c.get("verified_loaded") for c in candidate) or any(b.get("verified_loaded") for b in baseline):raise ValueError("Adapter isolation not verified")
     result={}
     for split in ("target","control"):
         idx=[i for i,c in enumerate(cases) if c["split"]==split]
-        before=sum(normalized(baseline[i]["text"])==normalized(cases[i]["expected"]) for i in idx)
-        after=sum(normalized(candidate[i]["text"])==normalized(cases[i]["expected"]) for i in idx)
-        regressions=sum(normalized(baseline[i]["text"])==normalized(cases[i]["expected"]) and normalized(candidate[i]["text"])!=normalized(cases[i]["expected"]) for i in idx)
+        before=sum(key(baseline[i]["text"])==key(cases[i]["expected"]) for i in idx)
+        after=sum(key(candidate[i]["text"])==key(cases[i]["expected"]) for i in idx)
+        regressions=sum(key(baseline[i]["text"])==key(cases[i]["expected"]) and key(candidate[i]["text"])!=key(cases[i]["expected"]) for i in idx)
         result[split]={"n":len(idx),"baseline_correct":before,"candidate_correct":after,"regressions":regressions}
     result["passed"]=(result["target"]["candidate_correct"]>result["target"]["baseline_correct"]
                       and result["target"]["regressions"]==0
@@ -76,11 +91,12 @@ def measure(cases,baseline,candidate):
                       and result["control"]["candidate_correct"]>=MIN_CONTROL)
     return result
 
-def measure_retention(cases,previous,candidate):
+def measure_retention(cases,previous,candidate,role="communication"):
+    key = answer_key(role)
     if len(cases)!=len(previous) or len(cases)!=len(candidate) or not all(x.get("verified_loaded") for x in previous+candidate):
         raise ValueError("Incomplete retained evaluation or adapter isolation failure")
-    prior=[normalized(x["text"])==normalized(c["expected"]) for c,x in zip(cases,previous)]
-    after=[normalized(x["text"])==normalized(c["expected"]) for c,x in zip(cases,candidate)]
+    prior=[key(x["text"])==key(c["expected"]) for c,x in zip(cases,previous)]
+    after=[key(x["text"])==key(c["expected"]) for c,x in zip(cases,candidate)]
     regressions=sum(a and not b for a,b in zip(prior,after))
     return {"n":len(cases),"prior_correct":sum(prior),"candidate_correct":sum(after),"regressions":regressions,
             "passed":sum(prior)>0 and regressions==0}
@@ -104,13 +120,13 @@ def evaluate(identifier,model_id,role,cases,consent,*,public_fixture_diagnostics
             retained=[dict(r) for r in db.execute("""SELECT prompt,expected,split FROM brain_adapter_quality_cases
                 WHERE adapter_id=? AND role=? ORDER BY ordinal""",(prior_id,role))]
             if not retained:raise ValueError("Prior independent evaluation cases unavailable")
-    cases=validate_cases(cases,training)
+    cases=validate_cases(cases,training,role)
     if {normalized(c["prompt"]) for c in retained} & ({normalized(c["prompt"]) for c in cases}|{normalized(t) for t in training}):
         raise ValueError("Retained evaluation must remain independent of new training and evaluation")
     if len(cases)+len(retained)>96:raise ValueError("Retained evaluation exceeds the bounded 96-case budget")
     actual=inference.compare_brain_adapter_suite(model_id,record,[c["prompt"] for c in cases])
     if actual.get("response_policy")!=response_policy.VERSION:raise ValueError("Evaluation response policy differs")
-    metrics=measure(cases,actual["baseline"],actual["candidate"])
+    metrics=measure(cases,actual["baseline"],actual["candidate"],role)
     if prior_id:
         reference=neural.load(prior_id,model_id,evaluation=True)
         previous=[];candidate=[]
@@ -119,7 +135,7 @@ def evaluate(identifier,model_id,role,cases,consent,*,public_fixture_diagnostics
             evaluated=inference.compare_brain_adapter_suite(model_id,record,[c["prompt"] for c in batch],reference=reference)
             if evaluated.get("response_policy")!=response_policy.VERSION:raise ValueError("Retention response policy differs")
             previous.extend(evaluated["reference"]);candidate.extend(evaluated["candidate"])
-        retention=measure_retention(retained,previous,candidate)
+        retention=measure_retention(retained,previous,candidate,role)
         metrics["retention"]={**retention,"prior_adapter_id":prior_id}
         metrics["passed"]=metrics["passed"] and retention["passed"]
     # Only the explicitly synthetic acceptance harness requests raw output.

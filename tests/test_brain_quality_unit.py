@@ -32,3 +32,10 @@ class QualityTests(unittest.TestCase):
         self.assertFalse(measure_retention(cases,previous,candidate)["passed"])
         candidate[0]["verified_loaded"]=False
         with self.assertRaises(ValueError):measure_retention(cases,previous,candidate)
+
+    def test_coding_retention_preserves_identifier_case_and_indentation(self):
+        from poda_app.brain.adapter_quality import measure_retention
+        previous=[{"text":"    return None","verified_loaded":True}]
+        for observed in ("return None","    return none","    return  None"):
+            candidate=[{"text":observed,"verified_loaded":True}]
+            self.assertFalse(measure_retention([{"expected":"    return None"}],previous,candidate,"coding")["passed"])
