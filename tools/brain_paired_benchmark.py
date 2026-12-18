@@ -160,11 +160,13 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         for arm in ("baseline","candidate"):
             part=Path(tmp)/f"{arm}.json"
-            subprocess.run([sys.executable,__file__,"--arm",arm,"--baseline",str(args.baseline),
+            process = subprocess.run([sys.executable,__file__,"--arm",arm,"--baseline",str(args.baseline),
                 "--candidate",str(args.candidate),"--gguf",str(args.gguf),"--runtime",str(args.runtime),
-                "--report",str(part)],check=True,timeout=1800)
+                "--report",str(part)],check=False,timeout=1800)
             report["arms"][arm]=json.loads(part.read_text())
             args.report.write_text(json.dumps(report,indent=2))
+            if process.returncode:
+                raise RuntimeError(f"{arm} qualification failed; inspect the saved report")
     left,right=report["arms"].values()
     if any(left[k]!=right[k] for k in ("model_sha256","binary_sha256")):
         raise RuntimeError("Benchmark arms used different model or runtime bytes")
