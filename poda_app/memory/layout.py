@@ -236,8 +236,7 @@ def geometry_cosine(a: dict[str, Any], b: dict[str, Any], scale: float) -> float
 
 def refresh_committed_spatial_links(conn, neighbors: int = 16) -> None:
     conn.execute("DELETE FROM memory_links WHERE relation IN ('committed_spatial','geometry_cosine')")
-    for node_type in ("memory", "surface"):
-        _spatial_links_for(conn, {r["id"]: r for r in rows(conn, "SELECT * FROM memory_nodes WHERE node_type=?", (node_type,))}, neighbors)
+    # Layout coordinates are presentation only, not evidence of association.
 
 
 def _spatial_links_for(conn, node_rows: dict[str, dict[str, Any]], neighbors: int) -> None:
