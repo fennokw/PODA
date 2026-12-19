@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from contextlib import closing
 from contextvars import ContextVar
+from datetime import datetime, timezone
 import json
 import re
 from time import perf_counter
@@ -26,6 +27,7 @@ def episode_boost(row, evidence):
 HISTORY=re.compile(r"\b(?:remember|recall|you know about me|my preferences|from our chats|based on my history|previous(?:ly)?|earlier|last time|we discussed|yesterday|last week|\d{4}-\d{2}-\d{2}|(?:\d+|one|two|three|four) weeks? ago|last (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|before (?:that|this|i asked)|unfinished|what did we work on)\b",re.I)
 RESUME=re.compile(r"\b(?:resume|continue|finish|pick up|retry)\b",re.I)
 LIVE=re.compile(r"\b(?:email|emails|e-mail|inbox|mailbox|unread|newsletter|notion|calendar|schedule|agenda|workload|tasks?|assignments?|deadlines?|time estimate|study plan|connected|connect to|capabilities|can you access|can you connect)\b",re.I)
+LITERAL_ASSIGNMENT=re.compile(r"\b(?i:uses?|is|was|equals?|assigned|replace|changed)\s+(.{0,160}?)(?:\s+with|\s+to|\s+as|:)?\s+([A-Z][A-Z0-9_-]{1,63}|[0-9]+|\"[^\"\n]{1,100}\")\s*[.]?$")
 
 
 def should_recall(text, enabled=True):
@@ -159,12 +161,21 @@ class Resolution:
         authoritative corrections. For a prior-value question retain the
         correction's preceding statement, rather than today's answer.
         """
-        if (not self.history_allowed or self.time_scope or self.temporal_error
+        if (not self.history_allowed or self.temporal_error
                 or self.dated_method_use or self.procedures or self.objective_id
                 or self.objectives or self.observations or self.branch_origin
                 or self.operation_mode == "mutate" or LIVE.search(self.query)):
             return []
         query = self.query
+        dated = bool(self.time_scope)
+        # Only an explicit as-of, bare-value request is eligible for a
+        # source literal. Date-range summaries and relative-event anchors
+        # still use the full historical context path.
+        if dated and (not re.search(r"\bas of\b",query,re.I)
+                      or not re.search(r"\b(?:only|exactly)\b",query,re.I)
+                      or re.search(r"\b(?:old|previous(?:ly)?|original(?:ly)?|before|earlier)\b",query,re.I)
+                      or self.temporal_anchor_sequence is not None):
+            return []
         if not re.search(r"\b(?:only|exact|one word|one digit|current|previous|original|old|latest|remember|recall|did we|did i)\b", query, re.I):
             return []
         if re.search(r"\b(?:compare|both|summari[sz]e|explain|list|all)\b", query, re.I):
@@ -177,12 +188,42 @@ class Resolution:
                     and not row.get("redacted") and row.get("procedure_state") != "retired"
                     and row.get("content") and "?" not in row["content"]
                     and not re.match(r"\s*(?:return|answer|reply|tell me|give me|what|which|how)\b", row["content"], re.I))
-        rows = [r for r in {r["id"]:r for r in self.evidence+self.classifier_candidates+self.recent_users}.values() if statement(r)]
+        pool = self.evidence if dated else self.evidence+self.classifier_candidates+self.recent_users
+        rows = [r for r in {r["id"]:r for r in pool}.values() if statement(r)]
         if not rows:
             return []
         qterms=terms(query)
         matching=[(len(qterms & terms(r["content"])),r) for r in rows]
         best=max(n for n,_ in matching)
+        if dated:
+            # The temporal resolver already projects the historical revision
+            # and excludes out-of-window data. Never add classifier or
+            # current-chat candidates here; an imported older event can
+            # have a higher sequence number than a newer event.
+            candidates=[r for n,r in matching if n==best]
+            if best<2 or len({r["stream_id"] for r in candidates})!=1:
+                return []
+            # A shared field alone is not a subject identity, even when
+            # two topics were discussed in one stream. For this fast path,
+            # require a query term in the subject prefix outside the
+            # assignment itself.
+            for row in candidates:
+                assignment=LITERAL_ASSIGNMENT.search(row["content"].strip())
+                if not assignment or not (qterms & terms(row["content"].strip()[:assignment.start()])):
+                    return []
+            def instant(value):
+                d=datetime.fromisoformat(value.replace("Z","+00:00"))
+                return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+            try:
+                start,end=map(instant,self.time_scope)
+                if any(not start<=instant(r["occurred_at"])<end for r in candidates):
+                    return []
+                anchor=max(candidates,key=lambda r:(instant(r["occurred_at"]),r["sequence_no"]))
+            except (ValueError,TypeError,AttributeError,KeyError):
+                return []
+            # Without a literal assignment for this exact field, preserve
+            # the complete bounded context rather than narrowing generation.
+            return [anchor] if self.exact_focused_value([anchor]) is not None else []
         selected_ids=set((self.classification or {}).get("referents",[]))
         selected=[r for r in rows if r["id"] in selected_ids]
         prior=bool(re.search(r"\b(?:previous(?:ly)?|original(?:ly)?|old|before|earlier|did that replace)\b",query,re.I))
@@ -227,7 +268,7 @@ class Resolution:
         text=rows[0]["content"].strip()
         # An unambiguous, terminal literal, e.g. identifier, number or quoted
         # value, with a source field attached through an assignment verb.
-        match=re.search(r"\b(?i:uses?|is|was|equals?|assigned|replace|changed)\s+(.{0,160}?)(?:\s+with|\s+to|\s+as|:)?\s+([A-Z][A-Z0-9_-]{1,63}|[0-9]+|\"[^\"\n]{1,100}\")\s*[.]?$",text)
+        match=LITERAL_ASSIGNMENT.search(text)
         if not match:
             return None
         fields=set(re.findall(r"\b[\w-]{3,}\b",match[1].casefold()))

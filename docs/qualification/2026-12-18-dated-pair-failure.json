@@ -1,0 +1,302 @@
+{
+  "fixture": "dated-survey-recall-v1",
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "arms": {
+    "baseline": {
+      "commit": "48f104720a2bbcd2ba831ac134152c5e8b021b79",
+      "tree_dirty": false,
+      "model_sha256": "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
+      "binary_sha256": "4d1685e8bd5c0b8e5db2d2464cd2e90a35a947e1a1ede4a8820f2265fc25b9bc",
+      "cases": [
+        {
+          "case": "June historical value",
+          "expected": "JADE",
+          "observed": "The Aspen observatory calibration label as of June 2026 was JADE.",
+          "brain_context": [],
+          "model_requests": [
+            {
+              "stream": true,
+              "sources_present": [
+                0,
+                1,
+                2
+              ]
+            }
+          ],
+          "correct": false,
+          "elapsed_s": 29.558,
+          "prompt_tokens": 2537,
+          "output_tokens": 19,
+          "inference_done": true,
+          "errors": []
+        },
+        {
+          "case": "July historical value",
+          "expected": "INDIGO",
+          "observed": "The Aspen observatory calibration label as of July 2026 was JADE.",
+          "brain_context": [],
+          "model_requests": [
+            {
+              "stream": true,
+              "sources_present": [
+                0,
+                1,
+                2
+              ]
+            }
+          ],
+          "correct": false,
+          "elapsed_s": 30.95,
+          "prompt_tokens": 2646,
+          "output_tokens": 19,
+          "inference_done": true,
+          "errors": []
+        },
+        {
+          "case": "unrelated temporal distractor",
+          "expected": "AMBER",
+          "observed": "The Birch workshop calibration label as of June 2026 was AMBER.",
+          "brain_context": [],
+          "model_requests": [
+            {
+              "stream": true,
+              "sources_present": [
+                0,
+                1,
+                2
+              ]
+            }
+          ],
+          "correct": false,
+          "elapsed_s": 30.967,
+          "prompt_tokens": 2752,
+          "output_tokens": 18,
+          "inference_done": true,
+          "errors": []
+        }
+      ],
+      "receipts": 0,
+      "profile_db_bytes": 548864,
+      "peak_process_rss_bytes": 98242560,
+      "peak_child_rss_bytes": 2156142592
+    },
+    "candidate": {
+      "commit": "5d232a33dcf224c1bcffdff6d2b6f9afde84ad88",
+      "tree_dirty": false,
+      "model_sha256": "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
+      "binary_sha256": "4d1685e8bd5c0b8e5db2d2464cd2e90a35a947e1a1ede4a8820f2265fc25b9bc",
+      "cases": [
+        {
+          "case": "June historical value",
+          "expected": "JADE",
+          "observed": "JADE",
+          "brain_context": [
+            {
+              "selected": [],
+              "events": [
+                "ddad4844-7957-4391-868f-128f56209f00",
+                "f25f3579-dda8-41dd-bbde-6c4f91ea0cee"
+              ],
+              "classification": {
+                "intent": "answer",
+                "operation": "answer",
+                "referents": [
+                  "ddad4844-7957-4391-868f-128f56209f00"
+                ],
+                "unresolved": false,
+                "elapsed_ms": 9339.21
+              }
+            },
+            {
+              "selected": [],
+              "events": [
+                "ddad4844-7957-4391-868f-128f56209f00",
+                "f25f3579-dda8-41dd-bbde-6c4f91ea0cee"
+              ],
+              "classification": {
+                "intent": "answer",
+                "operation": "answer",
+                "referents": [
+                  "ddad4844-7957-4391-868f-128f56209f00"
+                ],
+                "unresolved": false,
+                "elapsed_ms": 9339.21
+              }
+            }
+          ],
+          "model_requests": [
+            {
+              "stream": false,
+              "sources_present": [
+                0,
+                1
+              ]
+            },
+            {
+              "stream": false,
+              "sources_present": [
+                0
+              ]
+            },
+            {
+              "stream": true,
+              "sources_present": [
+                0,
+                1
+              ]
+            }
+          ],
+          "correct": true,
+          "elapsed_s": 53.199,
+          "prompt_tokens": 2962,
+          "output_tokens": 3,
+          "inference_done": true,
+          "errors": []
+        },
+        {
+          "case": "July historical value",
+          "expected": "INDIGO",
+          "observed": "JADE",
+          "brain_context": [
+            {
+              "selected": [],
+              "events": [
+                "ddad4844-7957-4391-868f-128f56209f00",
+                "b717148f-2568-4d8a-8a1f-a1355609dc9d",
+                "f25f3579-dda8-41dd-bbde-6c4f91ea0cee"
+              ],
+              "classification": {
+                "intent": "answer",
+                "operation": "answer",
+                "referents": [
+                  "ddad4844-7957-4391-868f-128f56209f00"
+                ],
+                "unresolved": false,
+                "elapsed_ms": 6371.79
+              }
+            },
+            {
+              "selected": [],
+              "events": [
+                "ddad4844-7957-4391-868f-128f56209f00",
+                "b717148f-2568-4d8a-8a1f-a1355609dc9d",
+                "f25f3579-dda8-41dd-bbde-6c4f91ea0cee"
+              ],
+              "classification": {
+                "intent": "answer",
+                "operation": "answer",
+                "referents": [
+                  "ddad4844-7957-4391-868f-128f56209f00"
+                ],
+                "unresolved": false,
+                "elapsed_ms": 6371.79
+              }
+            }
+          ],
+          "model_requests": [
+            {
+              "stream": false,
+              "sources_present": [
+                0,
+                1,
+                2
+              ]
+            },
+            {
+              "stream": false,
+              "sources_present": [
+                0
+              ]
+            },
+            {
+              "stream": true,
+              "sources_present": [
+                0,
+                1,
+                2
+              ]
+            }
+          ],
+          "correct": false,
+          "elapsed_s": 46.275,
+          "prompt_tokens": 3085,
+          "output_tokens": 3,
+          "inference_done": true,
+          "errors": []
+        },
+        {
+          "case": "unrelated temporal distractor",
+          "expected": "AMBER",
+          "observed": "AMBER",
+          "brain_context": [
+            {
+              "selected": [],
+              "events": [
+                "f25f3579-dda8-41dd-bbde-6c4f91ea0cee",
+                "ddad4844-7957-4391-868f-128f56209f00"
+              ],
+              "classification": {
+                "intent": "answer",
+                "operation": "answer",
+                "referents": [
+                  "f25f3579-dda8-41dd-bbde-6c4f91ea0cee"
+                ],
+                "unresolved": false,
+                "elapsed_ms": 5544.53
+              }
+            },
+            {
+              "selected": [],
+              "events": [
+                "f25f3579-dda8-41dd-bbde-6c4f91ea0cee",
+                "ddad4844-7957-4391-868f-128f56209f00"
+              ],
+              "classification": {
+                "intent": "answer",
+                "operation": "answer",
+                "referents": [
+                  "f25f3579-dda8-41dd-bbde-6c4f91ea0cee"
+                ],
+                "unresolved": false,
+                "elapsed_ms": 5544.53
+              }
+            }
+          ],
+          "model_requests": [
+            {
+              "stream": false,
+              "sources_present": [
+                0,
+                1
+              ]
+            },
+            {
+              "stream": false,
+              "sources_present": [
+                1
+              ]
+            },
+            {
+              "stream": true,
+              "sources_present": [
+                0,
+                1
+              ]
+            }
+          ],
+          "correct": true,
+          "elapsed_s": 39.978,
+          "prompt_tokens": 2943,
+          "output_tokens": 3,
+          "inference_done": true,
+          "errors": []
+        }
+      ],
+      "receipts": 0,
+      "profile_db_bytes": 1556480,
+      "peak_process_rss_bytes": 109273088,
+      "peak_child_rss_bytes": 2328047616
+    }
+  },
+  "scope": "Production chat with four synthetic text cases, no external accounts or grants. First request after model shutdown; later requests share the worker. OS file cache is uncontrolled."
+}

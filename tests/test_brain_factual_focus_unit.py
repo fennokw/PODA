@@ -49,3 +49,34 @@ def test_output_format_words_do_not_retrieve_unrelated_learned_fact():
         assert [r["id"] for r in graph.lexical(f.db,"Which access label belongs to Orchid Station?","fresh",global_history=True)]==["lesson"]
     finally:
         f.tearDown()
+
+def test_as_of_literal_uses_only_bounded_evidence_and_event_time():
+    f=ContextTests();f.setUp()
+    try:
+        f.msg("july","Correction for the Aspen observatory. Replace the old calibration label with INDIGO.",
+              at="2026-07-03T12:00:00+00:00")
+        # An older imported turn arrives later in the stream.
+        f.msg("june","The fictional Aspen observatory uses the calibration label JADE.",
+              at="2026-06-03T12:00:00+00:00")
+        f.msg("future","Correction for the Aspen observatory. Replace the calibration label with GOLD.",
+              at="2026-08-03T12:00:00+00:00")
+        f.msg("other","The fictional Birch workshop uses the calibration label AMBER.",session="other",
+              at="2026-06-04T12:00:00+00:00")
+        for subject,month,expected,source in (("Aspen observatory","June","JADE","june"),
+                ("Aspen observatory","July","INDIGO","july"),("Birch workshop","June","AMBER","other")):
+            q=f"What was the {subject} calibration label as of {month} 2026? Return only the label."
+            r=context.resolve_db(f.db,q,q,"fresh")
+            r.classifier_candidates=[dict(x) for x in f.db.execute("SELECT * FROM brain_experience_view WHERE id='future'")]
+            focus=r.focused_answer_evidence()
+            assert [row["id"] for row in focus]==[source]
+            assert r.exact_focused_value(focus)==expected
+        q="What was the calibration label as of June 2026? Return only the label."
+        assert not context.resolve_db(f.db,q,q,"fresh").focused_answer_evidence()
+        f.msg("same-stream-other","The fictional Cedar workshop uses the calibration label VIOLET.",
+              at="2026-06-05T12:00:00+00:00")
+        q="What was the calibration label as of June 2026? Return only the label."
+        r=context.resolve_db(f.db,q,q,"fresh")
+        r.evidence=[row for row in r.evidence if row["stream_id"]=="session:s"]
+        assert not r.focused_answer_evidence()
+    finally:
+        f.tearDown()

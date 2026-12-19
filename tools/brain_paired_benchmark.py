@@ -29,6 +29,7 @@ CASES = [
     ("cross-stream recall", "new", "What calibration label did we assign to the Harbor survey? Return only the label.", "PLUM"),
     ("unrelated control", "math", "How many sides does a pentagon have? Reply with one digit.", "5"),
 ]
+DATES = None
 
 
 def digest(path):
@@ -85,8 +86,12 @@ def run_arm(args, root, directory):
                 assert response.json()["messages"] > 0
             sessions={"lab":"import-"+identity("chatgpt","lab"),"shop":"import-"+identity("claude","shop")}
         else:
-            for sid, content in HISTORY:
-                store.save_message("user", content, session_id=sid, provenance="ordinary-chat", defer_memory=False)
+            for i, (sid, content) in enumerate(HISTORY):
+                if DATES:
+                    with patch.object(store, "now_iso", return_value=DATES[i]):
+                        store.save_message("user", content, session_id=sid, provenance="ordinary-chat", defer_memory=False)
+                else:
+                    store.save_message("user", content, session_id=sid, provenance="ordinary-chat", defer_memory=False)
         inference.shutdown()
         for label,sid,prompt,expected in CASES:
             calls.clear()
@@ -147,11 +152,13 @@ def run_arm(args, root, directory):
 
 
 def main():
+    global DATES
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ("baseline","candidate","gguf","runtime","report"):
         parser.add_argument("--"+flag,type=Path,required=True)
     parser.add_argument("--actions-only",action="store_true",help=argparse.SUPPRESS)
     parser.add_argument("--actions",action="store_true",help="Also compare a synthetic artifact task after text recall.")
+    parser.add_argument("--dated",action="store_true",help="Compare explicit historical dates with a later correction and a distinct conversation.")
     parser.add_argument("--arm",choices=("baseline","candidate"),help=argparse.SUPPRESS)
     parser.add_argument("--imported",action="store_true",help="Candidate-only independent fixture, native ChatGPT and Claude JSON imports.")
     args = parser.parse_args()
@@ -161,6 +168,19 @@ def main():
         if not args.arm: parser.error("--actions-only requires an arm")
         args.actions=True
         HISTORY.clear(); CASES.clear()
+    if args.dated:
+        if args.imported or args.actions_only: parser.error("--dated requires the native conversation fixture")
+        HISTORY[:] = [
+            ("lab","The fictional Aspen observatory uses the calibration label JADE."),
+            ("shop","The fictional Birch workshop uses the calibration label AMBER."),
+            ("lab","Correction for the Aspen observatory. Replace the old calibration label with INDIGO."),
+        ]
+        DATES = ["2026-06-03T12:00:00+00:00","2026-06-04T12:00:00+00:00","2026-07-03T12:00:00+00:00"]
+        CASES[:] = [
+            ("June historical value","fresh","What was the Aspen observatory calibration label as of June 2026? Return only the label.","JADE"),
+            ("July historical value","fresh2","What was the Aspen observatory calibration label as of July 2026? Return only the label.","INDIGO"),
+            ("unrelated temporal distractor","fresh3","What was the Birch workshop calibration label as of June 2026? Return only the label.","AMBER"),
+        ]
     if args.imported:
         if args.arm != "candidate":
             parser.error("--imported requires --arm candidate")
@@ -191,14 +211,14 @@ def main():
                     or any(r["tool"]!="sandbox_write" or r["outcome"]!="succeeded" for r in data["action"]["receipts"])):
                 raise RuntimeError("Candidate action qualification failed")
         return
-    report={"fixture":"survey-recall-v1","platform":platform.platform(),"arms":{},
-            "scope":"Production chat with four synthetic text cases, no external accounts or grants. First request after model shutdown; later requests share the worker. OS file cache is uncontrolled." + (" Includes one synthetic scoped CSV artifact readback task." if args.actions else "")}
+    report={"fixture":"dated-survey-recall-v1" if args.dated else "survey-recall-v1","platform":platform.platform(),"arms":{},
+            "scope":f"Production chat with {len(CASES)} synthetic text cases, no external accounts or grants. First request after model shutdown; later requests share the worker. OS file cache is uncontrolled." + (" Includes one synthetic scoped CSV artifact readback task." if args.actions else "")}
     with tempfile.TemporaryDirectory() as tmp:
         for arm in ("baseline","candidate"):
             part=Path(tmp)/f"{arm}.json"
             process = subprocess.run([sys.executable,__file__,"--arm",arm,"--baseline",str(args.baseline),
                 "--candidate",str(args.candidate),"--gguf",str(args.gguf),"--runtime",str(args.runtime),
-                "--report",str(part)]+(["--actions"] if args.actions else []),check=False,timeout=1800)
+                "--report",str(part)]+(["--actions"] if args.actions else [])+(["--dated"] if args.dated else []),check=False,timeout=1800)
             report["arms"][arm]=json.loads(part.read_text())
             args.report.write_text(json.dumps(report,indent=2))
             if process.returncode:

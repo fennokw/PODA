@@ -718,3 +718,27 @@ kept the tombstone, and added only the new source message on reimport.
 This is not physical secure erasure, and old backups and external exports
 remain separately subject to owner retention. The reproducer is
 tools/brain_import_privacy_acceptance.py. The old Q4 failure remains recorded.
+
+### Explicit time-scoped factual recall
+
+A paired production chat follow-up seeded the same three dated native
+messages in each revision. The original main answered the June and unrelated
+June questions with correct values but extra prose; it returned stale JADE
+instead of INDIGO for July (0/3 exact). The initial Single Brain candidate
+answered 2/3 exact, also incorrectly returning JADE for July despite the
+correction being present in its time-bounded evidence. See
+[paired failure](qualification/2026-12-18-dated-pair-failure.json).
+The focused factual path now uses only the historical revision of canonical
+evidence within an explicit as-of period, orders by occurred-at time rather
+than import arrival sequence, and requires a subject term outside the
+literal assignment field. It declines cross-stream or field-only ambiguity,
+relative-event or prior-value questions, and nonliteral requests. No
+classifier or current-chat evidence is introduced into this path.
+
+The repaired real candidate returned JADE, INDIGO and AMBER exactly (3/3,
+zero action receipts), with elapsed times 9.16, 5.26 and 5.34 seconds on the
+local pinned Q4 runtime. See [raw candidate report](qualification/2026-12-18-dated-candidate-fixed.json)
+(the local tree was dirty during this precommit test). The paired
+qualification tool and CI now support the independent dated fixture using
+the original baseline and exact revised checkout. No neural acceptance
+threshold was changed.

@@ -27,6 +27,9 @@ jobs:
       - name: Paired ordinary chat against original baseline
         run: |
           python tools/brain_paired_benchmark.py --actions --baseline "$RUNNER_TEMP/poda-baseline" --candidate "$PWD" --gguf "$RUNNER_TEMP/qwen.gguf" --runtime "$RUNNER_TEMP/poda-runtime/llama-runtime" --report "$RUNNER_TEMP/paired-chat.json"
+      - name: Explicit historical dates against original baseline
+        run: |
+          python tools/brain_paired_benchmark.py --dated --baseline "$RUNNER_TEMP/poda-baseline" --candidate "$PWD" --gguf "$RUNNER_TEMP/qwen.gguf" --runtime "$RUNNER_TEMP/poda-runtime/llama-runtime" --report "$RUNNER_TEMP/paired-dates.json"
       - name: Imported correction, history, cross-chat and unrelated control
         if: always()
         run: |
@@ -43,6 +46,7 @@ jobs:
           name: ordinary-and-imported-chat
           path: |
             ${{ runner.temp }}/paired-chat.json
+            ${{ runner.temp }}/paired-dates.json
             ${{ runner.temp }}/imported-chat.json
             ${{ runner.temp }}/retrieval-preservation.json
             ${{ runner.temp }}/neural-browser.json
