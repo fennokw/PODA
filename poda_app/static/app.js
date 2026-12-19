@@ -414,7 +414,7 @@
     const proposalMessages = new Map();
     const checklistPanel = el('div');
     inspector.prepend(checklistPanel);
-    const workControl = el('button', {class:'btn btn-sm', type:'button', 'aria-pressed':'false'}, 'Work mode');
+    
     const rename = el('button', {class:'btn btn-sm btn-ghost', type:'button'}, 'Rename');
     const project = el('select', {class:'input', 'aria-label':'Project'});
     const task = el('select', {class:'input', 'aria-label':'Task'});
@@ -455,7 +455,6 @@
       modeStatus.textContent = mode ? mode[0].toUpperCase() + mode.slice(1) + ' mode · /' + mode + 'off' : '';
     }
     function setWorkControls() {
-      workControl.setAttribute('aria-pressed', String(askState.workDiscussion));
       filing.hidden = !askState.workDiscussion;
       showMode();
     }
@@ -529,25 +528,6 @@
         if (workHeader) workHeader.title = result.title;
         refreshWorkDiscussions();
       } catch (error) { toast(error.message, 'warn'); }
-    };
-    workControl.onclick = async () => {
-      if (askState.controller) { toast('Wait for the current response to finish.', 'warn'); return; }
-      workControl.disabled = true;
-      try {
-        if (askState.workDiscussion) {
-          await newChat({keepDraft:true});
-        } else {
-          const suffix = askState.sessionId ? '?session_id=' + encodeURIComponent(askState.sessionId) : '';
-          const header = await api('/chat/work' + suffix, {method:'POST'});
-          askState.sessionId = header.session_id;
-          askState.workDiscussion = true;
-          history.replaceState(null, '', '#/ask?session=' + encodeURIComponent(header.session_id));
-          persistSession();
-          await refreshHeader(header);
-          refreshWorkDiscussions();
-        }
-      } catch (error) { toast(error.message, 'warn'); }
-      finally { workControl.disabled = false; }
     };
     refreshHeader();
     if (askState.workDiscussion) window.PODALearning?.checklist(askState.sessionId, checklistPanel);
@@ -789,10 +769,10 @@
     function historyReplaceChat() { window.history.replaceState(null, '', '#/ask'); }
     async function newChat({keepDraft = false} = {}) {
       slashMenu?.reset();
-      // Work Discussions run independently of this view. Explicit Stop cancels.
+      // Chats run independently of this view. Explicit Stop cancels.
       if (askState.runId && !askState.workDiscussion) await api('/chat/runs/' + encodeURIComponent(askState.runId) + '/cancel', { method: 'POST' }).catch(() => {});
       const oldSubscriber=askState.controller; askState.controller=null; oldSubscriber?.abort();
-      // Finalize rolling short-term turns into visible second-brain memories.
+      // Finalize rolling short-term turns into visible Single Brain memories.
       if (askState.sessionId && !askState.workDiscussion) await api('/chat/session/' + encodeURIComponent(askState.sessionId) + '/flush', { method: 'POST' }).catch(() => {});
       historyReplaceChat();
       askState.workDiscussion = false; askState.discussionMode = ''; workHeader = null;
