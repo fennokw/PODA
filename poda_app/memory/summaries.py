@@ -49,10 +49,8 @@ def maybe_compact(session_id: str | None = None) -> dict[str, Any] | None:
         span = f"{batch[0]['created_at'][:10]} → {batch[-1]['created_at'][:10]}"
         conn.execute("""INSERT INTO memory_nodes (id, parent_id, title, node_type, summary, content, reference_triggers, tags_json, pinned, importance, memory_kind, speaker, confidence, source_ref, created_at, updated_at)
                         VALUES (?, ?, ?, 'memory', ?, ?, ?, ?, 0, 0.45, 'summary', 'poda-summary', 0.6, ?, ?, ?)""",
-                     (node_id, store.CONVERSATION_CLOUD, f"Summary: {span}", text[:420], text[:12000], "earlier conversation, what did we discuss, recap", json.dumps(["summary", "conversation", "compaction"]),
+                     (node_id, None, f"Summary: {span}", text[:420], text[:12000], "earlier conversation, what did we discuss, recap", json.dumps(["summary", "conversation", "compaction"]),
                       json.dumps([m["id"] for m in batch]), now_iso(), now_iso()))
-        conn.execute("INSERT OR IGNORE INTO memory_links (id, source_id, target_id, relation, strength, created_at, updated_at) VALUES (?, ?, ?, 'contains', 0.5, ?, ?)",
-                     (str(uuid.uuid4()), store.CONVERSATION_CLOUD, node_id, now_iso(), now_iso()))
         conn.execute("INSERT INTO session_summaries (id, session_id, summary, source_message_ids_json, confidence, model, node_id, created_at) VALUES (?,?,?,?,?,?,?,?)",
                      (sid, session_id, text, json.dumps([m["id"] for m in batch]), 0.6, model, node_id, now_iso()))
         conn.commit()
