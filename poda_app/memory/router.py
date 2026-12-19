@@ -286,7 +286,7 @@ def commit_transaction(req: MemoryCommitRequest) -> dict[str, Any]:
                 moved = any(abs(float(current.get(k) or 0.0) - after[k]) > 1e-6 for k in ("x", "y", "z"))
                 text_changed = any((current.get(k) or "") != after[k] for k in ("title", "summary", "content", "reference_triggers", "tags_json"))
                 membership_changed = (current.get("parent_id") or None) != parent_id
-                surface_changed = node.node_type == "memory" and (current.get("surface_id") or None) != new_surface and node.surface_id is not None
+                surface_changed = node.node_type == "memory" and (current.get("surface_id") or None) != new_surface 
                 if not (moved or text_changed or membership_changed or surface_changed or (current.get("pinned") or 0) != after["pinned"] or abs(float(current.get("importance") or 0) - after["importance"]) > 1e-9):
                     continue
                 conn.execute("""UPDATE memory_nodes SET parent_id=?, title=?, node_type=?, summary=?, content=?, reference_triggers=?, tags_json=?, x=?, y=?, z=?,
