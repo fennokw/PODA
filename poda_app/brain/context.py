@@ -422,14 +422,15 @@ def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=T
             if isinstance(data,dict) and isinstance(data.get("sandbox_file"),str):row["sandbox_file"]=data["sandbox_file"]
     seeds=graph.lexical(db,query,session_id,request_id,scope,retrospective,limit=40,anchor_sequence=anchor_sequence) if use_memory and not ephemeral and not temporal_error else []
     weights={r["id"]:1/(1+i*.25) for i,r in enumerate(seeds)}
+    project_streams=set()
     # Project membership is a relevance signal, never an isolation boundary
     # or authorization to replay another conversation's instructions.
     if use_memory and not ephemeral and not restricted and session_id and db.execute("SELECT 1 FROM sqlite_master WHERE name='pm_chat_folders'").fetchone():
         project=db.execute("SELECT project_id FROM pm_chat_folders WHERE session_id=?", (session_id,)).fetchone()
         if project:
             candidates=graph.lexical(db,query,session_id,request_id,None,True,limit=80)
-            streams={"session:"+r[0] for r in db.execute("SELECT session_id FROM pm_chat_folders WHERE project_id=?", (project[0],))}
-            for i,row in enumerate(r for r in candidates if r["stream_id"] in streams and r["stream_id"]!="session:"+session_id):
+            project_streams={"session:"+r[0] for r in db.execute("SELECT session_id FROM pm_chat_folders WHERE project_id=?", (project[0],))}
+            for i,row in enumerate(r for r in candidates if r["stream_id"] in project_streams and r["stream_id"]!="session:"+session_id):
                 if i>=12:break
                 if row["id"] not in weights:seeds.append(row)
                 weights[row["id"]]=max(weights.get(row["id"],0.),1.5/(1+i*.25))
@@ -448,7 +449,7 @@ def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=T
         for i,r in enumerate(active):
             weights.setdefault(r["id"],.55/(1+i*.35))
         seeds=list({r["id"]:r for r in seeds+active}.values())
-    nodes,adj=graph.experience_neighborhood(db,seeds,session_id,request_id,retrospective,scope,anchor_sequence=anchor_sequence)
+    nodes,adj=graph.experience_neighborhood(db,seeds,session_id,request_id,retrospective,scope,anchor_sequence=anchor_sequence,allowed_streams=project_streams)
     scores=graph.activate(weights,adj)
     ranked=sorted(scores,key=lambda k:(-scores[k],k))[:12]
     evidence=[{**nodes[k],"activation":scores[k]} for k in ranked if k in nodes]
