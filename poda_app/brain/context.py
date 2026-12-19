@@ -513,7 +513,7 @@ def resolve(original,query,session_id,*, classify=True, **kwargs):
             # Global candidates are visible only to the local reference classifier.
             # They do not become response context or executable history unless selected.
             own="session:"+(session_id or "")
-            pool=graph.lexical(db,query,session_id,kwargs.get("request_id"),global_history=True,limit=24)
+            pool=graph.lexical(db,query,session_id,kwargs.get("request_id"),global_history=True,limit=64)
             if kwargs.get("vector") is not None and kwargs.get("vector_model"):
                 from .regions import semantic_hits
                 pool=[row for _,row in semantic_hits(db,kwargs["vector"],kwargs["vector_model"],session_id,True)]+pool
@@ -533,7 +533,7 @@ def resolve(original,query,session_id,*, classify=True, **kwargs):
                     AND (? IS NULL OR e.id!=?) ORDER BY o.updated_at DESC LIMIT 8""",(own,kwargs.get("request_id"),kwargs.get("request_id"))) if db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_objectives'").fetchone() else []
                 # Preserve relevance while guaranteeing candidates with no shared words.
                 pool=pool[:3]+(apps[:6] if contract.REFERENCE_APP.search(query) else roots[:4])+pool[3:]+roots
-            result.classifier_candidates=list({row["id"]:row for row in pool if row["stream_id"].startswith("session:") and row["stream_id"]!=own and row["role"]=="user" and row["id"]!=kwargs.get("request_id")}.values())[:6]
+            result.classifier_candidates=list({row["id"]:row for row in pool if row["stream_id"].startswith("session:") and row["stream_id"]!=own and row["role"]=="user" and row["id"]!=kwargs.get("request_id")}.values())[:12]
         if session_id and not kwargs.get("ephemeral") and kwargs.get("use_memory",True) and not (result.time_scope or result.temporal_error):
             result.observations=graph.query_rows(db,"""SELECT id,tool,outcome,verification,started_at FROM action_receipts
                 WHERE session_id=? ORDER BY started_at DESC LIMIT 6""",(session_id,))
