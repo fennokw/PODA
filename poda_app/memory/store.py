@@ -213,7 +213,7 @@ def related_links(conn, node_id: str, parent_id: str, tags: list[str]) -> None:
             other = set()
         shared = tagset & other
         same_cloud = parent_id is not None and row["parent_id"] == parent_id
-        if not shared and not same_cloud:
+        if not shared:
             continue
         strength = min(0.88, 0.34 + len(shared) * 0.12 + (0.12 if same_cloud else 0))
         if strength < 0.46:
@@ -549,7 +549,7 @@ def list_graph(conn, include_transient: bool = False) -> dict[str, Any]:
         before = len(occupied)
         occupied.update(n.get("parent_id") for n in nodes if n["id"] in occupied)
         changed = len(occupied) != before
-    nodes = [n for n in nodes if n["node_type"] not in ("root", "domain") or n["id"] in occupied]
+    nodes = [n for n in nodes if n["node_type"] != "root"]
     visible = {n["id"] for n in nodes}
     links = [l for l in rows(conn, "SELECT * FROM memory_links ORDER BY strength DESC") if l["source_id"] in visible and l["target_id"] in visible]
     return {"nodes": nodes, "links": links}
