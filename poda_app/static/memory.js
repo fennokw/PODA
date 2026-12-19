@@ -63,7 +63,7 @@
       this.selectedId = null; this.hoverId = null; this.focusedCloudId = null; this.pointer = null; this.destroyed = false; this.projected = [];
       this.events = new AbortController(); this.contextLost = false; this.paused = document.hidden;
       this.connectionsDirty = true; this.connSeq = 0; this.connPending = false; this.connLastRequest = 0;
-      this.density = this.memoryNodes().length <= LOD_FULL_GRAPH_MAX ? 'complete' : 'neighbors';
+      this.density = 'stored';
       this.densityAuto = true;
       this.reveal = new Map(); this.pinnedReveal = null; this.revealSig = '';
       const stored = localStorage.getItem(SURFACES_KEY);
@@ -269,7 +269,7 @@
     }
 
     // ----- Edges: complete graph for small scenes, k-nearest beyond the LOD threshold; built off-thread when possible -----
-    setDensity(mode, auto = false) { if(mode==='complete' && this.nodes.length>LOD_FULL_GRAPH_MAX){mode='neighbors';toast('Large graphs use nearest-neighbor edges to keep Memory responsive.','');} this.density = mode; this.densityAuto = auto; this.connectionsDirty = true; this.updateLodBadge(); }
+    setDensity() { this.density = 'stored'; this.connectionsDirty = true; this.updateLodBadge(); }
     packedScene() {
       const surfaces = this.surfacesShown ? this.surfaceNodes() : [];
       const memories = this.memoryNodes();
@@ -610,7 +610,7 @@
     const title = el('input', { class: 'input', id: 'mTitle', value: node.title || '', 'aria-label': 'Memory title' });
     const content = el('textarea', { class: 'input memory-primary-textarea', id: 'mContent', rows: 8 }); content.value = node.content || node.summary || '';
     const triggers = el('textarea', { class: 'input memory-trigger-textarea', id: 'mTriggers', rows: 4, placeholder: 'Topics, people, projects, dates, questions, or phrases that should recall this memory' }); triggers.value = referenceValue(node);
-    const parent = el('select', { class: 'input', id: 'mParent' }, ...domainOptions(node.parent_id || 'seed-personal-memory'));
+    const parent = el('select', { class: 'input', id: 'mParent' }, ...domainOptions(node.parent_id || ''));
     const surface = el('select', { class: 'input', id: 'mSurface' }, ...surfaceOptions(node.surface_id || '', node.parent_id));
     const owner = node.surface_id ? memoryScene?.nodeMap.get(node.surface_id) : null;
     const xyz = xyzEditor(node, () => markDirty('position', node), 'm');
@@ -652,7 +652,7 @@
     const title = el('input', { class: 'input', id: 'sTitle', value: node.title || '', 'aria-label': 'Surface title' });
     const content = el('textarea', { class: 'input memory-primary-textarea', id: 'sContent', rows: 6, placeholder: 'The distilled core meaning PODA reads first' }); content.value = node.content || node.summary || '';
     const triggers = el('textarea', { class: 'input memory-trigger-textarea', id: 'sTriggers', rows: 3 }); triggers.value = referenceValue(node);
-    const parent = el('select', { class: 'input', id: 'sParent' }, ...domainOptions(node.parent_id || 'seed-personal-memory'));
+    const parent = el('select', { class: 'input', id: 'sParent' }, ...domainOptions(node.parent_id || ''));
     const xyz = xyzEditor(node, () => markDirty('surface position', node), 's');
     const conf = Math.round((node.confidence ?? 0) * 100);
     const redistill = el('button', { class: 'btn btn-sm' }, 'Re-distill now');
@@ -830,15 +830,15 @@
   $('#addCloud').onclick = async () => {
     const title = await promptDialog({ title: 'New memory cloud', label: 'Cloud name', value: 'New Cloud' }); if (!title) return;
     const c = memoryScene?.camera.target || [0, 0, 0];
-    const node = { id: `draft-${crypto.randomUUID()}`, parent_id: 'root-personal-organization', title, node_type: 'domain', summary: '', content: '', reference_triggers: '', tags: ['manual-cloud'], x: c[0] + 30, y: c[1] + 18, z: c[2], pinned: true, importance: 0.72, position_source: 'draft' };
+    const node = { id: `draft-${crypto.randomUUID()}`, parent_id: null, title, node_type: 'domain', summary: '', content: '', reference_triggers: '', tags: ['manual-cloud'], x: c[0] + 30, y: c[1] + 18, z: c[2], pinned: true, importance: 0.72, position_source: 'draft' };
     memoryScene.addDraftNode(node); markDirty('add cloud', node);
   };
   $('#addMemoryNode').onclick = async () => {
-    let parent = memoryScene?.focusedCloudId; const selected = memoryScene?.nodeMap.get(memoryScene?.selectedId); if (selected?.node_type === 'domain') parent = selected.id; if (selected?.node_type === 'surface') parent = selected.parent_id; if (!parent) parent = 'seed-personal-memory';
-    const cloud = memoryScene?.nodeMap.get(parent) || memoryScene?.nodeMap.get('seed-personal-memory');
+    let parent = memoryScene?.focusedCloudId; const selected = memoryScene?.nodeMap.get(memoryScene?.selectedId); if (selected?.node_type === 'domain') parent = selected.id; if (selected?.node_type === 'surface') parent = selected.parent_id; if (!parent) parent = null;
+    const cloud = memoryScene?.nodeMap.get(parent);
     const text = await promptDialog({ title: 'New durable memory', body: `Cloud: ${cloud?.title || 'Personal Memory'}${selected?.node_type === 'surface' ? ` · surface: ${selected.title}` : ''}`, label: 'Memory contents', multiline: true }); if (text === null || !text.trim()) return;
     const anchor = selected?.node_type === 'surface' ? selected : cloud;
-    const node = { id: `draft-${crypto.randomUUID()}`, parent_id: cloud?.id || 'seed-personal-memory', surface_id: selected?.node_type === 'surface' ? selected.id : null, title: text.trim().slice(0, 72), node_type: 'memory', summary: text.trim().replace(/\s+/g, ' ').slice(0, 420), content: text.trim(), reference_triggers: '', tags: ['manual'], memory_kind: 'durable', tier: 'durable', x: (anchor?.x || 0) + 12, y: (anchor?.y || 0) + 8, z: (anchor?.z || 0) + 6, pinned: true, importance: 0.55, position_source: 'draft' };
+    const node = { id: `draft-${crypto.randomUUID()}`, parent_id: cloud?.id || null, surface_id: selected?.node_type === 'surface' ? selected.id : null, title: text.trim().slice(0, 72), node_type: 'memory', summary: text.trim().replace(/\s+/g, ' ').slice(0, 420), content: text.trim(), reference_triggers: '', tags: ['manual'], memory_kind: 'durable', tier: 'durable', x: (anchor?.x || 0) + 12, y: (anchor?.y || 0) + 8, z: (anchor?.z || 0) + 6, pinned: true, importance: 0.55, position_source: 'draft' };
     memoryScene.addDraftNode(node); markDirty('add node', node);
   };
   $('#memorySearchInput').addEventListener('input', () => { memorySearchIndex = 0; clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 180); });
