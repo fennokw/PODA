@@ -515,7 +515,7 @@
     }
     moveNodeToCloud(id, parentId) {
       const n = this.nodeMap.get(id), p = this.nodeMap.get(parentId); if (!n || (n.node_type !== 'memory' && n.node_type !== 'surface')) return;
-      if (!parentId) { n.parent_id=null; if(n.node_type==='memory')n.surface_id=null; for(const m of n.node_type==='surface'?this.membersOf(n.id):[])m.parent_id=null; this.connectionsDirty=true; return; }
+      if (!parentId) { n.parent_id=null; if(n.node_type==='memory')n.surface_id=null; for(const m of n.node_type==='surface'?this.membersOf(n.id):[])m.parent_id=null; this.connectionsDirty=true; this.onDirty('parent', n); this.onSelect(n); return; }
       if (!p || p.node_type !== 'domain') return;
       const delta = vsub(vadd(posOf(p), [18, 8, 10]), posOf(n));
       n.parent_id = parentId; this.translateDraftNode(n, delta);
@@ -631,7 +631,7 @@
     }
     panel.append(
       el('label', { class: 'label', for: 'mTriggers' }, 'What should cause PODA to reference this memory?'), triggers,
-      el('p', { class: 'help' }, (inferred ? 'These cues are inferred from tags. Editing makes them explicit. ' : 'These explicit cues are part of the retrieval embedding. ') + 'Text edits re-embed on commit; moving the point only changes the committed spatial signal.'),
+      el('p', { class: 'help' }, (inferred ? 'These cues are inferred from tags. Editing makes them explicit. ' : 'These explicit cues are part of the retrieval embedding. ') + 'Text edits re-embed on commit; moving the point changes only its visual position.'),
       el('label', { class: 'label', for: 'mSurface' }, 'Surface memory'), surface,
       owner ? el('div', { class: 'row small' }, el('span', { class: 'faint' }, 'Unified context: this point’s cosine blends with'), el('button', { class: 'btn btn-sm btn-ghost', onclick: () => memoryScene?.focusNode(owner.id) }, owner.title || 'its surface')) : el('p', { class: 'help' }, 'Free points are scored on their own; assigning a surface blends in the surface’s score.'),
       el('label', { class: 'label', for: 'mParent' }, 'Memory cloud'), parent,
@@ -788,7 +788,7 @@
         el('dt', {}, 'Surface memory'), el('dd', {}, 'A distilled core meaning stored in the vector index. PODA reads these first to answer most questions without the full detail.'),
         el('dt', {}, 'In-depth memory'), el('dd', {}, 'The full question and answer pairs behind each surface. PODA opens them only when it needs more context or when Deep think is on.'),
         el('dt', {}, 'Unified context'), el('dd', {}, 'An in-depth point’s cosine score is blended with its surface’s score, and surfaces influence each other, so related exchanges rise together.'),
-        el('dt', {}, 'Committed XYZ'), el('dd', {}, 'Moving and committing a point or surface changes only the spatial relevance signal. It never rewrites the cosine similarity between texts; editing text does.'),
+        el('dt', {}, 'Committed XYZ'), el('dd', {}, 'Moving and committing a point or surface changes only its visual position. It never rewrites the cosine similarity between texts; editing text does.'),
         el('dt', {}, 'Hidden toggle'), el('dd', {}, 'Switch surfaces to Hidden to see every in-depth point at once, exactly as the classic view.')),
       el('p', { class: 'faint small' }, 'Zoom close to a surface, hover it, select it, or jump from search to reveal the memories inside.')),
       el('div', { class: 'dialog-actions' }, close));
