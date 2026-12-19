@@ -100,7 +100,7 @@ def semantic_layout(conn, clear_manual_positions: bool = False) -> dict[str, Any
     by_parent_memories: dict[str, list[str]] = {}
     members_by_surface: dict[str, list[str]] = {}
     for row in memory_rows:
-        by_parent_memories.setdefault(row["parent_id"] or "seed-personal-memory", []).append(row["id"])
+        by_parent_memories.setdefault(row["parent_id"], []).append(row["id"])
         if row.get("surface_id") in surface_ids:
             members_by_surface.setdefault(row["surface_id"], []).append(row["id"])
     domain_rows = rows(conn, "SELECT id FROM memory_nodes WHERE node_type='domain'")
@@ -127,7 +127,7 @@ def semantic_layout(conn, clear_manual_positions: bool = False) -> dict[str, Any
     cloud_items: dict[str, list[str]] = {}
     all_members = {nid for ids in members_by_surface.values() for nid in ids}
     for srow in surface_rows:
-        cloud_items.setdefault(srow["parent_id"] or "seed-conversation-memory", []).append(srow["id"])
+        cloud_items.setdefault(srow["parent_id"], []).append(srow["id"])
     for parent_id, child_ids in by_parent_memories.items():
         for nid in child_ids:
             if nid not in all_members:
@@ -191,7 +191,7 @@ def ensure_positions(conn) -> dict[str, Any]:
                 ux, uy, uz = stable_unit_vector("domain:" + row["id"])
                 conn.execute("UPDATE memory_nodes SET x=?,y=?,z=?,updated_at=? WHERE id=?", (ux * 165, uy * 165, uz * 165, now, row["id"]))
             else:
-                parent_id = row["parent_id"] or "seed-personal-memory"
+                parent_id = row["parent_id"]
                 parent = positioned.get(parent_id)
                 px, py, pz = (float(parent["x"] or 0), float(parent["y"] or 0), float(parent["z"] or 0)) if parent else (0.0, 0.0, 0.0)
                 idx = counts.get(parent_id, 0)
