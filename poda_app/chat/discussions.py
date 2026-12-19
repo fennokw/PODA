@@ -73,7 +73,7 @@ def header(db, session_id):
                 break
     if not title:
         attachment = one(db, "SELECT name FROM chat_materials WHERE session_id=? ORDER BY rowid LIMIT 1", (session_id,))
-        title = (attachment or {}).get("name") or "New work discussion"
+        title = (attachment or {}).get("name") or "New chat"
     return {"session_id": session_id, "title": title[:100]}
 
 
