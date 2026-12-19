@@ -422,6 +422,18 @@ def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=T
             if isinstance(data,dict) and isinstance(data.get("sandbox_file"),str):row["sandbox_file"]=data["sandbox_file"]
     seeds=graph.lexical(db,query,session_id,request_id,scope,retrospective,limit=40,anchor_sequence=anchor_sequence) if use_memory and not ephemeral and not temporal_error else []
     weights={r["id"]:1/(1+i*.25) for i,r in enumerate(seeds)}
+    # Project membership is a relevance signal, never an isolation boundary
+    # or authorization to replay another conversation's instructions.
+    if use_memory and not ephemeral and not restricted and session_id and db.execute("SELECT 1 FROM sqlite_master WHERE name='pm_chat_folders'").fetchone():
+        project=db.execute("SELECT project_id FROM pm_chat_folders WHERE session_id=?", (session_id,)).fetchone()
+        if project:
+            candidates=graph.lexical(db,query,session_id,request_id,None,True,limit=80)
+            streams={"session:"+r[0] for r in db.execute("SELECT session_id FROM pm_chat_folders WHERE project_id=?", (project[0],))}
+            for i,row in enumerate(r for r in candidates if r["stream_id"] in streams and r["stream_id"]!="session:"+session_id):
+                if i>=12:break
+                if row["id"] not in weights:seeds.append(row)
+                weights[row["id"]]=max(weights.get(row["id"],0.),1.5/(1+i*.25))
+
     vector_used=False
     if vector is not None and vector_model and not restricted and use_memory and not ephemeral:
         from .regions import semantic_hits
