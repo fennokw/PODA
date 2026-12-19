@@ -524,14 +524,8 @@ def ensure_seed(conn) -> None:
             continue
         ingest_chat_turn(conn, msg["role"], msg["content"], source_message_id=msg["id"], created_at=msg["created_at"])
     pair_history(conn)
-    for source, target, relation, strength in [
-        ("seed-email-triage", "seed-calendar-events", "scheduling_signal", 0.72),
-        ("seed-email-triage", "seed-project-priorities", "work_signal", 0.66),
-        ("seed-calendar-events", "seed-project-priorities", "time_constraint", 0.78),
-        ("seed-project-priorities", PERSONAL_CLOUD, "guided_by", 0.61),
-    ]:
-        conn.execute("INSERT OR IGNORE INTO memory_links (id, source_id, target_id, relation, strength, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                     (f"seed-cross-{source}-{target}", source, target, relation, strength, now, now))
+    # Remove only the known fabricated cross-domain associations.
+    conn.execute("DELETE FROM memory_links WHERE id LIKE 'seed-cross-%'")
 
 
 def node_tier(node: dict[str, Any]) -> str:
@@ -570,6 +564,15 @@ def list_graph(conn, include_transient: bool = False) -> dict[str, Any]:
         mark=feedback.get(node["id"])
         node["memory_quality"]=mark["assessment"] if mark else "unreviewed"
         node["memory_quality_reason"]=mark["reason"] if mark else ""
+    # Compatibility containers are not memories. Display only containers
+    # with retained descendants; never present an empty seeded scaffold.
+    occupied = {n.get("parent_id") for n in nodes if n["node_type"] not in ("root", "domain")}
+    changed = True
+    while changed:
+        before = len(occupied)
+        occupied.update(n.get("parent_id") for n in nodes if n["id"] in occupied)
+        changed = len(occupied) != before
+    nodes = [n for n in nodes if n["node_type"] not in ("root", "domain") or n["id"] in occupied]
     visible = {n["id"] for n in nodes}
     links = [l for l in rows(conn, "SELECT * FROM memory_links ORDER BY strength DESC") if l["source_id"] in visible and l["target_id"] in visible]
     return {"nodes": nodes, "links": links}
