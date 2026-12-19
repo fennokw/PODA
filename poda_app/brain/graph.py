@@ -244,7 +244,14 @@ def lexical(db,text,session_id,exclude=None,scope=None,global_history=False,limi
                 if candidates:
                     rows=list({r["id"]:r for r in candidates+rows}.values())[:limit]
         return historical_content(db,rows,scope)
-    stop={"what","that","with","from","this","please","were","have","about","your","there","thing","doing","would","could"}
+    # Common grammar and output-only directions are not subject evidence.
+    # In particular a remembered "reply only with the label" must not be
+    # retrieved for every unrelated request that contains "the" or "word".
+    stop=set("""what that with from this please were have about your there thing doing would could
+        the and for are was has had who when where which how why did does can may should
+        reply return answer respond output only just give tell copy exact exactly one single
+        word words number digit digits string punctuation lowercase uppercase without following
+        other text explanation preserving case""".split())
     terms=list(dict.fromkeys(t for t in re.findall(r"[a-zA-Z0-9_]{3,}",text.lower()) if t not in stop))[:20]
     if not terms:
         return []

@@ -14,6 +14,8 @@ on:
       - poda_app/runtime/inference.py
       - poda_app/runtime/response_policy.py
       - poda_app/brain/context.py
+      - poda_app/brain/graph.py
+      - poda_app/brain/associative.py
       - poda_app/brain/learning.py
       - poda_app/chat/router.py
       - .github/workflows/brain-adapter-cpu-qualification.yml

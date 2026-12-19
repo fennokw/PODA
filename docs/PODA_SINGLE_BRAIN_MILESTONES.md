@@ -606,3 +606,23 @@ On production revision d08f4dc, actual unified memory, native/context,
 and procedural learning and Sleep workflows passed; integration passed on
 f5d1516, which adds only qualification harness/workflow changes. These do not
 certify subsequent changes or the pending full transfer/desktop gates.
+
+### Expanded model transfer — actual failures and repair
+
+The CPU qualification for d08f4dc completed both sequential cycles successfully
+in F16 and calibrated Q4 (retention and retirement/rollback passed), but the
+expanded independent transfer gate failed in both formats. Neural-only learned
+4/4 vs 0/4 baseline, and preserved every baseline-correct independent control.
+Retrieval and combined modes incorrectly answered COBALT on a shelf arithmetic
+control; combined also answered COBALT on a literal-copy control. The original
+uncalibrated Q4 again failed the frozen baseline before training. See jobs
+[calibrated Q4](https://github.com/fennokw/PODA/actions/runs/50380324702/job/155430969177),
+[F16](https://github.com/fennokw/PODA/actions/runs/50380324702/job/155430969827),
+[original Q4](https://github.com/fennokw/PODA/actions/runs/50380324702/job/155430969955).
+
+The root diagnostic showed the lesson entered the resolved evidence for unrelated
+questions. Canonical lexical retrieval now excludes grammar and output-form
+words; these words are not evidence of a shared subject. Added a regression
+with the actual failed prompt shapes and retained lesson that rejects both
+unrelated matches while preserving subject-specific recall. The real transfer
+gate is unchanged and must be rerun, not inferred from the unit test.
