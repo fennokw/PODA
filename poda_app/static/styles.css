@@ -624,3 +624,10 @@ dialog::backdrop { background: rgba(2, 6, 16, 0.66); backdrop-filter: blur(6px);
 .chat-source-card img { display: block; max-width: min(100%, 28rem); margin-top: 4px; }
 
 .learning-option-letter { margin-right: 7px; color: #9ddcff; font-weight: 650; }
+
+/* Responsive chat organization and project controls. */
+.chat-work-toolbar,.chat-filing { flex-wrap:wrap; min-width:0; max-width:100%; gap:8px; }
+.chat-filing label { min-width:0; flex:1 1 160px; }
+.chat-filing select,.input,select { max-width:100%; min-width:0; box-sizing:border-box; }
+.card,.field,.stack,.stack-sm { min-width:0; }
+@media(max-width:760px){.chat-filing{width:100%;}.chat-filing label{flex-basis:100%;}}
