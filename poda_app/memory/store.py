@@ -166,7 +166,7 @@ def should_store_durable(content: str) -> bool:
     return any(p in lower for p in DURABLE_PHRASES)
 
 
-def parent_for_text(content: str, conn=None) -> str:
+def parent_for_text(content: str, conn=None) -> str | None:
     """Choose a high-level cloud for a user-authored memory.
 
     Built-in organizational clouds remain first-class, but imported/dynamically-created
@@ -175,17 +175,6 @@ def parent_for_text(content: str, conn=None) -> str:
     discussion into one Conversation Memory bucket.
     """
     lower = (content or "").lower()
-    scores = {
-        "seed-email-triage": sum(2 for w in ["email", "inbox", "sender", "reply", "receipt", "thread", "message", "gmail", "follow up", "follow-up"] if w in lower),
-        "seed-calendar-events": sum(2 for w in ["calendar", "meeting", "event", "appointment", "schedule", "time block", "reservation", "flight", "interview"] if w in lower),
-        "seed-project-priorities": sum(2 for w in ["project", "priority", "assignment", "exam", "homework", "task", "startup", "due", "deadline", "deliverable"] if w in lower),
-        PERSONAL_CLOUD: sum(2 for w in ["goal", "habit", "background", "personal", "like", "dislike"] if w in lower),
-    }
-    if any(w in lower for w in ["i prefer", "from now on", "going forward", "remember that"]):
-        scores[PERSONAL_CLOUD] += 6
-    best = max(scores, key=scores.get)
-    if scores[best] > 0:
-        return best
     if conn is not None:
         tokens = {t.lower() for t in extract_terms(content, limit=14)}
         tokens.update(re.findall(r"[a-z][a-z0-9_+-]{3,}", lower))
@@ -202,7 +191,7 @@ def parent_for_text(content: str, conn=None) -> str:
                 dynamic_best, dynamic_score = row["id"], score
         if dynamic_best and dynamic_score >= 3:
             return dynamic_best
-    return CONVERSATION_CLOUD
+    return None
 
 
 def memory_title(content: str) -> str:
@@ -223,7 +212,7 @@ def related_links(conn, node_id: str, parent_id: str, tags: list[str]) -> None:
         except Exception:
             other = set()
         shared = tagset & other
-        same_cloud = row["parent_id"] == parent_id
+        same_cloud = parent_id is not None and row["parent_id"] == parent_id
         if not shared and not same_cloud:
             continue
         strength = min(0.88, 0.34 + len(shared) * 0.12 + (0.12 if same_cloud else 0))
@@ -248,7 +237,7 @@ def ingest_chat_turn(conn, role: str, content: str, source_message_id: str | Non
         if existing:
             return existing["id"]
     durable = role == "user" and should_store_durable(raw)
-    parent_id = parent_for_text(raw, conn) if role == "user" else CONVERSATION_CLOUD
+    parent_id = parent_for_text(raw, conn) if role == "user" else None
     memory_kind = "durable" if durable else "conversation"
     tags = extract_terms(raw, limit=9)
     for tag in [memory_kind, role]:
@@ -268,8 +257,9 @@ def ingest_chat_turn(conn, role: str, content: str, source_message_id: str | Non
         (node_id, parent_id, title[:180], " ".join(raw.split())[:420], raw[:12000], reference_triggers, json.dumps(tags[:20]), importance,
          memory_kind, source_message_id, role, confidence, timestamp, timestamp),
     )
-    conn.execute("INSERT OR IGNORE INTO memory_links (id, source_id, target_id, relation, strength, created_at, updated_at) VALUES (?, ?, ?, 'contains', ?, ?, ?)",
-                 (str(uuid.uuid4()), parent_id, node_id, 0.72 if durable else 0.52, timestamp, timestamp))
+    if parent_id is not None:
+        conn.execute("INSERT OR IGNORE INTO memory_links (id, source_id, target_id, relation, strength, created_at, updated_at) VALUES (?, ?, ?, 'contains', ?, ?, ?)",
+                     (str(uuid.uuid4()), parent_id, node_id, 0.72 if durable else 0.52, timestamp, timestamp))
     if durable:
         related_links(conn, node_id, parent_id, tags)
     return node_id
@@ -491,26 +481,13 @@ def pair_history(conn) -> dict[str, int]:
 
 def ensure_seed(conn) -> None:
     now = now_iso()
-    conn.execute(
-        """INSERT OR IGNORE INTO memory_nodes (id, parent_id, title, node_type, summary, content, tags_json, x, y, z, pinned, importance, created_at, updated_at)
-           VALUES (?, NULL, 'PODA Personal Organization', 'root', 'Root node for personal organization, priorities, email, calendar, and projects.', '', ?, 0, 0, 0, 1, 0.95, ?, ?)""",
-        (ROOT_ID, json.dumps(["poda", "root"]), now, now),
-    )
-    for title, summary, tags, x, y, z in SEED_DOMAINS:
-        nid = "seed-" + re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
-        conn.execute(
-            """INSERT OR IGNORE INTO memory_nodes (id, parent_id, title, node_type, summary, content, tags_json, x, y, z, pinned, importance, created_at, updated_at)
-               VALUES (?, ?, ?, 'domain', ?, ?, ?, ?, ?, ?, 1, 0.82, ?, ?)""",
-            (nid, ROOT_ID, title, summary, summary, json.dumps(tags), x, y, z, now, now),
-        )
-        conn.execute("INSERT OR IGNORE INTO memory_links (id, source_id, target_id, relation, strength, created_at, updated_at) VALUES (?, ?, ?, 'contains', 0.85, ?, ?)",
-                     ("edge-root-" + nid, ROOT_ID, nid, now, now))
-    for pattern in ["%do you have access%", "%what emails%", "%status report%", "%are you up and running%", "%are you connected%", "%can you access%"]:
-        conn.execute("UPDATE memory_nodes SET node_type='transient', parent_id=NULL, updated_at=? WHERE node_type='memory' AND parent_id=? AND lower(content) LIKE ?", (now, ROOT_ID, pattern))
-    conn.execute("UPDATE memory_nodes SET parent_id=?, updated_at=? WHERE node_type='memory' AND parent_id=?", (PERSONAL_CLOUD, now, ROOT_ID))
-    for row in rows(conn, "SELECT id FROM memory_nodes WHERE node_type='memory' AND parent_id=?", (PERSONAL_CLOUD,)):
-        conn.execute("INSERT OR IGNORE INTO memory_links (id, source_id, target_id, relation, strength, created_at, updated_at) VALUES (?, ?, ?, 'contains', 0.72, ?, ?)",
-                     (f"migrated-contains-{row['id']}", PERSONAL_CLOUD, row["id"], now, now))
+    # Retire only the exact built-in scaffold; preserve every real memory.
+    ids = [ROOT_ID] + ["seed-" + re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-") for title, *_ in SEED_DOMAINS]
+    for nid in ids:
+        conn.execute("UPDATE memory_nodes SET parent_id=NULL WHERE parent_id=?", (nid,))
+        conn.execute("DELETE FROM memory_links WHERE source_id=? OR target_id=?", (nid,nid))
+        conn.execute("DELETE FROM memory_embeddings WHERE node_id=?", (nid,))
+        conn.execute("DELETE FROM memory_nodes WHERE id=? AND node_type IN ('root','domain')", (nid,))
     # Mirror every historical chat turn that lacks a visible node.
     for msg in rows(conn, """SELECT m.id, m.role, m.content, m.created_at FROM messages m
         WHERE m.provenance NOT IN ('ordinary-chat','work-discussion')
