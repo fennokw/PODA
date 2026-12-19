@@ -468,7 +468,7 @@
       try {
         const [header, choices] = await Promise.all([
           data || api(path + '/header'),
-          projects || api('/project-manager/projects').then(value => value.projects || []),
+          api('/project-manager/projects').then(value => value.projects || []),
         ]);
         if (session !== askState.sessionId || revision !== headerRevision) return;
         workHeader = header;
@@ -1048,7 +1048,7 @@
         bubble.classList.remove('streaming'); if (askState.controller === subscription) askState.controller = null; sendBtn.disabled = attachBtn.disabled = false; stopBtn.hidden = true; scrollToLatest();
         if (finished && askState.controller === null && view.contains(messages) && askState.runId === ownedRunId) {
           askState.runId = null; persistSession(); refreshWorkDiscussions();
-          if (workHeader?.title === 'New work discussion') refreshHeader();
+          if (['New work discussion','New chat'].includes(workHeader?.title)) refreshHeader();
         }
         if (!thoughtText) thoughts.remove(); else $('.live', thoughts)?.remove();
       }
