@@ -1,6 +1,12 @@
 # PODA for Mac
 
-PODA is a local-first assistant for chat, memory, mail, projects, and automations. This repository contains the full Apple Silicon desktop application.
+PODA is a local-first personal AI assistant for macOS, combining conversation, memory, projects, mail, calendars, computer use, and automations. This repository contains the Apple Silicon desktop application, including its local inference engine and application backend.
+
+## Single Brain architecture
+
+PODA is transitioning from a separate Second Brain memory store to a unified Single Brain architecture. The goal is to connect chronological experiences, semantic associations, project conversations, persistent objectives, and reviewed procedures through a shared context-resolution layer. Historical evidence informs answers and planning but does not grant permission to execute actions.
+
+The Single Brain continuation is under development in [PR #50](https://github.com/fennokw/PODA/pull/50). Its scope includes authentic project and memory data, conversational continuity, correction-aware recall, project persistence, Brain visualization, import integration, and learning lifecycle verification. These are development goals, not a claim that all features have passed release qualification.
 
 ## Install from source
 
@@ -13,6 +19,7 @@ PODA stores desktop data in `~/Library/Application Support/PODA-Public` and cred
 ## Source layout
 
 - `poda_app/` contains the application API, UI, agent, memory, and integrations.
+- `poda_app/brain/` contains the Single Brain experience, retrieval, and context-resolution implementation.
 - `desktop/` contains the Electron launcher, runtime setup, and packager.
 - `tests/` contains the application regression tests.
 
@@ -118,7 +125,7 @@ Set a deadline in the task editor or select **Link calendar event** to use an ex
 
 ### Chat, Work Discussions, and learning
 
-Ordinary Chat keeps a short active context and stores exchanges in the Second Brain. Turn on **Work mode** at the top of Chat to save the active conversation as a discussion. Work Discussions appear beneath Chat and can be linked to a project or task. Existing saved conversations keep their session IDs.
+Ordinary Chat maintains active conversational context. The Single Brain development branch extends this with retained experiences and shared context resolution; cross-conversation recall and correction handling remain under active verification. Turn on **Work mode** at the top of Chat to save the active conversation as a discussion. Work Discussions appear beneath Chat and can be linked to a project or task. Existing saved conversations keep their session IDs.
 
 - `/teach Explain a first-order system` starts guided practice with answer cards, document excerpts when available, and plots. The mode stays on in this chat until you use `/teachoff`.
 - Turn on **Work mode** and use `/teach Help me work through this assignment` to keep the material and transcript together. In a task-linked discussion, review and save the proposed checklist. Check off finished work to update task progress and the existing calendar mirror.
