@@ -1,5 +1,7 @@
 # Single Brain — enforcement pass traceability and acceptance
 
+**Historical audit (December 8).** The later exact-source repository-side release qualification and remaining owner-side validation scope are recorded in [the milestone tracker](PODA_SINGLE_BRAIN_MILESTONES.md#december-19--final-repository-side-release-qualification). The HOLD decision below describes the earlier revision, not the final qualified code.
+
 **Release decision: HOLD.** Date: 2026-12-08. Authoritative source: the supplied 706-line original PODA_Single_Brain_Implementation_Spec.md (including §§4–22 and phases 0–10), plus the third audit. Starting revision: 75d1545f1c02b7a55c6a6c86b064d4e83dbd9a04. This document is not a certification. Evidence refers to the specific tested commits, not automatically to subsequent revisions. No production merge or adapter deployment is authorized.
 
 ## Changes in this pass

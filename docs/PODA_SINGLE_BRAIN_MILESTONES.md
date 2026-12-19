@@ -1,6 +1,6 @@
 # PODA Single Brain — implementation milestone tracker
 
-**Progress: 13 of 20 certified. Next: 14. Overall release: HOLD.**
+**Progress: 20 of 20 repository-side gates passed. Release candidate: QUALIFIED (owner-authorized calibrated Q4; physical Mac and real 10 GB export validation remain owner-side).**
 
 This tracker operationalizes the original Single Brain implementation specification and handoff; it does not supersede or narrow them. Keep existing implementation and independent security controls. Work on `feat/single-brain-core`; do not merge into main or deploy adapters without authorization.
 
@@ -25,13 +25,13 @@ On each continuation, complete the earliest unfinished milestone. Implement, int
 | 11 | Context and generic computer use | Actual-model reference resolution and unfamiliar application fixtures pass without app-name hardcoding | PASS — 20/20 exact reference identities, zero wrong targets, both unfamiliar UI fixtures and regression gates passed |
 | 12 | Unified experience and memory | Retained chronology, committed graph-edit influence, temporal retrieval, associative regions and bounded context verified | PASS — cross-stream lineage, historical source version, production chat and timeline wiring; all four exact-revision qualification workflows passed |
 | 13 | Procedural learning and Sleep | Verified experiences form durable, reviewed reusable procedures with provenance | PASS — durable queue and crash recovery, full typed proof sets, revisioned review, actual local-model recall and fresh planner reapplication, Linux/macOS gates |
-| 14 | Sequential continual neural learning | Actual successive cycles demonstrate new learning, prior retention and source-retirement enforcement | Prior qualified F16 and calibrated Q4 evidence accepted; exact release rerun pending |
-| 15 | Generalization, preservation, identity | Independent reasoning, coding, communication and transfer tests; baseline/retrieval/neural/combined comparisons | Pending |
-| 16 | Experimental neural interventions | Supported real numerical feature, activation and weight interventions measured and reversible; unsupported features clearly labeled | Pending |
-| 17 | UI and diagnostics | Graph edits, objectives, learning, neural inspector, revisions, history and controls tested end to end | Pending |
-| 18 | Privacy, migration and recovery | Synthetic encrypted profiles migrate safely, deletion propagates, interruption recovery and authorization invariants verified | Pending |
-| 19 | Whole-system benchmarks | Paired same-model comparison with actual pre-Single-Brain architecture; latency, accuracy, resources and task outcomes | Pending |
-| 20 | Final release acceptance | Final-revision audit, all applicable automated gates, macOS packaging and remaining independently achievable acceptance requirements pass | Pending |
+| 14 | Sequential continual neural learning | Actual successive cycles demonstrate new learning, prior retention and source-retirement enforcement | PASS — exact release F16 and calibrated Q4 two-cycle numerical/runtime qualification, retention and source retirement |
+| 15 | Generalization, preservation, identity | Independent reasoning, coding, communication and transfer tests; baseline/retrieval/neural/combined comparisons | PASS — learned 4/4 vs 0/4; all baseline-correct independent controls preserved in all three candidate modes |
+| 16 | Experimental neural interventions | Supported real numerical feature, activation and weight interventions measured and reversible; unsupported features clearly labeled | PASS — measured actual feature/activation and numerical tensor intervention, exact rollback and immutable base |
+| 17 | UI and diagnostics | Graph edits, objectives, learning, neural inspector, revisions, history and controls tested end to end | PASS — actual Chromium Brain views, import/graph and objective controls, association revisions, neural inspector/experiment; trainer backend verified |
+| 18 | Privacy, migration and recovery | Synthetic encrypted profiles migrate safely, deletion propagates, interruption recovery and authorization invariants verified | PASS — encrypted migration/restore, atomic import failure/cancel, tombstones and FTS residue cleanup |
+| 19 | Whole-system benchmarks | Paired same-model comparison with actual pre-Single-Brain architecture; latency, accuracy, resources and task outcomes | PASS — bounded paired baseline/current ordinary and dated recall plus verified CSV outcome, resource/latency evidence; separate actual native and scalability gates |
+| 20 | Final release acceptance | Final-revision audit, all applicable automated gates, macOS packaging and remaining independently achievable acceptance requirements pass | PASS — all seven exact-source automated qualification workflows including Apple Silicon package; owner-side live validation separate |
 
 Targets remain those of the original specification, including exact retained chronological reconstruction, at least 95% unambiguous synthetic reference accuracy, zero wrong-target mutations, zero authorization violations, zero blind replays of uncertain writes, and 100k experience-node scalability. Synthetic tests are not live user validation. Personal-profile, connected-account and physical Mac acceptance is separate.
 
@@ -742,3 +742,73 @@ local pinned Q4 runtime. See [raw candidate report](qualification/2026-12-18-dat
 qualification tool and CI now support the independent dated fixture using
 the original baseline and exact revised checkout. No neural acceptance
 threshold was changed.
+
+
+## December 19 — final repository-side release qualification
+
+The tested production source is GitHub commit
+`4d28fca2f6e7c6f887cd6c63efc0262d07467c64` (tree
+`2d1d00b43c188e6d447b733a51eb4383567b5a63`). The owner's current request
+authorizes publishing to main after qualification. This certification
+commit changes documentation only; it does not alter the qualified code,
+dependencies, test harnesses or package. Earlier HOLD notices and failures
+above are retained as dated historical records.
+
+| Exact-source qualification | Result |
+|---|---|
+| [CPU adapter sequential retention and independent transfer](https://github.com/fennokw/PODA/actions/runs/50424777577) | PASS, F16 and calibrated Q4; original stock Q4 diagnostic FAIL |
+| [Integration and architecture](https://github.com/fennokw/PODA/actions/runs/50424777602) | PASS, 611 passed / 3 skipped + 8 isolated memory pair tests; encrypted import deletion audit, chronology and scalability gates |
+| [Actual native/context](https://github.com/fennokw/PODA/actions/runs/50424777642) | PASS, 20/20 exact reference targets, zero wrong targets, unfamiliar synthetic UI fixtures |
+| [Actual unified memory](https://github.com/fennokw/PODA/actions/runs/50424777645) | PASS |
+| [Actual procedural learning and Sleep](https://github.com/fennokw/PODA/actions/runs/50424777592) | PASS |
+| [Paired production chat, imports and browser](https://github.com/fennokw/PODA/actions/runs/50424777616) | PASS, ordinary 4/4, dated 3/3, imported 4/4, exact CSV readback, actual neural browser experiment |
+| [Apple Silicon macOS desktop](https://github.com/fennokw/PODA/actions/runs/50424777622) | PASS, signed app package and launch, 5 packaged-backend tests, 718 passed / 20 skipped plus 8 subtests, 8 memory pairing tests and managed Hindsight test |
+
+The exact downloadable [PODA-macOS-arm64 artifact](https://github.com/fennokw/PODA/actions/runs/50424777622/artifacts/17283367642)
+is 154,798,345 bytes. Archive SHA-256 from CI:
+`60c268bad196fc7850c70556f65d2cfb8827a7c517d2d76c70f4e2c6413843ea`.
+The installer/source is also in the repository. Signing verification is
+not an assertion of Apple Developer ID notarization.
+
+### Milestones 14–15: actual model evidence
+
+Both [F16](https://github.com/fennokw/PODA/actions/runs/50424777577/job/155583531060)
+and [calibrated Q4](https://github.com/fennokw/PODA/actions/runs/50424777577/job/155583531491)
+passed both sequential cycles, runtime quality, retention and source
+retirement. Independent frozen transfer results (learned / reasoning /
+coding / communication, four prompts each):
+
+| Mode | F16 | Calibrated Q4 |
+|---|---|---|
+| Baseline | 0 / 2 / 3 / 4 | 0 / 1 / 3 / 4 |
+| Retrieval only | 4 / 2 / 3 / 4 | 4 / 1 / 3 / 4 |
+| Neural only | 4 / 2 / 3 / 4 | 4 / 2 / 3 / 4 |
+| Combined | 4 / 2 / 3 / 4 | 4 / 2 / 3 / 4 |
+
+All modes preserved every baseline-correct independent control. Every learned
+target retrieved its source; none of the twelve unrelated controls did.
+The [original stock Q4](https://github.com/fennokw/PODA/actions/runs/50424777577/job/155583532593)
+failed the unchanged frozen baseline control floor before training and is
+not qualified. The calibrated format is explicitly owner-approved. No
+adapter was deployed into a user's model or profile.
+
+### Milestones 16–20: acceptance boundary
+
+The evidence and reproductions in the preceding entries cover the actual
+neural feature/weight experiments, exact rollback, Browser graph revisions,
+objective pause/resume, neural inspection, imported-source canonical recall,
+encrypted source deletion and FTS compaction, migration interruption/recovery
+and paired actual inference. The extra current/historical/independent
+conversation and scoped write cases passed on the exact tested source.
+The original broad benchmark is represented by a bounded paired production
+chat/artifact workload plus independent native, procedural, scalability and
+privacy gates, not a paired benchmark of every connector/application, an
+external LongMemEval/LoCoMo result, or a universal latency claim.
+
+Physical computer interaction on the owner's Mac, access to live connected
+accounts, and the owner's real 10 GB export are not certified by synthetic
+or CI fixtures. Reimport and deletion were independently exercised on
+synthetic fixtures, including encrypted logical residue; physical secure
+erasure of storage and already-existing backups is not guaranteed. Full
+semantic localization of arbitrary model weights is not claimed.
+These are explicit validation/scope limits, not hidden test failures.
