@@ -514,7 +514,9 @@
       if (this.selectedId === id) this.selectedId = null; if (this.focusedCloudId === id) this.focusedCloudId = null; if (this.pinnedReveal === id) this.pinnedReveal = null; this.onDirty('delete', n); return true;
     }
     moveNodeToCloud(id, parentId) {
-      const n = this.nodeMap.get(id), p = this.nodeMap.get(parentId); if (!n || (n.node_type !== 'memory' && n.node_type !== 'surface') || !p || p.node_type !== 'domain') return;
+      const n = this.nodeMap.get(id), p = this.nodeMap.get(parentId); if (!n || (n.node_type !== 'memory' && n.node_type !== 'surface')) return;
+      if (!parentId) { n.parent_id=null; if(n.node_type==='memory')n.surface_id=null; for(const m of n.node_type==='surface'?this.membersOf(n.id):[])m.parent_id=null; this.connectionsDirty=true; return; }
+      if (!p || p.node_type !== 'domain') return;
       const delta = vsub(vadd(posOf(p), [18, 8, 10]), posOf(n));
       n.parent_id = parentId; this.translateDraftNode(n, delta);
       if (n.node_type === 'memory' && n.surface_id && this.nodeMap.get(n.surface_id)?.parent_id !== parentId) n.surface_id = null; // a member cannot live in a different cloud than its surface
