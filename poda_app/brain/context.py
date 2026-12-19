@@ -428,8 +428,8 @@ def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=T
     if use_memory and not ephemeral and not restricted and session_id and db.execute("SELECT 1 FROM sqlite_master WHERE name='pm_chat_folders'").fetchone():
         project=db.execute("SELECT project_id FROM pm_chat_folders WHERE session_id=?", (session_id,)).fetchone()
         if project:
-            candidates=graph.lexical(db,query,session_id,request_id,None,True,limit=80)
             project_streams={"session:"+r[0] for r in db.execute("SELECT session_id FROM pm_chat_folders WHERE project_id=?", (project[0],))}
+            candidates=graph.lexical(db,query,session_id,request_id,limit=80,allowed_streams=project_streams)
             for i,row in enumerate(r for r in candidates if r["stream_id"] in project_streams and r["stream_id"]!="session:"+session_id):
                 if i>=12:break
                 if row["id"] not in weights:seeds.append(row)
