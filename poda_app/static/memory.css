@@ -103,3 +103,11 @@ body.memory-page { overflow: auto; }
 .memory-editor .member-item { min-width: 0; }
 .memory-editor .member-item .mt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .memory-editor { overflow-x: hidden; }
+
+.memory-view-layout{grid-template-columns:minmax(220px,280px) minmax(0,1fr) minmax(220px,280px);min-height:0;}
+.memory-head,.memory-head-actions{flex-wrap:wrap;min-width:0;}
+.memory-editor,.memory-side{min-width:0;max-width:100%;}
+.memory-shell select,.memory-shell input:not([type=checkbox]):not([type=range]),.memory-shell textarea{max-width:100%;min-width:0;width:100%;box-sizing:border-box;}
+.dedicated-memory-canvas{min-height:clamp(360px,65dvh,800px);}
+@media(max-width:1150px){.memory-view-layout{grid-template-columns:minmax(0,1fr) minmax(220px,300px);}.dedicated-memory-canvas{grid-column:1/-1;grid-row:1;}.memory-editor,.memory-side{max-height:none;}}
+@media(max-width:700px){.memory-view-layout{grid-template-columns:minmax(0,1fr);}.memory-shell{padding:8px;}.commit-memory{min-width:0;}.memory-commandbar>*{max-width:100%;}}

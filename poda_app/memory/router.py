@@ -272,8 +272,8 @@ def commit_transaction(req: MemoryCommitRequest) -> dict[str, Any]:
                 continue
             if node.node_type not in {"domain", "memory", "surface"}:
                 raise HTTPException(status_code=400, detail=f"Unsupported draft node type: {node.node_type}")
-            parent_id = store.ROOT_ID if node.node_type == "domain" else (node.parent_id or store.PERSONAL_CLOUD)
-            if node.node_type in {"memory", "surface"} and parent_id not in valid_domains:
+            parent_id = None if node.node_type == "domain" else (node.parent_id or None)
+            if node.node_type in {"memory", "surface"} and parent_id is not None and parent_id not in valid_domains:
                 raise HTTPException(status_code=400, detail=f"Memory parent cloud does not exist: {parent_id}")
             new_surface = node.surface_id if (node.node_type == "memory" and node.surface_id in valid_surfaces) else None
             current = existing.get(node.id)
@@ -285,8 +285,8 @@ def commit_transaction(req: MemoryCommitRequest) -> dict[str, Any]:
             if current:
                 moved = any(abs(float(current.get(k) or 0.0) - after[k]) > 1e-6 for k in ("x", "y", "z"))
                 text_changed = any((current.get(k) or "") != after[k] for k in ("title", "summary", "content", "reference_triggers", "tags_json"))
-                membership_changed = (current.get("parent_id") or "") != parent_id
-                surface_changed = node.node_type == "memory" and (current.get("surface_id") or None) != new_surface and node.surface_id is not None
+                membership_changed = (current.get("parent_id") or None) != parent_id
+                surface_changed = node.node_type == "memory" and (current.get("surface_id") or None) != new_surface 
                 if not (moved or text_changed or membership_changed or surface_changed or (current.get("pinned") or 0) != after["pinned"] or abs(float(current.get("importance") or 0) - after["importance"]) > 1e-9):
                     continue
                 conn.execute("""UPDATE memory_nodes SET parent_id=?, title=?, node_type=?, summary=?, content=?, reference_triggers=?, tags_json=?, x=?, y=?, z=?,
@@ -327,9 +327,10 @@ def commit_transaction(req: MemoryCommitRequest) -> dict[str, Any]:
         for node in req.nodes:
             if node.id == store.ROOT_ID or node.id in allowed_delete:
                 continue
-            parent_id = store.ROOT_ID if node.node_type == "domain" else (node.parent_id or store.PERSONAL_CLOUD)
-            conn.execute("INSERT OR IGNORE INTO memory_links (id, source_id, target_id, relation, strength, created_at, updated_at) VALUES (?, ?, ?, 'contains', 0.82, ?, ?)",
-                         (str(uuid.uuid4()), parent_id, node.id, now, now))
+            parent_id = None if node.node_type == "domain" else (node.parent_id or None)
+            if parent_id is not None:
+                conn.execute("INSERT OR IGNORE INTO memory_links (id, source_id, target_id, relation, strength, created_at, updated_at) VALUES (?, ?, ?, 'contains', 0.82, ?, ?)",
+                             (str(uuid.uuid4()), parent_id, node.id, now, now))
         for node_id in changed_text:
             conn.execute("DELETE FROM memory_embeddings WHERE node_id=?", (node_id,))
         for sid in touched_surfaces:
@@ -373,7 +374,7 @@ def create_node(req: MemoryNodeCreate) -> dict[str, Any]:
             conn.execute("INSERT OR IGNORE INTO memory_links (id, source_id, target_id, relation, strength, created_at, updated_at) VALUES (?, ?, ?, 'contains', 0.72, ?, ?)",
                          (str(uuid.uuid4()), req.parent_id, nid, now_iso(), now_iso()))
         if req.node_type == "memory":
-            store.related_links(conn, nid, req.parent_id or store.PERSONAL_CLOUD, req.tags)
+            store.related_links(conn, nid, req.parent_id, req.tags)
         conn.commit()
         return {"status": "created", "id": nid}
     finally:

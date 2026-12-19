@@ -422,6 +422,19 @@ def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=T
             if isinstance(data,dict) and isinstance(data.get("sandbox_file"),str):row["sandbox_file"]=data["sandbox_file"]
     seeds=graph.lexical(db,query,session_id,request_id,scope,retrospective,limit=40,anchor_sequence=anchor_sequence) if use_memory and not ephemeral and not temporal_error else []
     weights={r["id"]:1/(1+i*.25) for i,r in enumerate(seeds)}
+    project_streams=set()
+    # Project membership is a relevance signal, never an isolation boundary
+    # or authorization to replay another conversation's instructions.
+    if use_memory and not ephemeral and not restricted and session_id and db.execute("SELECT 1 FROM sqlite_master WHERE name='pm_chat_folders'").fetchone():
+        project=db.execute("SELECT project_id FROM pm_chat_folders WHERE session_id=?", (session_id,)).fetchone()
+        if project:
+            project_streams={"session:"+r[0] for r in db.execute("SELECT session_id FROM pm_chat_folders WHERE project_id=?", (project[0],))}
+            candidates=graph.lexical(db,query,session_id,request_id,limit=80,allowed_streams=project_streams)
+            for i,row in enumerate(r for r in candidates if r["stream_id"] in project_streams and r["stream_id"]!="session:"+session_id):
+                if i>=12:break
+                if row["id"] not in weights:seeds.append(row)
+                weights[row["id"]]=max(weights.get(row["id"],0.),1.5/(1+i*.25))
+
     vector_used=False
     if vector is not None and vector_model and not restricted and use_memory and not ephemeral:
         from .regions import semantic_hits
@@ -436,7 +449,7 @@ def resolve_db(db, original, query, session_id, *, request_id=None, use_memory=T
         for i,r in enumerate(active):
             weights.setdefault(r["id"],.55/(1+i*.35))
         seeds=list({r["id"]:r for r in seeds+active}.values())
-    nodes,adj=graph.experience_neighborhood(db,seeds,session_id,request_id,retrospective,scope,anchor_sequence=anchor_sequence)
+    nodes,adj=graph.experience_neighborhood(db,seeds,session_id,request_id,retrospective,scope,anchor_sequence=anchor_sequence,allowed_streams=project_streams)
     scores=graph.activate(weights,adj)
     ranked=sorted(scores,key=lambda k:(-scores[k],k))[:12]
     evidence=[{**nodes[k],"activation":scores[k]} for k in ranked if k in nodes]
@@ -500,7 +513,7 @@ def resolve(original,query,session_id,*, classify=True, **kwargs):
             # Global candidates are visible only to the local reference classifier.
             # They do not become response context or executable history unless selected.
             own="session:"+(session_id or "")
-            pool=graph.lexical(db,query,session_id,kwargs.get("request_id"),global_history=True,limit=24)
+            pool=graph.lexical(db,query,session_id,kwargs.get("request_id"),global_history=True,limit=64)
             if kwargs.get("vector") is not None and kwargs.get("vector_model"):
                 from .regions import semantic_hits
                 pool=[row for _,row in semantic_hits(db,kwargs["vector"],kwargs["vector_model"],session_id,True)]+pool
@@ -520,11 +533,31 @@ def resolve(original,query,session_id,*, classify=True, **kwargs):
                     AND (? IS NULL OR e.id!=?) ORDER BY o.updated_at DESC LIMIT 8""",(own,kwargs.get("request_id"),kwargs.get("request_id"))) if db.execute("SELECT 1 FROM sqlite_master WHERE name='brain_objectives'").fetchone() else []
                 # Preserve relevance while guaranteeing candidates with no shared words.
                 pool=pool[:3]+(apps[:6] if contract.REFERENCE_APP.search(query) else roots[:4])+pool[3:]+roots
-            result.classifier_candidates=list({row["id"]:row for row in pool if row["stream_id"].startswith("session:") and row["stream_id"]!=own and row["role"]=="user" and row["id"]!=kwargs.get("request_id")}.values())[:6]
+            result.classifier_candidates=list({row["id"]:row for row in pool if row["stream_id"].startswith("session:") and row["stream_id"]!=own and row["role"]=="user" and row["id"]!=kwargs.get("request_id")}.values())[:12]
         if session_id and not kwargs.get("ephemeral") and kwargs.get("use_memory",True) and not (result.time_scope or result.temporal_error):
             result.observations=graph.query_rows(db,"""SELECT id,tool,outcome,verification,started_at FROM action_receipts
                 WHERE session_id=? ORDER BY started_at DESC LIMIT 6""",(session_id,))
     from .routing import explicit_mode,independent_instruction
+    # Resolve immediate conversational explanations before asking a classifier
+    # to infer a historical objective or unrelated application target.
+    if not kwargs.get("ephemeral") and not result.temporal_error and not result.time_scope and re.fullmatch(r"\s*(?:what (?:does|did) (?:that|this|it) mean|what do you mean|(?:please )?explain (?:that|this|your (?:last|previous) (?:response|answer|message)))[.!?]?\s*",query,re.I) and result.recent_assistants:
+        prior=result.recent_assistants[0]
+        result.evidence=[{**prior,"activation":1.0}]+[r for r in result.evidence if r["id"]!=prior["id"]]
+        result.classification={"intent":"answer","operation":"answer","referents":[prior["id"]],"unresolved":False}
+        result.objectives=[]
+        result.observations=[]
+        result.method+="+immediate_reply"
+        from . import contract
+        # Immediate dialogue is not cross-session recall. Preserve its source
+        # while excluding unrelated historical candidates and executable state.
+        result.evidence=[{**prior,"activation":1.0}]
+        result.classifier_candidates=[]
+        result.referents=[prior["id"]]
+        result.operation_mode="answer"
+        result.resolved_intent="answer"
+        result.routing_hint="default"
+        result.history_allowed=False
+        return result
     if classify and kwargs.get("use_memory",True) and not kwargs.get("ephemeral") and not result.temporal_error and not independent_instruction(query,explicit_mode(query)):
         from .classifier import classify as semantic_classify
         result.classification=semantic_classify(result)

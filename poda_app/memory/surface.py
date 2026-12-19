@@ -79,12 +79,13 @@ def create_surface(conn, seed: dict[str, Any], stale: bool = True) -> str:
         """INSERT INTO memory_nodes (id, parent_id, title, node_type, summary, content, reference_triggers, tags_json, x, y, z, pinned, importance,
            memory_kind, speaker, confidence, member_count, stale, user_edited, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0.55, 'surface', 'surface', 1.0, 0, ?, 0, ?, ?)""",
-        (sid, seed.get("parent_id") or store.CONVERSATION_CLOUD, seed_title(seed), SURFACE_TYPE,
+        (sid, seed.get("parent_id"), seed_title(seed), SURFACE_TYPE,
          (seed.get("summary") or seed.get("content") or "")[:420], (seed.get("summary") or seed.get("content") or "")[:2000],
          seed.get("reference_triggers") or "", json.dumps(["surface"]), seed.get("x"), seed.get("y"), seed.get("z"), 1 if stale else 0, now, now),
     )
-    conn.execute("INSERT OR IGNORE INTO memory_links (id, source_id, target_id, relation, strength, created_at, updated_at) VALUES (?, ?, ?, 'contains', 0.8, ?, ?)",
-                 (str(uuid.uuid4()), seed.get("parent_id") or store.CONVERSATION_CLOUD, sid, now, now))
+    if seed.get("parent_id"):
+        conn.execute("INSERT OR IGNORE INTO memory_links (id, source_id, target_id, relation, strength, created_at, updated_at) VALUES (?, ?, ?, 'contains', 0.8, ?, ?)",
+                     (str(uuid.uuid4()), seed.get("parent_id"), sid, now, now))
     return sid
 
 

@@ -226,11 +226,24 @@
     const [data, active] = await Promise.all([api('/chat/sessions').catch(() => null),api('/chat/runs').catch(() => null)]);
     if (!data) return;
     const running = new Set((active?.runs || []).map(run=>run.session_id));
-    links.replaceChildren(...(data.sessions || []).map(item => el('a', {
-      href: '#/ask?session=' + encodeURIComponent(item.session_id),
-      title: item.label,
-      'aria-current': item.session_id === askState.sessionId && askState.workDiscussion ? 'page' : 'false'
-    }, item.label + (running.has(item.session_id) ? ' · Running' : ''))));
+    const projects = (await api('/project-manager/projects').catch(()=>null))?.projects || [];
+    const groups = await Promise.all(projects.map(async p=>({p,detail:await api('/project-manager/projects/'+encodeURIComponent(p.id)).catch(()=>null)})));
+    const filed=new Set();
+    const link=item=>el('a',{href:'#/ask?session='+encodeURIComponent(item.session_id),title:item.title||item.label,'aria-current':item.session_id===askState.sessionId?'page':'false'},(item.title||item.label)+(running.has(item.session_id)?' · Running':''));
+    const sections=groups.map(({p,detail})=>{
+      const chats=[...(detail?.chats||[]),...(detail?.tasks||[]).flatMap(t=>t.chats||[])];
+      const unique=chats.filter(c=>{if(filed.has(c.session_id))return false;filed.add(c.session_id);return true;});
+      const create=el('button',{class:'btn btn-sm',type:'button',onclick:async()=>{
+        try{
+          const h=await api('/chat/work',{method:'POST'});
+          await api('/chat/session/'+encodeURIComponent(h.session_id)+'/filing',{method:'PUT',body:{project_id:p.id,task_id:null}});
+          location.hash='#/ask?session='+encodeURIComponent(h.session_id);
+          refreshWorkDiscussions();
+        }catch(e){toast(errorDetail(e).message,'danger');}
+      }},'+ New chat');
+      return el('details',{open:true,class:'sidebar-project'},el('summary',{},p.name),create,...unique.map(link));
+    });
+    links.replaceChildren(...sections,...(data.sessions||[]).filter(c=>!filed.has(c.session_id)).map(link));
   }
   refreshWorkDiscussions();
 
@@ -253,7 +266,7 @@
       askState.transcript = [];
       persistSession();
     }
-    setTitle(askState.workDiscussion ? 'Work Discussion' : 'Chat'); setInspectorTitle('Chat details');
+    setTitle('Chat'); setInspectorTitle('Chat details');
     refreshWorkDiscussions();
     $('#viewCrumb').textContent = 'Grounded local chat';
     const messages = el('div', { class: 'messages', id: 'messages', 'aria-live': 'polite' });
@@ -401,7 +414,7 @@
     const proposalMessages = new Map();
     const checklistPanel = el('div');
     inspector.prepend(checklistPanel);
-    const workControl = el('button', {class:'btn btn-sm', type:'button', 'aria-pressed':'false'}, 'Work mode');
+    
     const rename = el('button', {class:'btn btn-sm btn-ghost', type:'button'}, 'Rename');
     const project = el('select', {class:'input', 'aria-label':'Project'});
     const task = el('select', {class:'input', 'aria-label':'Task'});
@@ -432,7 +445,7 @@
     inspector.prepend(el('div',{class:'stack-sm'},el('h3',{},'Chat diagnostics'),diagnosticLabel,clearTrace));
     const branchStatus=el('span',{class:'small muted',hidden:true,role:'status'});
     const toolbar = el('div', {class:'chat-work-toolbar', role:'group', 'aria-label':'Chat organization'},
-      workControl, filing, modeStatus,branchStatus,exportChat);
+      filing, modeStatus,branchStatus,exportChat);
     chatScreen.prepend(toolbar);
 
     let workHeader, projects, headerRevision = 0;
@@ -442,7 +455,6 @@
       modeStatus.textContent = mode ? mode[0].toUpperCase() + mode.slice(1) + ' mode · /' + mode + 'off' : '';
     }
     function setWorkControls() {
-      workControl.setAttribute('aria-pressed', String(askState.workDiscussion));
       filing.hidden = !askState.workDiscussion;
       showMode();
     }
@@ -456,12 +468,12 @@
       try {
         const [header, choices] = await Promise.all([
           data || api(path + '/header'),
-          projects || api('/project-manager/projects').then(value => value.projects || []),
+          api('/project-manager/projects').then(value => value.projects || []),
         ]);
         if (session !== askState.sessionId || revision !== headerRevision) return;
         workHeader = header;
         projects = choices;
-        setTitle(header.title || 'Work Discussion');
+        setTitle(header.title || 'Chat');
         if(header.branch_origin){
           const source=header.branch_origin;
           branchStatus.textContent='Branch from experience '+source.source_event_id.slice(0,8)+' (#'+source.source_sequence+')'+(source.source_state==='deleted'?' · source forgotten':'');
@@ -507,7 +519,7 @@
     task.onchange = () => saveFiling(project.value, task.value);
     rename.onclick = async () => {
       const session = askState.sessionId;
-      const title = await promptDialog({title:'Rename work discussion', label:'Discussion title', value:workHeader?.title || ''});
+      const title = await promptDialog({title:'Rename chat', label:'Discussion title', value:workHeader?.title || ''});
       if (!title?.trim() || session !== askState.sessionId) return;
       try {
         const result = await api('/chat/session/' + encodeURIComponent(session) + '/title', {method:'PATCH', body:{title}});
@@ -516,25 +528,6 @@
         if (workHeader) workHeader.title = result.title;
         refreshWorkDiscussions();
       } catch (error) { toast(error.message, 'warn'); }
-    };
-    workControl.onclick = async () => {
-      if (askState.controller) { toast('Wait for the current response to finish.', 'warn'); return; }
-      workControl.disabled = true;
-      try {
-        if (askState.workDiscussion) {
-          await newChat({keepDraft:true});
-        } else {
-          const suffix = askState.sessionId ? '?session_id=' + encodeURIComponent(askState.sessionId) : '';
-          const header = await api('/chat/work' + suffix, {method:'POST'});
-          askState.sessionId = header.session_id;
-          askState.workDiscussion = true;
-          history.replaceState(null, '', '#/ask?session=' + encodeURIComponent(header.session_id));
-          persistSession();
-          await refreshHeader(header);
-          refreshWorkDiscussions();
-        }
-      } catch (error) { toast(error.message, 'warn'); }
-      finally { workControl.disabled = false; }
     };
     refreshHeader();
     if (askState.workDiscussion) window.PODALearning?.checklist(askState.sessionId, checklistPanel);
@@ -776,10 +769,10 @@
     function historyReplaceChat() { window.history.replaceState(null, '', '#/ask'); }
     async function newChat({keepDraft = false} = {}) {
       slashMenu?.reset();
-      // Work Discussions run independently of this view. Explicit Stop cancels.
+      // Chats run independently of this view. Explicit Stop cancels.
       if (askState.runId && !askState.workDiscussion) await api('/chat/runs/' + encodeURIComponent(askState.runId) + '/cancel', { method: 'POST' }).catch(() => {});
       const oldSubscriber=askState.controller; askState.controller=null; oldSubscriber?.abort();
-      // Finalize rolling short-term turns into visible second-brain memories.
+      // Finalize rolling short-term turns into visible Single Brain memories.
       if (askState.sessionId && !askState.workDiscussion) await api('/chat/session/' + encodeURIComponent(askState.sessionId) + '/flush', { method: 'POST' }).catch(() => {});
       historyReplaceChat();
       askState.workDiscussion = false; askState.discussionMode = ''; workHeader = null;
@@ -855,6 +848,18 @@
 
     async function send(text, continuationOf, resumeId = null, resumeWorkflow = false, files = [], practiceReply = null) {
       if (askState.controller) return;
+      if (!askState.workDiscussion && !resumeId) {
+        try {
+          const suffix = askState.sessionId ? '?session_id=' + encodeURIComponent(askState.sessionId) : '';
+          const header = await api('/chat/work' + suffix, {method:'POST'});
+          askState.sessionId = header.session_id;
+          askState.workDiscussion = true;
+          history.replaceState(null, '', '#/ask?session=' + encodeURIComponent(header.session_id));
+          persistSession();
+          await refreshHeader(header);
+          refreshWorkDiscussions();
+        } catch(error) { toast(errorDetail(error).message,'danger'); return; }
+      }
       stickToLatest = true;
       let userWrap;
       if (!continuationOf && !resumeId) {
@@ -1043,7 +1048,7 @@
         bubble.classList.remove('streaming'); if (askState.controller === subscription) askState.controller = null; sendBtn.disabled = attachBtn.disabled = false; stopBtn.hidden = true; scrollToLatest();
         if (finished && askState.controller === null && view.contains(messages) && askState.runId === ownedRunId) {
           askState.runId = null; persistSession(); refreshWorkDiscussions();
-          if (workHeader?.title === 'New work discussion') refreshHeader();
+          if (['New work discussion','New chat'].includes(workHeader?.title)) refreshHeader();
         }
         if (!thoughtText) thoughts.remove(); else $('.live', thoughts)?.remove();
       }

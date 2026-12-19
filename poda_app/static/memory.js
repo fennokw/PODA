@@ -54,6 +54,7 @@
       this.nodes = sceneData.nodes || [];
       this.nodeMap = new Map(this.nodes.map((n) => [n.id, n]));
       this.cloudVolume = sceneData.cloud_volume || null;
+      this.semanticLinks = sceneData.semantic_links || [];
       this.brainRegions = sceneData.brain_regions || [];
       this.brainOverlay = sceneData.brain_overlay || {nodes:[],edges:[]};
       this.brainOverlayShown = true;
@@ -62,7 +63,7 @@
       this.selectedId = null; this.hoverId = null; this.focusedCloudId = null; this.pointer = null; this.destroyed = false; this.projected = [];
       this.events = new AbortController(); this.contextLost = false; this.paused = document.hidden;
       this.connectionsDirty = true; this.connSeq = 0; this.connPending = false; this.connLastRequest = 0;
-      this.density = this.memoryNodes().length <= LOD_FULL_GRAPH_MAX ? 'complete' : 'neighbors';
+      this.density = 'stored';
       this.densityAuto = true;
       this.reveal = new Map(); this.pinnedReveal = null; this.revealSig = '';
       const stored = localStorage.getItem(SURFACES_KEY);
@@ -268,7 +269,7 @@
     }
 
     // ----- Edges: complete graph for small scenes, k-nearest beyond the LOD threshold; built off-thread when possible -----
-    setDensity(mode, auto = false) { if(mode==='complete' && this.nodes.length>LOD_FULL_GRAPH_MAX){mode='neighbors';toast('Large graphs use nearest-neighbor edges to keep Memory responsive.','');} this.density = mode; this.densityAuto = auto; this.connectionsDirty = true; this.updateLodBadge(); }
+    setDensity() { this.density = 'stored'; this.connectionsDirty = true; this.updateLodBadge(); }
     packedScene() {
       const surfaces = this.surfacesShown ? this.surfaceNodes() : [];
       const memories = this.memoryNodes();
@@ -283,20 +284,27 @@
       return { pos, count: all.length, tiers: { kinds, surfaceOf, reveal } };
     }
     requestConnections() {
-      if(this.destroyed || this.contextLost || this.paused)return;
-      if(this.worker && (this.connPending || performance.now()-this.connLastRequest<150))return;
-      const { pos, count, tiers } = this.packedScene();
-      const mode = count>LOD_FULL_GRAPH_MAX && this.density==='complete' ? 'neighbors' : this.density;
-      const small = count <= 160;
-      if ((small || (!this.worker && count<=400)) && window.PODAEdges) { // small scenes: synchronous for instant feedback while dragging / fading
-        const data = window.PODAEdges.buildEdges(pos, count, mode, KNN, tiers); this.uploadConnections(data.pos, data.colors, data.alphas, data.count); this.edgeCount = data.edges; this.connectionsDirty = false; this.updateLodBadge(); return;
+      if (this.destroyed || this.contextLost || this.paused) return;
+      const nodes = new Map(this.nodes.map(n => [n.id,n]));
+      const pos=[], colors=[], alphas=[];
+      const seen=new Set();
+      for (const link of this.semanticLinks) {
+        const a=nodes.get(link.source_id), b=nodes.get(link.target_id);
+        if (!a || !b || a===b) continue;
+        if (!this.surfacesShown && (a.node_type==='surface'||b.node_type==='surface')) continue;
+        const key=[a.id,b.id].sort().join(':');
+        if(seen.has(key))continue;
+        seen.add(key);
+        for(const n of [a,b]){
+          pos.push(n.x||0,n.y||0,n.z||0);
+          colors.push(.25,.75,.65);
+          alphas.push(Math.max(.08,Math.min(.8,Number(link.strength)||.2)));
+        }
       }
-      if (!this.worker) { this.connectionsDirty = false; return; }
-      const now = performance.now();
-      if (this.connPending || now - this.connLastRequest < 50) { this.connectionsDirty = true; return; }
-      this.connPending = true; this.connLastRequest = now; this.connectionsDirty = false; this.connSeq++;
-      const transfer = [pos.buffer]; if (tiers) transfer.push(tiers.kinds.buffer, tiers.surfaceOf.buffer, tiers.reveal.buffer);
-      this.worker.postMessage({ positions: pos, count, mode, k: KNN, seq: this.connSeq, tiers }, transfer);
+      this.uploadConnections(new Float32Array(pos),new Float32Array(colors),new Float32Array(alphas),pos.length/3);
+      this.edgeCount=seen.size;
+      this.connectionsDirty=false;
+      this.updateLodBadge();
     }
     uploadConnections(pos, colors, alphas, count) {
       const gl = this.gl; this.connCount = count;
@@ -309,7 +317,7 @@
       const n = this.memoryNodes().length, s = this.surfaceNodes().length;
       badge.hidden = false;
       const revealed = this.surfacesShown ? [...this.reveal.values()].filter((v) => v > 0.5).length : 0;
-      badge.textContent = `${this.surfacesShown ? `${s} SURFACES (${revealed} OPEN) · ` : ''}${n} IN-DEPTH · ${this.edgeCount ?? 0} EDGES · ${this.density.toUpperCase()}${this.density === 'complete' ? ' GRAPH' : ` k=${this.density === 'minimal' ? 4 : KNN}`}${n > LOD_FULL_GRAPH_MAX && this.density !== 'complete' ? ' · LOD ACTIVE (ALL MEMORIES STILL SEARCHABLE)' : ''}${this.worker ? ' · WORKER' : ''}${this.surfacesShown ? '' : ' · CLASSIC VIEW'}`;
+      badge.textContent = `${n} MEMORIES · ${this.edgeCount ?? 0} STORED ASSOCIATIONS`;
     }
 
     uploadAttr(buffer, data, loc, size) { const gl = this.gl; gl.bindBuffer(gl.ARRAY_BUFFER, buffer); gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0); }
@@ -506,7 +514,9 @@
       if (this.selectedId === id) this.selectedId = null; if (this.focusedCloudId === id) this.focusedCloudId = null; if (this.pinnedReveal === id) this.pinnedReveal = null; this.onDirty('delete', n); return true;
     }
     moveNodeToCloud(id, parentId) {
-      const n = this.nodeMap.get(id), p = this.nodeMap.get(parentId); if (!n || (n.node_type !== 'memory' && n.node_type !== 'surface') || !p || p.node_type !== 'domain') return;
+      const n = this.nodeMap.get(id), p = this.nodeMap.get(parentId); if (!n || (n.node_type !== 'memory' && n.node_type !== 'surface')) return;
+      if (!parentId) { n.parent_id=null; if(n.node_type==='memory')n.surface_id=null; for(const m of n.node_type==='surface'?this.membersOf(n.id):[])m.parent_id=null; this.connectionsDirty=true; this.onDirty('parent', n); this.onSelect(n); return; }
+      if (!p || p.node_type !== 'domain') return;
       const delta = vsub(vadd(posOf(p), [18, 8, 10]), posOf(n));
       n.parent_id = parentId; this.translateDraftNode(n, delta);
       if (n.node_type === 'memory' && n.surface_id && this.nodeMap.get(n.surface_id)?.parent_id !== parentId) n.surface_id = null; // a member cannot live in a different cloud than its surface
@@ -560,7 +570,7 @@
 
   function setStatus(text, mode = '') { const node = $('#memoryDraftStatus'); node.textContent = text; node.dataset.mode = mode; }
   function markDirty(kind, node) { memoryDraftDirty = true; $('#commitMemoryChanges').disabled = false; setStatus(`PENDING DRAFT · ${kind.toUpperCase()}${node?.title ? ' · ' + String(node.title).slice(0, 34) : ''}`, 'dirty'); }
-  function domainOptions(selectedId = '') { return (memoryScene?.nodes || []).filter((n) => n.node_type === 'domain').map((n) => el('option', { value: n.id, selected: n.id === selectedId }, n.title)); }
+  function domainOptions(selectedId = '') { return [el('option',{value:'',selected:!selectedId},'No parent'), ...(memoryScene?.nodes || []).filter((n) => n.node_type === 'domain').map((n) => el('option', { value: n.id, selected: n.id === selectedId }, n.title))]; }
   function surfaceOptions(selectedId = '', cloudId = null) {
     const fromScene = (memoryScene?.nodes || []).filter((n) => n.node_type === 'surface');
     const list = fromScene.length ? fromScene : (surfaceList || []);
@@ -602,7 +612,7 @@
     const title = el('input', { class: 'input', id: 'mTitle', value: node.title || '', 'aria-label': 'Memory title' });
     const content = el('textarea', { class: 'input memory-primary-textarea', id: 'mContent', rows: 8 }); content.value = node.content || node.summary || '';
     const triggers = el('textarea', { class: 'input memory-trigger-textarea', id: 'mTriggers', rows: 4, placeholder: 'Topics, people, projects, dates, questions, or phrases that should recall this memory' }); triggers.value = referenceValue(node);
-    const parent = el('select', { class: 'input', id: 'mParent' }, ...domainOptions(node.parent_id || 'seed-personal-memory'));
+    const parent = el('select', { class: 'input', id: 'mParent' }, ...domainOptions(node.parent_id || ''));
     const surface = el('select', { class: 'input', id: 'mSurface' }, ...surfaceOptions(node.surface_id || '', node.parent_id));
     const owner = node.surface_id ? memoryScene?.nodeMap.get(node.surface_id) : null;
     const xyz = xyzEditor(node, () => markDirty('position', node), 'm');
@@ -621,7 +631,7 @@
     }
     panel.append(
       el('label', { class: 'label', for: 'mTriggers' }, 'What should cause PODA to reference this memory?'), triggers,
-      el('p', { class: 'help' }, (inferred ? 'These cues are inferred from tags. Editing makes them explicit. ' : 'These explicit cues are part of the retrieval embedding. ') + 'Text edits re-embed on commit; moving the point only changes the committed spatial signal.'),
+      el('p', { class: 'help' }, (inferred ? 'These cues are inferred from tags. Editing makes them explicit. ' : 'These explicit cues are part of the retrieval embedding. ') + 'Text edits re-embed on commit; moving the point changes only its visual position.'),
       el('label', { class: 'label', for: 'mSurface' }, 'Surface memory'), surface,
       owner ? el('div', { class: 'row small' }, el('span', { class: 'faint' }, 'Unified context: this point’s cosine blends with'), el('button', { class: 'btn btn-sm btn-ghost', onclick: () => memoryScene?.focusNode(owner.id) }, owner.title || 'its surface')) : el('p', { class: 'help' }, 'Free points are scored on their own; assigning a surface blends in the surface’s score.'),
       el('label', { class: 'label', for: 'mParent' }, 'Memory cloud'), parent,
@@ -644,7 +654,7 @@
     const title = el('input', { class: 'input', id: 'sTitle', value: node.title || '', 'aria-label': 'Surface title' });
     const content = el('textarea', { class: 'input memory-primary-textarea', id: 'sContent', rows: 6, placeholder: 'The distilled core meaning PODA reads first' }); content.value = node.content || node.summary || '';
     const triggers = el('textarea', { class: 'input memory-trigger-textarea', id: 'sTriggers', rows: 3 }); triggers.value = referenceValue(node);
-    const parent = el('select', { class: 'input', id: 'sParent' }, ...domainOptions(node.parent_id || 'seed-personal-memory'));
+    const parent = el('select', { class: 'input', id: 'sParent' }, ...domainOptions(node.parent_id || ''));
     const xyz = xyzEditor(node, () => markDirty('surface position', node), 's');
     const conf = Math.round((node.confidence ?? 0) * 100);
     const redistill = el('button', { class: 'btn btn-sm' }, 'Re-distill now');
@@ -778,7 +788,7 @@
         el('dt', {}, 'Surface memory'), el('dd', {}, 'A distilled core meaning stored in the vector index. PODA reads these first to answer most questions without the full detail.'),
         el('dt', {}, 'In-depth memory'), el('dd', {}, 'The full question and answer pairs behind each surface. PODA opens them only when it needs more context or when Deep think is on.'),
         el('dt', {}, 'Unified context'), el('dd', {}, 'An in-depth point’s cosine score is blended with its surface’s score, and surfaces influence each other, so related exchanges rise together.'),
-        el('dt', {}, 'Committed XYZ'), el('dd', {}, 'Moving and committing a point or surface changes only the spatial relevance signal. It never rewrites the cosine similarity between texts; editing text does.'),
+        el('dt', {}, 'Committed XYZ'), el('dd', {}, 'Moving and committing a point or surface changes only its visual position. It never rewrites the cosine similarity between texts; editing text does.'),
         el('dt', {}, 'Hidden toggle'), el('dd', {}, 'Switch surfaces to Hidden to see every in-depth point at once, exactly as the classic view.')),
       el('p', { class: 'faint small' }, 'Zoom close to a surface, hover it, select it, or jump from search to reveal the memories inside.')),
       el('div', { class: 'dialog-actions' }, close));
@@ -822,15 +832,15 @@
   $('#addCloud').onclick = async () => {
     const title = await promptDialog({ title: 'New memory cloud', label: 'Cloud name', value: 'New Cloud' }); if (!title) return;
     const c = memoryScene?.camera.target || [0, 0, 0];
-    const node = { id: `draft-${crypto.randomUUID()}`, parent_id: 'root-personal-organization', title, node_type: 'domain', summary: '', content: '', reference_triggers: '', tags: ['manual-cloud'], x: c[0] + 30, y: c[1] + 18, z: c[2], pinned: true, importance: 0.72, position_source: 'draft' };
+    const node = { id: `draft-${crypto.randomUUID()}`, parent_id: null, title, node_type: 'domain', summary: '', content: '', reference_triggers: '', tags: ['manual-cloud'], x: c[0] + 30, y: c[1] + 18, z: c[2], pinned: true, importance: 0.72, position_source: 'draft' };
     memoryScene.addDraftNode(node); markDirty('add cloud', node);
   };
   $('#addMemoryNode').onclick = async () => {
-    let parent = memoryScene?.focusedCloudId; const selected = memoryScene?.nodeMap.get(memoryScene?.selectedId); if (selected?.node_type === 'domain') parent = selected.id; if (selected?.node_type === 'surface') parent = selected.parent_id; if (!parent) parent = 'seed-personal-memory';
-    const cloud = memoryScene?.nodeMap.get(parent) || memoryScene?.nodeMap.get('seed-personal-memory');
+    let parent = memoryScene?.focusedCloudId; const selected = memoryScene?.nodeMap.get(memoryScene?.selectedId); if (selected?.node_type === 'domain') parent = selected.id; if (selected?.node_type === 'surface') parent = selected.parent_id; if (!parent) parent = null;
+    const cloud = memoryScene?.nodeMap.get(parent);
     const text = await promptDialog({ title: 'New durable memory', body: `Cloud: ${cloud?.title || 'Personal Memory'}${selected?.node_type === 'surface' ? ` · surface: ${selected.title}` : ''}`, label: 'Memory contents', multiline: true }); if (text === null || !text.trim()) return;
     const anchor = selected?.node_type === 'surface' ? selected : cloud;
-    const node = { id: `draft-${crypto.randomUUID()}`, parent_id: cloud?.id || 'seed-personal-memory', surface_id: selected?.node_type === 'surface' ? selected.id : null, title: text.trim().slice(0, 72), node_type: 'memory', summary: text.trim().replace(/\s+/g, ' ').slice(0, 420), content: text.trim(), reference_triggers: '', tags: ['manual'], memory_kind: 'durable', tier: 'durable', x: (anchor?.x || 0) + 12, y: (anchor?.y || 0) + 8, z: (anchor?.z || 0) + 6, pinned: true, importance: 0.55, position_source: 'draft' };
+    const node = { id: `draft-${crypto.randomUUID()}`, parent_id: cloud?.id || null, surface_id: selected?.node_type === 'surface' ? selected.id : null, title: text.trim().slice(0, 72), node_type: 'memory', summary: text.trim().replace(/\s+/g, ' ').slice(0, 420), content: text.trim(), reference_triggers: '', tags: ['manual'], memory_kind: 'durable', tier: 'durable', x: (anchor?.x || 0) + 12, y: (anchor?.y || 0) + 8, z: (anchor?.z || 0) + 6, pinned: true, importance: 0.55, position_source: 'draft' };
     memoryScene.addDraftNode(node); markDirty('add node', node);
   };
   $('#memorySearchInput').addEventListener('input', () => { memorySearchIndex = 0; clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 180); });
@@ -856,7 +866,7 @@
     if(!e.persisted)return;
     if(memoryScene) {
       const old=memoryScene;
-      memoryScene=new Open3DMemoryWeb($('#memoryGL'),$('#memoryLabels'),{nodes:old.nodes,bounds:old.bounds,cloud_volume:old.cloudVolume,brain_regions:old.brainRegions,brain_overlay:old.brainOverlay},showNode,markDirty);
+      memoryScene=new Open3DMemoryWeb($('#memoryGL'),$('#memoryLabels'),{nodes:old.nodes,bounds:old.bounds,cloud_volume:old.cloudVolume,brain_regions:old.brainRegions,brain_overlay:old.brainOverlay,semantic_links:old.semanticLinks},showNode,markDirty);
       window.__podaScene=memoryScene;
     }else loadMemoryViewer().catch(showFatal);
   });

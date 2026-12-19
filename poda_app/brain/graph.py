@@ -210,7 +210,7 @@ def historical_content(db, rows, scope):
     return rows
 
 
-def lexical(db,text,session_id,exclude=None,scope=None,global_history=False,limit=40,*,anchor_sequence=None):
+def lexical(db,text,session_id,exclude=None,scope=None,global_history=False,limit=40,*,anchor_sequence=None,allowed_streams=()):
     limit=max(1,min(100,limit))
     stream="session:"+session_id if session_id else ""
     if anchor_sequence is not None:
@@ -261,8 +261,8 @@ def lexical(db,text,session_id,exclude=None,scope=None,global_history=False,limi
     return query_rows(db,"""SELECT e.*,bm25(brain_experience_fts) AS lexical_rank
        FROM brain_experience_fts JOIN brain_experience_view e ON e.id=brain_experience_fts.event_id
        WHERE brain_experience_fts MATCH ? AND e.state!='deleted' AND (? IS NULL OR e.id!=?)
-         AND (? OR e.stream_id=?) ORDER BY lexical_rank LIMIT ?""",
-        (expr,exclude,exclude,int(global_history),stream,limit))
+         AND (? OR e.stream_id=? OR e.stream_id IN (SELECT value FROM json_each(?))) ORDER BY lexical_rank LIMIT ?""",
+        (expr,exclude,exclude,int(global_history),stream,__import__('json').dumps(sorted(allowed_streams)),limit))
 
 
 def activate(seeds, adjacency, *, hops=3, damping=.65, max_nodes=128):
@@ -291,7 +291,7 @@ def activate(seeds, adjacency, *, hops=3, damping=.65, max_nodes=128):
     return active
 
 
-def experience_neighborhood(db,seeds,session_id,exclude,global_history=False,scope=None,*,anchor_sequence=None):
+def experience_neighborhood(db,seeds,session_id,exclude,global_history=False,scope=None,*,anchor_sequence=None,allowed_streams=()):
     """Chronology expansion, including exact neighboring turns; never cross streams implicitly."""
     stream="session:"+(session_id or "")
     found={r["id"]:r for r in seeds}
@@ -303,10 +303,10 @@ def experience_neighborhood(db,seeds,session_id,exclude,global_history=False,sco
         marks=",".join("?" for _ in frontier)
         nearby=query_rows(db,f"""SELECT * FROM brain_experience_view
              WHERE state!='deleted' AND content IS NOT NULL AND (? IS NULL OR id!=?)
-               AND (? OR stream_id=?)
+               AND (? OR stream_id=? OR stream_id IN (SELECT value FROM json_each(?)))
                AND (id IN (SELECT previous_event_id FROM brain_events WHERE id IN ({marks}))
                     OR previous_event_id IN ({marks})) LIMIT 128""",
-             (exclude,exclude,int(global_history),stream,*frontier,*frontier))
+             (exclude,exclude,int(global_history),stream,__import__('json').dumps(sorted(allowed_streams)),*frontier,*frontier))
         new=[]
         for r in historical_content(db,nearby,scope):
             if anchor_sequence is not None:

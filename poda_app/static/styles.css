@@ -624,3 +624,21 @@ dialog::backdrop { background: rgba(2, 6, 16, 0.66); backdrop-filter: blur(6px);
 .chat-source-card img { display: block; max-width: min(100%, 28rem); margin-top: 4px; }
 
 .learning-option-letter { margin-right: 7px; color: #9ddcff; font-weight: 650; }
+
+/* Responsive chat organization and project controls. */
+.chat-work-toolbar,.chat-filing { flex-wrap:wrap; min-width:0; max-width:100%; gap:8px; }
+.chat-filing label { min-width:0; flex:1 1 160px; }
+.chat-filing select,.input,select { max-width:100%; min-width:0; box-sizing:border-box; }
+.card,.field,.stack,.stack-sm { min-width:0; }
+@media(max-width:760px){.chat-filing{width:100%;}.chat-filing label{flex-basis:100%;}}
+
+/* Project navigation: bounded, readable controls at narrow widths. */
+.sidebar-project{min-width:0;margin:6px 0;padding:6px 0;border-bottom:1px solid var(--border, #333);}
+.sidebar-project summary{overflow-wrap:anywhere;cursor:pointer;font-weight:600;}
+.sidebar-project a{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:6px 10px;}
+.sidebar-project button{margin:6px 0;max-width:100%;}
+.chat-work-toolbar{display:flex;align-items:center;flex-wrap:wrap;}
+.chat-filing{display:flex;flex:1 1 260px;align-items:end;}
+.chat-filing[hidden]{display:none;}
+select{width:100%;text-overflow:ellipsis;}
+@media(max-width:900px){.row,.row-between{flex-wrap:wrap;}.chat-work-toolbar>*{max-width:100%;}}

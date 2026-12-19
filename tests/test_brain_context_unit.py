@@ -52,6 +52,21 @@ class ContextTests(unittest.TestCase):
         scheduled=context.resolve_db(self.db,"what did we work on yesterday?","what did we work on yesterday?","s",ephemeral=True,now=now)
         self.assertFalse(scheduled.evidence)
 
+    def test_project_scope_recall_and_neighbor_expansion(self):
+        self.db.execute("CREATE TABLE pm_chat_folders(session_id TEXT PRIMARY KEY, project_id TEXT)")
+        self.db.executemany("INSERT INTO pm_chat_folders VALUES (?,?)", [("s","p"),("related","p"),("other","q")])
+        self.msg("project_fact","The launcher uses a cobalt identifier",session="related")
+        self.msg("project_reply","Confirmed the identifier",session="related",role="assistant")
+        self.msg("unrelated_fact","The launcher uses a crimson identifier",session="other")
+        result=context.resolve_db(self.db,"launcher identifier","launcher identifier","s")
+        ids=result.trace()["event_ids"]
+        self.assertIn("project_fact",ids)
+        self.assertIn("project_reply",ids)
+        self.assertNotIn("unrelated_fact",ids)
+        self.db.execute("UPDATE pm_chat_folders SET project_id='q' WHERE session_id='related'")
+        result=context.resolve_db(self.db,"launcher identifier","launcher identifier","s")
+        self.assertNotIn("project_fact",result.trace()["event_ids"])
+
     def test_deletion_and_fts_idempotence(self):
         self.msg("a","distinctive keyword")
         self.assertFalse(graph.install(self.db))
