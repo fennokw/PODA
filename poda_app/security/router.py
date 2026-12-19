@@ -162,6 +162,9 @@ def privacy_retention(req: RetentionRequest) -> dict[str, Any]:
             removed["egress_log"] = conn.execute("DELETE FROM egress_log").rowcount
         if req.delete_receipts_before:
             removed["receipts"] = conn.execute("DELETE FROM action_receipts WHERE started_at < ?", (req.delete_receipts_before,)).rowcount
+        if removed.get("messages") or removed.get("receipts"):
+            from ..brain.privacy import compact_search_indexes
+            compact_search_indexes(conn)
         conn.commit()
         return {"removed": removed, "at": now_iso()}
     finally:

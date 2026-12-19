@@ -1,0 +1,38 @@
+{
+  "before": [
+    "messages",
+    "memory_nodes",
+    "memory_fts",
+    "memory_fts_data",
+    "memory_fts_content",
+    "brain_experience_fts",
+    "brain_experience_fts_data",
+    "brain_experience_fts_content"
+  ],
+  "after": [],
+  "plaintext_files": [],
+  "forgot": {
+    "id": "26565d8c-a64c-594f-ae31-5306d3f64702",
+    "state": "deleted",
+    "external_copies_removed": false
+  },
+  "reimported": {
+    "status": "imported",
+    "import_id": "7d73b8e2-de21-4927-abaa-c8bef154cfe9",
+    "provider": "claude",
+    "conversations": 1,
+    "messages": 1,
+    "memories": 1,
+    "profile": {},
+    "clouds": [],
+    "details": {
+      "skipped_non_json_files": 0,
+      "duplicates": 2,
+      "conflicting_versions": 0,
+      "undated_turns": 0,
+      "updated": 0
+    }
+  },
+  "source_state": "deleted",
+  "scope": "Logical SQL values and plaintext bytes of a disposable encrypted imported profile. Not guaranteed physical erasure, backups, or every external store."
+}

@@ -52,6 +52,7 @@ def import_file(source, filename, apply_profile, fingerprint=None, cancelled=Non
     samples = []
     sample_ids = []
     remaining = 120_000
+    retired_profile = False
     with closing(connect()) as db, db:
         db.execute("BEGIN IMMEDIATE")
         previous = db.execute("SELECT * FROM llm_imports WHERE fingerprint=?", (fingerprint,)).fetchone()
@@ -99,7 +100,8 @@ def import_file(source, filename, apply_profile, fingerprint=None, cancelled=Non
                         from ..brain.privacy import forget_event
                         derived = db.execute("SELECT profile_id FROM brain_import_profiles WHERE source_id=?", (current["id"],)).fetchall()
                         for profile_row in derived:
-                            forget_event(db, profile_row[0])
+                            forget_event(db, profile_row[0],compact=False)
+                            retired_profile = True
                         # The existing revision trigger retains the previous payload.
                         db.execute("UPDATE messages SET content=? WHERE id=?", (row["body"],current["id"]))
                         db.execute("UPDATE brain_import_sources SET source_updated=? WHERE event_id=?", (row["updated"],current["id"]))
@@ -151,6 +153,11 @@ def import_file(source, filename, apply_profile, fingerprint=None, cancelled=Non
                 set_setting(key,val,conn=db)
             counts["memories"] += 1
         check_cancelled()
+        if retired_profile:
+            # One merge per archive, not one per edited turn in a large export.
+            from ..brain.privacy import compact_search_indexes
+            compact_search_indexes(db)
+            check_cancelled()
         provider = next(iter(providers)) if len(providers)==1 else "mixed"
         db.execute("""INSERT INTO llm_imports(id,provider,source_filename,fingerprint,conversation_count,message_count,
             memory_count,cloud_count,parser_meta_json,created_at) VALUES(?,?,?,?,?,?,?,0,?,?)""",

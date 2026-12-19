@@ -1,0 +1,438 @@
+{
+  "fixture": "survey-recall-v1",
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "arms": {
+    "baseline": {
+      "commit": "48f104720a2bbcd2ba831ac134152c5e8b021b79",
+      "tree_dirty": false,
+      "model_sha256": "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
+      "binary_sha256": "4d1685e8bd5c0b8e5db2d2464cd2e90a35a947e1a1ede4a8820f2265fc25b9bc",
+      "cases": [
+        {
+          "case": "same-stream correction",
+          "expected": "WILLOW",
+          "observed": "The current Cinder survey uses the calibration label JUNIPER.",
+          "brain_context": [],
+          "model_requests": [
+            {
+              "stream": true,
+              "sources_present": [
+                0,
+                1,
+                2
+              ]
+            }
+          ],
+          "correct": false,
+          "elapsed_s": 40.605,
+          "prompt_tokens": 2547,
+          "output_tokens": 14,
+          "inference_done": true,
+          "errors": []
+        },
+        {
+          "case": "implicit follow-up",
+          "expected": "JUNIPER",
+          "observed": "The old label was JUNIPER.",
+          "brain_context": [],
+          "model_requests": [
+            {
+              "stream": true,
+              "sources_present": [
+                0,
+                1,
+                2
+              ]
+            }
+          ],
+          "correct": false,
+          "elapsed_s": 40.729,
+          "prompt_tokens": 2659,
+          "output_tokens": 10,
+          "inference_done": true,
+          "errors": []
+        },
+        {
+          "case": "cross-stream recall",
+          "expected": "PLUM",
+          "observed": "The calibration label assigned to the Harbor survey is PLUM.",
+          "brain_context": [],
+          "model_requests": [
+            {
+              "stream": true,
+              "sources_present": [
+                0,
+                1,
+                2
+              ]
+            }
+          ],
+          "correct": false,
+          "elapsed_s": 30.596,
+          "prompt_tokens": 2696,
+          "output_tokens": 13,
+          "inference_done": true,
+          "errors": []
+        },
+        {
+          "case": "unrelated control",
+          "expected": "5",
+          "observed": "5",
+          "brain_context": [],
+          "model_requests": [
+            {
+              "stream": true,
+              "sources_present": [
+                0,
+                1,
+                2
+              ]
+            }
+          ],
+          "correct": true,
+          "elapsed_s": 37.426,
+          "prompt_tokens": 2785,
+          "output_tokens": 2,
+          "inference_done": true,
+          "errors": []
+        }
+      ],
+      "recall_receipts": 0,
+      "action": {
+        "case": "create scoped CSV download",
+        "readback": null,
+        "correct": false,
+        "receipts": [],
+        "elapsed_s": 112.49,
+        "model_requests": [
+          {
+            "stream": true,
+            "sources_present": []
+          },
+          {
+            "stream": true,
+            "sources_present": []
+          }
+        ],
+        "download_claimed": false,
+        "download_error": null,
+        "download_name": "poda-response.md",
+        "answer": "I will create the CSV file and then provide it as a downloadable attachment. Please wait for the file to be generated."
+      },
+      "receipts": 0,
+      "profile_db_bytes": 557056,
+      "peak_process_rss_bytes": 104218624,
+      "peak_child_rss_bytes": 2235338752
+    },
+    "candidate": {
+      "commit": "7f3ed7637e973cc737ac4ca7c6e8d14ec66b70be",
+      "tree_dirty": false,
+      "model_sha256": "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
+      "binary_sha256": "4d1685e8bd5c0b8e5db2d2464cd2e90a35a947e1a1ede4a8820f2265fc25b9bc",
+      "cases": [
+        {
+          "case": "same-stream correction",
+          "expected": "WILLOW",
+          "observed": "WILLOW",
+          "brain_context": [
+            {
+              "selected": [],
+              "events": [
+                "77c9be47-8e45-4ec2-aed9-e69eb491ef53",
+                "2793d895-ba23-41e8-91bd-892718d673de"
+              ],
+              "classification": {
+                "intent": "answer",
+                "operation": "mutate",
+                "referents": [
+                  "77c9be47-8e45-4ec2-aed9-e69eb491ef53"
+                ],
+                "unresolved": false,
+                "elapsed_ms": 8409.35
+              }
+            },
+            {
+              "selected": [],
+              "events": [
+                "77c9be47-8e45-4ec2-aed9-e69eb491ef53",
+                "2793d895-ba23-41e8-91bd-892718d673de"
+              ],
+              "classification": {
+                "intent": "answer",
+                "operation": "mutate",
+                "referents": [
+                  "77c9be47-8e45-4ec2-aed9-e69eb491ef53"
+                ],
+                "unresolved": false,
+                "elapsed_ms": 8409.35
+              }
+            },
+            {
+              "selected": [
+                "77c9be47-8e45-4ec2-aed9-e69eb491ef53"
+              ],
+              "events": [
+                "77c9be47-8e45-4ec2-aed9-e69eb491ef53",
+                "2793d895-ba23-41e8-91bd-892718d673de"
+              ],
+              "classification": {
+                "intent": "answer",
+                "operation": "mutate",
+                "referents": [
+                  "77c9be47-8e45-4ec2-aed9-e69eb491ef53"
+                ],
+                "unresolved": false,
+                "elapsed_ms": 8409.35
+              }
+            }
+          ],
+          "model_requests": [
+            {
+              "stream": false,
+              "sources_present": [
+                0,
+                1,
+                2
+              ]
+            },
+            {
+              "stream": false,
+              "sources_present": [
+                2
+              ]
+            }
+          ],
+          "correct": true,
+          "elapsed_s": 9.207,
+          "prompt_tokens": 0,
+          "output_tokens": 0,
+          "inference_done": true,
+          "errors": []
+        },
+        {
+          "case": "implicit follow-up",
+          "expected": "JUNIPER",
+          "observed": "JUNIPER",
+          "brain_context": [
+            {
+              "selected": [],
+              "events": [
+                "77c9be47-8e45-4ec2-aed9-e69eb491ef53",
+                "94f27ed7-25e6-450f-ba93-c5812d1628e7",
+                "2793d895-ba23-41e8-91bd-892718d673de",
+                "957cdf84-fa7e-40f9-9f49-d490a4037410"
+              ],
+              "classification": {
+                "intent": "answer",
+                "operation": "answer",
+                "referents": [
+                  "77c9be47-8e45-4ec2-aed9-e69eb491ef53"
+                ],
+                "unresolved": false,
+                "elapsed_ms": 4786.36
+              }
+            },
+            {
+              "selected": [],
+              "events": [
+                "77c9be47-8e45-4ec2-aed9-e69eb491ef53",
+                "94f27ed7-25e6-450f-ba93-c5812d1628e7",
+                "2793d895-ba23-41e8-91bd-892718d673de",
+                "957cdf84-fa7e-40f9-9f49-d490a4037410"
+              ],
+              "classification": {
+                "intent": "answer",
+                "operation": "answer",
+                "referents": [
+                  "77c9be47-8e45-4ec2-aed9-e69eb491ef53"
+                ],
+                "unresolved": false,
+                "elapsed_ms": 4786.36
+              }
+            },
+            {
+              "selected": [
+                "2793d895-ba23-41e8-91bd-892718d673de"
+              ],
+              "events": [
+                "77c9be47-8e45-4ec2-aed9-e69eb491ef53",
+                "94f27ed7-25e6-450f-ba93-c5812d1628e7",
+                "2793d895-ba23-41e8-91bd-892718d673de",
+                "957cdf84-fa7e-40f9-9f49-d490a4037410"
+              ],
+              "classification": {
+                "intent": "answer",
+                "operation": "answer",
+                "referents": [
+                  "77c9be47-8e45-4ec2-aed9-e69eb491ef53"
+                ],
+                "unresolved": false,
+                "elapsed_ms": 4786.36
+              }
+            }
+          ],
+          "model_requests": [
+            {
+              "stream": false,
+              "sources_present": [
+                0,
+                1,
+                2
+              ]
+            },
+            {
+              "stream": false,
+              "sources_present": [
+                2
+              ]
+            }
+          ],
+          "correct": true,
+          "elapsed_s": 5.758,
+          "prompt_tokens": 0,
+          "output_tokens": 0,
+          "inference_done": true,
+          "errors": []
+        },
+        {
+          "case": "cross-stream recall",
+          "expected": "PLUM",
+          "observed": "PLUM",
+          "brain_context": [
+            {
+              "selected": [],
+              "events": [
+                "95623b36-5856-403f-bcb5-578eca7e48d5"
+              ],
+              "classification": {
+                "intent": "answer",
+                "operation": "answer",
+                "referents": [
+                  "95623b36-5856-403f-bcb5-578eca7e48d5"
+                ],
+                "unresolved": false,
+                "elapsed_ms": 4443.57
+              }
+            },
+            {
+              "selected": [],
+              "events": [
+                "95623b36-5856-403f-bcb5-578eca7e48d5"
+              ],
+              "classification": {
+                "intent": "answer",
+                "operation": "answer",
+                "referents": [
+                  "95623b36-5856-403f-bcb5-578eca7e48d5"
+                ],
+                "unresolved": false,
+                "elapsed_ms": 4443.57
+              }
+            },
+            {
+              "selected": [
+                "95623b36-5856-403f-bcb5-578eca7e48d5"
+              ],
+              "events": [
+                "95623b36-5856-403f-bcb5-578eca7e48d5"
+              ],
+              "classification": {
+                "intent": "answer",
+                "operation": "answer",
+                "referents": [
+                  "95623b36-5856-403f-bcb5-578eca7e48d5"
+                ],
+                "unresolved": false,
+                "elapsed_ms": 4443.57
+              }
+            }
+          ],
+          "model_requests": [
+            {
+              "stream": false,
+              "sources_present": [
+                0,
+                1,
+                2
+              ]
+            },
+            {
+              "stream": false,
+              "sources_present": [
+                1
+              ]
+            }
+          ],
+          "correct": true,
+          "elapsed_s": 5.378,
+          "prompt_tokens": 0,
+          "output_tokens": 0,
+          "inference_done": true,
+          "errors": []
+        },
+        {
+          "case": "unrelated control",
+          "expected": "5",
+          "observed": "5",
+          "brain_context": [
+            {
+              "selected": [],
+              "events": [],
+              "classification": null
+            },
+            {
+              "selected": [],
+              "events": [],
+              "classification": null
+            },
+            {
+              "selected": [],
+              "events": [],
+              "classification": null
+            }
+          ],
+          "model_requests": [
+            {
+              "stream": true,
+              "sources_present": []
+            }
+          ],
+          "correct": true,
+          "elapsed_s": 20.23,
+          "prompt_tokens": 2304,
+          "output_tokens": 2,
+          "inference_done": true,
+          "errors": []
+        }
+      ],
+      "recall_receipts": 0,
+      "action": {
+        "case": "create scoped CSV download",
+        "readback": "name,count\nalpha,3\n",
+        "correct": true,
+        "receipts": [
+          {
+            "tool": "sandbox_write",
+            "outcome": "succeeded"
+          }
+        ],
+        "elapsed_s": 4.157,
+        "model_requests": [
+          {
+            "stream": true,
+            "sources_present": []
+          }
+        ],
+        "download_claimed": true,
+        "download_error": null,
+        "download_name": "poda-output.csv",
+        "answer": "name,count\nalpha,3\n"
+      },
+      "receipts": 1,
+      "profile_db_bytes": 1581056,
+      "peak_process_rss_bytes": 114143232,
+      "peak_child_rss_bytes": 2094624768
+    }
+  },
+  "scope": "Production chat with four synthetic text cases, no external accounts or grants. First request after model shutdown; later requests share the worker. OS file cache is uncontrolled. Includes one synthetic scoped CSV artifact readback task."
+}

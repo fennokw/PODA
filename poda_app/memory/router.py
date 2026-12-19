@@ -341,6 +341,9 @@ def commit_transaction(req: MemoryCommitRequest) -> dict[str, Any]:
         layout.refresh_committed_spatial_links(conn)
         conn.execute("INSERT INTO memory_transactions (id, created_at, summary, node_count, deleted_count, text_changes, position_changes) VALUES (?,?,?,?,?,?,?)",
                      (tx_id, now, (req.note or "memory viewer commit")[:400], len(req.nodes), len(allowed_delete), text_changes, position_changes))
+        if allowed_delete:
+            from ..brain.privacy import compact_search_indexes
+            compact_search_indexes(conn)
         conn.commit()
         # Do not hold a write transaction while waiting on the llama.cpp embedding server.
         # A follow-up retry endpoint and normal retrieval can reconcile outstanding jobs.
@@ -428,6 +431,9 @@ def delete_node(node_id: str) -> dict[str, Any]:
             conn.execute("DELETE FROM messages WHERE id=?", (before["response_message_id"],))
         if before and before.get("surface_id") and one(conn, "SELECT id FROM memory_nodes WHERE id=?", (before["surface_id"],)):
             surface.refresh_counts(conn, before["surface_id"])
+        if before:
+            from ..brain.privacy import compact_search_indexes
+            compact_search_indexes(conn)
         conn.commit()
         return {"status": "deleted"}
     finally:

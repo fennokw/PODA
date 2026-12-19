@@ -31,6 +31,12 @@ jobs:
         if: always()
         run: |
           python tools/brain_paired_benchmark.py --arm candidate --imported --baseline "$RUNNER_TEMP/poda-baseline" --candidate "$PWD" --gguf "$RUNNER_TEMP/qwen.gguf" --runtime "$RUNNER_TEMP/poda-runtime/llama-runtime" --report "$RUNNER_TEMP/imported-chat.json"
+      - name: Retrieval-only preserved controls and actual neural browser experiment
+        run: |
+          python tools/brain_transfer_retrieval_acceptance.py --gguf "$RUNNER_TEMP/qwen.gguf" --runtime "$RUNNER_TEMP/poda-runtime/llama-runtime" --report "$RUNNER_TEMP/retrieval-preservation.json"
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium
+          python tools/brain_neural_browser_acceptance.py --gguf "$RUNNER_TEMP/qwen.gguf" --runtime "$RUNNER_TEMP/poda-runtime/llama-runtime" --report "$RUNNER_TEMP/neural-browser.json"
       - uses: actions/upload-artifact@v6
         if: always()
         with:
@@ -38,6 +44,8 @@ jobs:
           path: |
             ${{ runner.temp }}/paired-chat.json
             ${{ runner.temp }}/imported-chat.json
+            ${{ runner.temp }}/retrieval-preservation.json
+            ${{ runner.temp }}/neural-browser.json
           if-no-files-found: error
   live-browser:
     runs-on: ubuntu-latest

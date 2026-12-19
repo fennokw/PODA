@@ -664,3 +664,57 @@ check retrieves the relevant lesson on all four target prompts and none
 of the twelve independent controls. The focused regression run passed
 24 tests. This is candidate-selection evidence, not a completed numerical
 transfer or model preservation run.
+
+### Subsequent qualification: retrieval, structured outcome, neural UI and privacy
+
+Source-equivalent local revision 7f3ed76 is GitHub revision
+[22c65bdd](https://github.com/fennokw/PODA/commit/22c65bdd08fca9506a1f5eef4b3bb9c1d6764b3f).
+The stock Q4 retrieval-only diagnostic initially failed the Python literal
+control (None became NaN). After excluding pronoun-only matching, the real
+same-checkpoint run scored learned 0/4 -> 4/4, reasoning 2/4 -> 2/4,
+coding 3/4 -> 3/4, communication 4/4 -> 4/4. Every baseline-correct control
+was preserved and all twelve independent controls had empty evidence.
+See [failure](qualification/2026-12-18-transfer-retrieval-check.json) and
+[repair](qualification/2026-12-18-transfer-retrieval-check-fixed.json).
+This does not replace the approved calibrated Q4 and F16 trained
+four-condition comparison.
+
+The [paired production chat and artifact report](qualification/2026-12-18-paired-chat-and-artifact.json)
+records the exact clean local tree, same GGUF and CPU runtime in both arms,
+original main 1/4 vs candidate 4/4 recall accuracy; baseline CSV failed,
+candidate exact verified CSV bytes with one scoped write receipt. Recall
+latencies (seconds), respectively: 40.605/9.207, 40.729/5.758, 30.596/5.378,
+37.426/20.230; artifact 112.49/4.157. The first three answers use grounded
+literal values instead of model generation; elapsed times include concurrent
+workloads and are not universal latency predictions. Database bytes
+557056/1581056; process peak RSS bytes 104218624/114143232, child peak
+2235338752/2094624768. The independent imported fixture again answered 4/4
+with no actions ([report](qualification/2026-12-18-imported-chat-rerun.json)).
+GitHub [paired chat/import/browser](https://github.com/fennokw/PODA/actions/runs/50422751396),
+[integration](https://github.com/fennokw/PODA/actions/runs/50422751217) and
+[unified memory](https://github.com/fennokw/PODA/actions/runs/50422751278)
+passed the 22c65bdd revision.
+
+Actual Chromium neural inspector, checkpoint creation, compare, rollback and
+discard passed using the pinned public Q4 file's F32 output_norm.weight tensor.
+The UI inspected the 339-tensor checkpoint, created a separate copy changing
+the first norm weight from 3 to 4, and measured a changed Apple first-token
+log probability (-0.0038593281 -> -0.0037150164), with text unchanged.
+Rollback restored the exact baseline probability vector; discard removed the
+copy and left original bytes intact. The [browser report](qualification/2026-12-18-neural-browser.json)
+and tools/brain_neural_browser_acceptance.py provide evidence and reproduction.
+These operations do not establish precise semantic localization.
+
+A disposable encrypted imported profile canary audit found old token bytes in
+the FTS5 index segments after forget/reimport, despite no searchable result or
+plaintext file. See [failure](qualification/2026-12-18-import-residue-failure.json).
+Explicit source forget, memory edit deletion/commit and retention now compact
+all four affected FTS indexes within their transaction. Existing profiles get
+a one-time compatible FTS optimize migration and an encrypted pre-migration
+backup; imports batch index compaction for retired profiles. The
+[repaired audit](qualification/2026-12-18-import-residue-repaired.json)
+found no canary in any readable logical table or plaintext profile file,
+kept the tombstone, and added only the new source message on reimport.
+This is not physical secure erasure, and old backups and external exports
+remain separately subject to owner retention. The reproducer is
+tools/brain_import_privacy_acceptance.py. The old Q4 failure remains recorded.

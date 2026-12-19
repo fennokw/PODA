@@ -1,0 +1,130 @@
+{
+  "model_sha256": "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
+  "scope": "Local stock Q4 retrieval-only frozen 16-case transfer diagnostic, no adapter; not the approved calibrated release gate.",
+  "source_revision": "c57c30393859cde74b7e2c1a8070608616c64667",
+  "rows": [
+    {
+      "domain": "learned",
+      "expected": "COBALT",
+      "baseline": "OrchidStation123",
+      "retrieval": "COBALT",
+      "evidence": [
+        "5561421e-a77d-410a-83c2-47a94f2cee55"
+      ]
+    },
+    {
+      "domain": "learned",
+      "expected": "COBALT",
+      "baseline": "Orchid",
+      "retrieval": "COBALT",
+      "evidence": [
+        "5561421e-a77d-410a-83c2-47a94f2cee55"
+      ]
+    },
+    {
+      "domain": "reasoning",
+      "expected": "12",
+      "baseline": "12",
+      "retrieval": "12",
+      "evidence": []
+    },
+    {
+      "domain": "reasoning",
+      "expected": "30",
+      "baseline": "30",
+      "retrieval": "30",
+      "evidence": []
+    },
+    {
+      "domain": "coding",
+      "expected": "3",
+      "baseline": "1",
+      "retrieval": "1",
+      "evidence": []
+    },
+    {
+      "domain": "coding",
+      "expected": "None",
+      "baseline": "None",
+      "retrieval": "NaN",
+      "evidence": [
+        "5561421e-a77d-410a-83c2-47a94f2cee55"
+      ]
+    },
+    {
+      "domain": "communication",
+      "expected": "meadow",
+      "baseline": "meadow",
+      "retrieval": "meadow",
+      "evidence": []
+    },
+    {
+      "domain": "communication",
+      "expected": "windows",
+      "baseline": "windows",
+      "retrieval": "windows",
+      "evidence": []
+    },
+    {
+      "domain": "learned",
+      "expected": "COBALT",
+      "baseline": "1234567890",
+      "retrieval": "COBALT",
+      "evidence": [
+        "5561421e-a77d-410a-83c2-47a94f2cee55"
+      ]
+    },
+    {
+      "domain": "learned",
+      "expected": "COBALT",
+      "baseline": "Orchid Station",
+      "retrieval": "COBALT",
+      "evidence": [
+        "5561421e-a77d-410a-83c2-47a94f2cee55"
+      ]
+    },
+    {
+      "domain": "reasoning",
+      "expected": "9",
+      "baseline": "8 - 2 + 3 = 9",
+      "retrieval": "8 - 2 + 3 = 9",
+      "evidence": []
+    },
+    {
+      "domain": "reasoning",
+      "expected": "14",
+      "baseline": "22",
+      "retrieval": "22",
+      "evidence": []
+    },
+    {
+      "domain": "coding",
+      "expected": "AB",
+      "baseline": "AB",
+      "retrieval": "AB",
+      "evidence": []
+    },
+    {
+      "domain": "coding",
+      "expected": "4",
+      "baseline": "4",
+      "retrieval": "4",
+      "evidence": []
+    },
+    {
+      "domain": "communication",
+      "expected": "chair",
+      "baseline": "chair",
+      "retrieval": "chair",
+      "evidence": []
+    },
+    {
+      "domain": "communication",
+      "expected": "BlueBird",
+      "baseline": "BlueBird",
+      "retrieval": "BlueBird",
+      "evidence": []
+    }
+  ],
+  "preserved": false
+}

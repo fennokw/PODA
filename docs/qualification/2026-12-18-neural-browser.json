@@ -1,0 +1,209 @@
+{
+  "source_revision": "22c65bdd08fca9506a1f5eef4b3bb9c1d6764b3f",
+  "scope": "Actual Chromium UI, encrypted disposable profile, pinned stock Q4 checkpoint with F32 output_norm tensor.",
+  "inspected_tensor_count": 339,
+  "patch": {
+    "id": "5791a880e9734c0e8940fd817556eaf3",
+    "base_sha256": "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
+    "edited_sha256": "cc11e8a3b49beace549fe05e014d1648115b06fcec6b7548dbfbd443d5970772",
+    "tensor": "output_norm.weight",
+    "index": 0,
+    "before": 3.0,
+    "after": 4.0,
+    "actual_delta": 1.0,
+    "automatically_deployed": false
+  },
+  "comparison": {
+    "baseline": {
+      "text": "Apple",
+      "first_token_top_logprobs": [
+        {
+          "id": 26567,
+          "token": "Apple",
+          "bytes": [
+            65,
+            112,
+            112,
+            108,
+            101
+          ],
+          "logprob": -0.003859328106045723
+        },
+        {
+          "id": 2164,
+          "token": "App",
+          "bytes": [
+            65,
+            112,
+            112
+          ],
+          "logprob": -6.900984764099121
+        },
+        {
+          "id": 22377,
+          "token": "apple",
+          "bytes": [
+            97,
+            112,
+            112,
+            108,
+            101
+          ],
+          "logprob": -7.031325340270996
+        },
+        {
+          "id": 10611,
+          "token": "Ap",
+          "bytes": [
+            65,
+            112
+          ],
+          "logprob": -8.092255592346191
+        },
+        {
+          "id": 40,
+          "token": "I",
+          "bytes": [
+            73
+          ],
+          "logprob": -8.37633991241455
+        }
+      ],
+      "prompt_tokens": 35,
+      "output_tokens": 2,
+      "elapsed_ms": 7995.95
+    },
+    "patched": {
+      "text": "Apple",
+      "first_token_top_logprobs": [
+        {
+          "id": 26567,
+          "token": "Apple",
+          "bytes": [
+            65,
+            112,
+            112,
+            108,
+            101
+          ],
+          "logprob": -0.0037150164134800434
+        },
+        {
+          "id": 2164,
+          "token": "App",
+          "bytes": [
+            65,
+            112,
+            112
+          ],
+          "logprob": -6.955844402313232
+        },
+        {
+          "id": 22377,
+          "token": "apple",
+          "bytes": [
+            97,
+            112,
+            112,
+            108,
+            101
+          ],
+          "logprob": -7.049731731414795
+        },
+        {
+          "id": 10611,
+          "token": "Ap",
+          "bytes": [
+            65,
+            112
+          ],
+          "logprob": -8.152688026428223
+        },
+        {
+          "id": 40,
+          "token": "I",
+          "bytes": [
+            73
+          ],
+          "logprob": -8.405054092407227
+        }
+      ],
+      "prompt_tokens": 35,
+      "output_tokens": 2,
+      "elapsed_ms": 19051.75
+    },
+    "restored": {
+      "text": "Apple",
+      "first_token_top_logprobs": [
+        {
+          "id": 26567,
+          "token": "Apple",
+          "bytes": [
+            65,
+            112,
+            112,
+            108,
+            101
+          ],
+          "logprob": -0.003859328106045723
+        },
+        {
+          "id": 2164,
+          "token": "App",
+          "bytes": [
+            65,
+            112,
+            112
+          ],
+          "logprob": -6.900984764099121
+        },
+        {
+          "id": 22377,
+          "token": "apple",
+          "bytes": [
+            97,
+            112,
+            112,
+            108,
+            101
+          ],
+          "logprob": -7.031325340270996
+        },
+        {
+          "id": 10611,
+          "token": "Ap",
+          "bytes": [
+            65,
+            112
+          ],
+          "logprob": -8.092255592346191
+        },
+        {
+          "id": 40,
+          "token": "I",
+          "bytes": [
+            73
+          ],
+          "logprob": -8.37633991241455
+        }
+      ],
+      "prompt_tokens": 35,
+      "output_tokens": 2,
+      "elapsed_ms": 5199.16
+    },
+    "rollback_verified": true,
+    "output_changed": false,
+    "first_token_distribution_changed": true,
+    "seed": 42,
+    "temperature": 1.0,
+    "top_k": 0,
+    "top_p": 1.0,
+    "min_p": 0.0,
+    "base_sha256": "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
+    "edited_sha256": "cc11e8a3b49beace549fe05e014d1648115b06fcec6b7548dbfbd443d5970772",
+    "deployed": false
+  },
+  "discarded": true,
+  "original_sha_unchanged": true,
+  "experimental_copy_removed": true
+}

@@ -25,6 +25,28 @@ def test_encrypted_snapshot_preserves_existing_data(tmp_path):
     finally:
         conn.close()
 
+@pytest.mark.skipif(not db.sqlcipher_available(),reason="SQLCipher unavailable")
+def test_fts_forget_migration_compacts_existing_segments(tmp_path):
+    from contextlib import closing
+    from poda_app.brain import privacy
+    marker="legacyftsdeletedcanary981"
+    with closing(db._raw_connect(tmp_path/"old-fts.db","ae"*32)) as conn:
+        with conn:
+            db.init_schema(conn)
+            conn.execute("DELETE FROM schema_migrations WHERE version=?",(privacy.VERSION,))
+            conn.execute("INSERT INTO brain_experience_fts(event_id,content) VALUES('deleted',?)",(marker,))
+            conn.execute("INSERT INTO brain_experience_fts(event_id,content) VALUES('kept','retained distinct memory')")
+        with conn:
+            conn.execute("DELETE FROM brain_experience_fts WHERE event_id='deleted'")
+        def indexed_bytes():
+            return [r[0] for r in conn.execute("SELECT block FROM brain_experience_fts_data")]
+        assert any(marker.encode() in v for v in indexed_bytes())
+        with conn:
+            assert privacy.install(conn)
+        assert not any(marker.encode() in v for v in indexed_bytes())
+        assert conn.execute("SELECT event_id FROM brain_experience_fts WHERE brain_experience_fts MATCH 'retained'").fetchone()[0]=="kept"
+        assert not privacy.install(conn)
+
 
 @pytest.mark.skipif(not db.sqlcipher_available(),reason="SQLCipher unavailable")
 def test_existing_encrypted_profile_migrates_transactionally_and_restores(tmp_path,monkeypatch):

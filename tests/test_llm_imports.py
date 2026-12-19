@@ -124,6 +124,30 @@ def test_claude_raw_overlap_and_forgotten_memory(client):
     with connect() as db:
         assert db.execute("SELECT state,content FROM brain_experience_view WHERE id=?",(eid,)).fetchone()[0] == "deleted"
 
+def test_forgotten_import_clears_fts_shadow_segments(client):
+    """MATCH exclusion is insufficient: obsolete token segments are logical residue."""
+    from poda_app.imports.service import identity
+    marker = "syntheticftsforgetcanary908171"
+    record = {"uuid":"fts-privacy","chat_messages":[
+        {"uuid":"remove","sender":"human","text":marker,"created_at":"2020-01-01"},
+        {"uuid":"keep","sender":"human","text":"A separate retained turn","created_at":"2020-01-02"}]}
+    path="/imports/llm-export?filename=conversations.json&apply_profile=false"
+    assert client.post(path,json=[record]).json()["messages"] == 2
+    eid=identity("claude","fts-privacy","remove")
+    tables=("memory_fts_data","brain_experience_fts_data","brain_event_version_fts_data","brain_procedure_fts_data")
+    def residue(conn):
+        return [table for table in tables if any(marker.encode() in row[0]
+                for row in conn.execute(f"SELECT block FROM {table}") if isinstance(row[0],bytes))]
+    with connect() as conn:
+        assert residue(conn)
+    assert client.post("/brain/events/"+eid+"/forget",json={"confirm":True}).status_code==200
+    record["chat_messages"].append({"uuid":"new","sender":"human","text":"New turn","created_at":"2020-01-03"})
+    result=client.post(path,json=[record]).json()
+    assert result["messages"]==1 and result["details"]["duplicates"]==2
+    with connect() as conn:
+        assert not residue(conn)
+        assert tuple(conn.execute("SELECT state,content FROM brain_experience_view WHERE id=?",(eid,)).fetchone())==("deleted",None)
+
 def test_saved_memory_and_atomic_failure(client):
     records=[{"id":"saved-one","memory":"The saved preference is amber."}]
     r=client.post("/imports/llm-export?filename=memories.json&apply_profile=false",json=records)
