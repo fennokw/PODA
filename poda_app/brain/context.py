@@ -538,6 +538,18 @@ def resolve(original,query,session_id,*, classify=True, **kwargs):
             result.observations=graph.query_rows(db,"""SELECT id,tool,outcome,verification,started_at FROM action_receipts
                 WHERE session_id=? ORDER BY started_at DESC LIMIT 6""",(session_id,))
     from .routing import explicit_mode,independent_instruction
+    # Resolve immediate conversational explanations before asking a classifier
+    # to infer a historical objective or unrelated application target.
+    if not kwargs.get("ephemeral") and not result.temporal_error and not result.time_scope and re.fullmatch(r"\s*(?:what (?:does|did) (?:that|this|it) mean|what do you mean|(?:please )?explain (?:that|this|your (?:last|previous) (?:response|answer|message)))[.!?]?\s*",query,re.I) and result.recent_assistants:
+        prior=result.recent_assistants[0]
+        result.evidence=[{**prior,"activation":1.0}]+[r for r in result.evidence if r["id"]!=prior["id"]]
+        result.classification={"intent":"answer","operation":"answer","referents":[prior["id"]],"unresolved":False}
+        result.objectives=[]
+        result.observations=[]
+        result.method+="+immediate_reply"
+        from . import contract
+        with closing(connect()) as db:
+            return contract.finalize(db,result,allow_history=False)
     if classify and kwargs.get("use_memory",True) and not kwargs.get("ephemeral") and not result.temporal_error and not independent_instruction(query,explicit_mode(query)):
         from .classifier import classify as semantic_classify
         result.classification=semantic_classify(result)
