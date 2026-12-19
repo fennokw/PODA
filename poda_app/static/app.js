@@ -253,7 +253,7 @@
       askState.transcript = [];
       persistSession();
     }
-    setTitle(askState.workDiscussion ? 'Work Discussion' : 'Chat'); setInspectorTitle('Chat details');
+    setTitle('Chat'); setInspectorTitle('Chat details');
     refreshWorkDiscussions();
     $('#viewCrumb').textContent = 'Grounded local chat';
     const messages = el('div', { class: 'messages', id: 'messages', 'aria-live': 'polite' });
@@ -432,7 +432,7 @@
     inspector.prepend(el('div',{class:'stack-sm'},el('h3',{},'Chat diagnostics'),diagnosticLabel,clearTrace));
     const branchStatus=el('span',{class:'small muted',hidden:true,role:'status'});
     const toolbar = el('div', {class:'chat-work-toolbar', role:'group', 'aria-label':'Chat organization'},
-      workControl, filing, modeStatus,branchStatus,exportChat);
+      filing, modeStatus,branchStatus,exportChat);
     chatScreen.prepend(toolbar);
 
     let workHeader, projects, headerRevision = 0;
@@ -461,7 +461,7 @@
         if (session !== askState.sessionId || revision !== headerRevision) return;
         workHeader = header;
         projects = choices;
-        setTitle(header.title || 'Work Discussion');
+        setTitle(header.title || 'Chat');
         if(header.branch_origin){
           const source=header.branch_origin;
           branchStatus.textContent='Branch from experience '+source.source_event_id.slice(0,8)+' (#'+source.source_sequence+')'+(source.source_state==='deleted'?' · source forgotten':'');
@@ -507,7 +507,7 @@
     task.onchange = () => saveFiling(project.value, task.value);
     rename.onclick = async () => {
       const session = askState.sessionId;
-      const title = await promptDialog({title:'Rename work discussion', label:'Discussion title', value:workHeader?.title || ''});
+      const title = await promptDialog({title:'Rename chat', label:'Discussion title', value:workHeader?.title || ''});
       if (!title?.trim() || session !== askState.sessionId) return;
       try {
         const result = await api('/chat/session/' + encodeURIComponent(session) + '/title', {method:'PATCH', body:{title}});
@@ -855,6 +855,18 @@
 
     async function send(text, continuationOf, resumeId = null, resumeWorkflow = false, files = [], practiceReply = null) {
       if (askState.controller) return;
+      if (!askState.workDiscussion && !resumeId) {
+        try {
+          const suffix = askState.sessionId ? '?session_id=' + encodeURIComponent(askState.sessionId) : '';
+          const header = await api('/chat/work' + suffix, {method:'POST'});
+          askState.sessionId = header.session_id;
+          askState.workDiscussion = true;
+          history.replaceState(null, '', '#/ask?session=' + encodeURIComponent(header.session_id));
+          persistSession();
+          await refreshHeader(header);
+          refreshWorkDiscussions();
+        } catch(error) { toast(errorDetail(error).message,'danger'); return; }
+      }
       stickToLatest = true;
       let userWrap;
       if (!continuationOf && !resumeId) {
