@@ -54,6 +54,7 @@
       this.nodes = sceneData.nodes || [];
       this.nodeMap = new Map(this.nodes.map((n) => [n.id, n]));
       this.cloudVolume = sceneData.cloud_volume || null;
+      this.semanticLinks = sceneData.semantic_links || [];
       this.brainRegions = sceneData.brain_regions || [];
       this.brainOverlay = sceneData.brain_overlay || {nodes:[],edges:[]};
       this.brainOverlayShown = true;
@@ -283,20 +284,27 @@
       return { pos, count: all.length, tiers: { kinds, surfaceOf, reveal } };
     }
     requestConnections() {
-      if(this.destroyed || this.contextLost || this.paused)return;
-      if(this.worker && (this.connPending || performance.now()-this.connLastRequest<150))return;
-      const { pos, count, tiers } = this.packedScene();
-      const mode = count>LOD_FULL_GRAPH_MAX && this.density==='complete' ? 'neighbors' : this.density;
-      const small = count <= 160;
-      if ((small || (!this.worker && count<=400)) && window.PODAEdges) { // small scenes: synchronous for instant feedback while dragging / fading
-        const data = window.PODAEdges.buildEdges(pos, count, mode, KNN, tiers); this.uploadConnections(data.pos, data.colors, data.alphas, data.count); this.edgeCount = data.edges; this.connectionsDirty = false; this.updateLodBadge(); return;
+      if (this.destroyed || this.contextLost || this.paused) return;
+      const nodes = new Map(this.nodes.map(n => [n.id,n]));
+      const pos=[], colors=[], alphas=[];
+      const seen=new Set();
+      for (const link of this.semanticLinks) {
+        const a=nodes.get(link.source_id), b=nodes.get(link.target_id);
+        if (!a || !b || a===b) continue;
+        if (!this.surfacesShown && (a.node_type==='surface'||b.node_type==='surface')) continue;
+        const key=[a.id,b.id].sort().join(':');
+        if(seen.has(key))continue;
+        seen.add(key);
+        for(const n of [a,b]){
+          pos.push(n.x||0,n.y||0,n.z||0);
+          colors.push(.25,.75,.65);
+          alphas.push(Math.max(.08,Math.min(.8,Number(link.strength)||.2)));
+        }
       }
-      if (!this.worker) { this.connectionsDirty = false; return; }
-      const now = performance.now();
-      if (this.connPending || now - this.connLastRequest < 50) { this.connectionsDirty = true; return; }
-      this.connPending = true; this.connLastRequest = now; this.connectionsDirty = false; this.connSeq++;
-      const transfer = [pos.buffer]; if (tiers) transfer.push(tiers.kinds.buffer, tiers.surfaceOf.buffer, tiers.reveal.buffer);
-      this.worker.postMessage({ positions: pos, count, mode, k: KNN, seq: this.connSeq, tiers }, transfer);
+      this.uploadConnections(new Float32Array(pos),new Float32Array(colors),new Float32Array(alphas),pos.length/3);
+      this.edgeCount=seen.size;
+      this.connectionsDirty=false;
+      this.updateLodBadge();
     }
     uploadConnections(pos, colors, alphas, count) {
       const gl = this.gl; this.connCount = count;
@@ -309,7 +317,7 @@
       const n = this.memoryNodes().length, s = this.surfaceNodes().length;
       badge.hidden = false;
       const revealed = this.surfacesShown ? [...this.reveal.values()].filter((v) => v > 0.5).length : 0;
-      badge.textContent = `${this.surfacesShown ? `${s} SURFACES (${revealed} OPEN) · ` : ''}${n} IN-DEPTH · ${this.edgeCount ?? 0} EDGES · ${this.density.toUpperCase()}${this.density === 'complete' ? ' GRAPH' : ` k=${this.density === 'minimal' ? 4 : KNN}`}${n > LOD_FULL_GRAPH_MAX && this.density !== 'complete' ? ' · LOD ACTIVE (ALL MEMORIES STILL SEARCHABLE)' : ''}${this.worker ? ' · WORKER' : ''}${this.surfacesShown ? '' : ' · CLASSIC VIEW'}`;
+      badge.textContent = `${n} MEMORIES · ${this.edgeCount ?? 0} STORED ASSOCIATIONS`;
     }
 
     uploadAttr(buffer, data, loc, size) { const gl = this.gl; gl.bindBuffer(gl.ARRAY_BUFFER, buffer); gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0); }
@@ -856,7 +864,7 @@
     if(!e.persisted)return;
     if(memoryScene) {
       const old=memoryScene;
-      memoryScene=new Open3DMemoryWeb($('#memoryGL'),$('#memoryLabels'),{nodes:old.nodes,bounds:old.bounds,cloud_volume:old.cloudVolume,brain_regions:old.brainRegions,brain_overlay:old.brainOverlay},showNode,markDirty);
+      memoryScene=new Open3DMemoryWeb($('#memoryGL'),$('#memoryLabels'),{nodes:old.nodes,bounds:old.bounds,cloud_volume:old.cloudVolume,brain_regions:old.brainRegions,brain_overlay:old.brainOverlay,semantic_links:old.semanticLinks},showNode,markDirty);
       window.__podaScene=memoryScene;
     }else loadMemoryViewer().catch(showFatal);
   });
