@@ -1,0 +1,119 @@
+{
+  "commit": "48f104720a2bbcd2ba831ac134152c5e8b021b79",
+  "tree_dirty": false,
+  "model_sha256": "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
+  "binary_sha256": "4d1685e8bd5c0b8e5db2d2464cd2e90a35a947e1a1ede4a8820f2265fc25b9bc",
+  "cases": [
+    {
+      "case": "same-stream correction",
+      "expected": "WILLOW",
+      "observed": "The current Cinder survey uses the calibration label JUNIPER.",
+      "brain_context": [],
+      "model_requests": [
+        {
+          "stream": true,
+          "sources_present": [
+            0,
+            1,
+            2
+          ]
+        }
+      ],
+      "correct": false,
+      "elapsed_s": 36.43,
+      "prompt_tokens": 2544,
+      "output_tokens": 14,
+      "inference_done": true,
+      "errors": []
+    },
+    {
+      "case": "implicit follow-up",
+      "expected": "JUNIPER",
+      "observed": "The old label was JUNIPER.",
+      "brain_context": [],
+      "model_requests": [
+        {
+          "stream": true,
+          "sources_present": [
+            0,
+            1,
+            2
+          ]
+        }
+      ],
+      "correct": false,
+      "elapsed_s": 49.22,
+      "prompt_tokens": 2653,
+      "output_tokens": 10,
+      "inference_done": true,
+      "errors": []
+    },
+    {
+      "case": "cross-stream recall",
+      "expected": "PLUM",
+      "observed": "The calibration label assigned to the Harbor survey is PLUM.",
+      "brain_context": [],
+      "model_requests": [
+        {
+          "stream": true,
+          "sources_present": [
+            0,
+            1,
+            2
+          ]
+        }
+      ],
+      "correct": false,
+      "elapsed_s": 37.513,
+      "prompt_tokens": 2692,
+      "output_tokens": 13,
+      "inference_done": true,
+      "errors": []
+    },
+    {
+      "case": "unrelated control",
+      "expected": "5",
+      "observed": "5",
+      "brain_context": [],
+      "model_requests": [
+        {
+          "stream": true,
+          "sources_present": [
+            0,
+            1,
+            2
+          ]
+        }
+      ],
+      "correct": true,
+      "elapsed_s": 37.334,
+      "prompt_tokens": 2779,
+      "output_tokens": 2,
+      "inference_done": true,
+      "errors": []
+    }
+  ],
+  "recall_receipts": 0,
+  "action": {
+    "case": "create scoped CSV download",
+    "readback": "I will create the CSV file and then provide it as a downloadable attachment. Please wait for the file to be generated.",
+    "correct": false,
+    "receipts": [],
+    "elapsed_s": 85.34,
+    "model_requests": [
+      {
+        "stream": true,
+        "sources_present": []
+      },
+      {
+        "stream": true,
+        "sources_present": []
+      }
+    ],
+    "download_claimed": true
+  },
+  "receipts": 0,
+  "profile_db_bytes": 557056,
+  "peak_process_rss_bytes": 104611840,
+  "peak_child_rss_bytes": 2237702144
+}

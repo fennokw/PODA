@@ -626,3 +626,31 @@ words; these words are not evidence of a shared subject. Added a regression
 with the actual failed prompt shapes and retained lesson that rejects both
 unrelated matches while preserving subject-specific recall. The real transfer
 gate is unchanged and must be rerun, not inferred from the unit test.
+
+### Paired artifact outcome and release checks
+
+The added synthetic CSV task exposed genuine failures in both original main
+and the initial candidate: they returned prose or no verified CSV. A Markdown
+reply download is not a successful CSV task. The candidate now routes a
+self-contained structured export directly through the existing cognitive
+route and scoped artifact execution. Local inference emits a constrained
+table representation; the backend checks rectangular string cells and
+serializes them with delimiter escaping. Direct sandbox write passes the
+existing dispatch/receipt checks. The real local model produced exact
+`name,count\nalpha,3\n` bytes, one succeeded sandbox_write receipt, no
+other receipts, and no external grant. Invalid prose with a comma is no
+longer accepted as an unfenced header-only CSV. See original
+[baseline failure](qualification/2026-12-18-baseline-artifact.json),
+[intermediate failure](qualification/2026-12-18-artifact-intermediate-failure.json)
+and [candidate artifact readback](qualification/2026-12-18-candidate-artifact.json).
+The successful isolated artifact run is not a full paired objective benchmark.
+The combined paired workflow now includes the artifact task.
+
+On e72c06e, [integration](https://github.com/fennokw/PODA/actions/runs/50381499358),
+[production chat and browser](https://github.com/fennokw/PODA/actions/runs/50381499411),
+and [Apple Silicon desktop](https://github.com/fennokw/PODA/actions/runs/50381499413)
+all succeeded; macOS artifact 17265786021 was published. This precedes the
+retrieval and artifact-generation corrections and is not their release build.
+The updated Brain/import local suite passed 270 tests (3 skipped); the new
+structured-export regression tests passed. The exact final reruns remain
+mandatory.

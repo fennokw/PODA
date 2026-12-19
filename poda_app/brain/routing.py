@@ -7,7 +7,7 @@ and attachment preprocessing; provider handlers consume its selected scope.
 from dataclasses import dataclass
 import json
 import re
-from ..chat.artifacts import external_destination, requested_name
+from ..chat.artifacts import creates_attachment, external_destination, requested_name
 
 CAPABILITY_PHRASES = [
     "what can you access", "what do you have access", "do you have access", "are you connected", "what are you connected",
@@ -273,7 +273,11 @@ def decide(res,message,*,native=False,plugin=None,discussion_mode="",sandbox_tar
     actions,capability,tool_task,mail,compound=intent.actions,intent.capability,intent.tool_task,intent.mail_read,intent.mail_compound
     web=bool(message and not capability and not res.unresolved_references and not practice and not native and plugin in (None,"web") and not exact_reexport and web_route(message,explicit_plugin=plugin=="web" or discussion_mode=="research"))
     separate=bool(native or plugin or web or needs_separate_tools(message,set(actions),uploaded=uploaded))
-    direct=bool(not ephemeral and not previous and not separate and (uploaded or archive and not sandbox_target))
+    name=requested_name(message)
+    structured_export=bool(name and name.rsplit(".",1)[-1].lower() in {"csv","tsv","json"}
+                           and creates_attachment(message) and not actions and not sandbox_target
+                           and not folder_progress and not mail and not compound)
+    direct=bool(not ephemeral and not previous and not separate and (uploaded or archive and not sandbox_target or structured_export))
     plan=bool(resume or (not direct and not previous and (native or plugin or web or discussion_mode in {"build","research"} or sandbox_target or tool_task or folder_progress or re.search(r"\b(?:click|window|type into|minimi[sz]e|accessibility)\b",message,re.I))))
     if not message or capability or res.unresolved_references or practice or (res.operation_mode=="answer" and _ADVICE.search(message) and not plugin):
         plan=False

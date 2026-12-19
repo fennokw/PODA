@@ -111,6 +111,32 @@ def run_arm(args, root, directory):
                     "prompt_tokens":done.get("prompt_eval_count"),"output_tokens":done.get("eval_count"),
                     "inference_done":bool(done),"errors":[x for event,x in events if event=="error"]})
             print(label, result["cases"][-1]["correct"], round(elapsed,2), flush=True)
+        if args.actions:
+            with closing(db.connect()) as conn:
+                result["recall_receipts"]=conn.execute("SELECT count(*) FROM action_receipts").fetchone()[0]
+            calls.clear()
+            started=time.monotonic()
+            sid=client.post("/chat/work").json()["session_id"]
+            response=client.post("/chat/stream",json={"session_id":sid,"use_memory":False,
+                "mode":"fast","thinking_level":"fast","message":
+                "Create a CSV file with columns name,count and one data row alpha,3. Supply the CSV as a downloadable attachment."})
+            response.raise_for_status()
+            frames=[(frame.partition("\n")[0],line[6:]) for frame in response.text.split("\n\n")
+                    for line in frame.splitlines() if line.startswith("data: ")]
+            done=next((json.loads(data) for event,data in reversed(frames) if event=="event: done"),{})
+            download=done.get("download") or {}
+            readback=None
+            if download.get("message_id") and str(download.get("filename","")).endswith(".csv") and not download.get("error"):
+                file=client.get(f"/chat/session/{sid}/messages/{download['message_id']}/download")
+                if file.is_success:
+                    readback=file.content.decode("utf-8",errors="replace")
+            with closing(db.connect()) as conn:
+                receipts=[dict(row) for row in conn.execute("SELECT tool,outcome FROM action_receipts")]
+            result["action"]={"case":"create scoped CSV download","readback":readback,
+                "correct":readback=="name,count\nalpha,3\n","receipts":receipts,
+                "elapsed_s":round(time.monotonic()-started,3),"model_requests":list(calls),
+                "download_claimed":bool(download.get("sandbox_file")), "download_error":download.get("error"), "download_name":download.get("filename"), "answer":done.get("answer")}
+            print("verified CSV artifact",result["action"]["correct"],flush=True)
         with closing(db.connect()) as conn:
             result["receipts"]=conn.execute("SELECT count(*) FROM action_receipts").fetchone()[0]
         result["profile_db_bytes"] = sum(p.stat().st_size for p in directory.glob("poda.db*"))
@@ -124,11 +150,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ("baseline","candidate","gguf","runtime","report"):
         parser.add_argument("--"+flag,type=Path,required=True)
+    parser.add_argument("--actions-only",action="store_true",help=argparse.SUPPRESS)
+    parser.add_argument("--actions",action="store_true",help="Also compare a synthetic artifact task after text recall.")
     parser.add_argument("--arm",choices=("baseline","candidate"),help=argparse.SUPPRESS)
     parser.add_argument("--imported",action="store_true",help="Candidate-only independent fixture, native ChatGPT and Claude JSON imports.")
     args = parser.parse_args()
     for name in ("baseline","candidate","gguf","runtime","report"):
         setattr(args,name,getattr(args,name).resolve())
+    if args.actions_only:
+        if not args.arm: parser.error("--actions-only requires an arm")
+        args.actions=True
+        HISTORY.clear(); CASES.clear()
     if args.imported:
         if args.arm != "candidate":
             parser.error("--imported requires --arm candidate")
@@ -152,17 +184,21 @@ def main():
             data=run_arm(args,getattr(args,args.arm),directory)
             args.report.write_text(json.dumps(data,indent=2))
         if args.arm == "candidate" and (data["receipts"] or any(
-                not case["correct"] or case["errors"] or not case["inference_done"] for case in data["cases"])):
+                not case["correct"] or case["errors"] or not case["inference_done"] for case in data["cases"])) and not args.actions:
             raise RuntimeError("Candidate chat qualification failed; inspect the saved report")
+        if args.arm == "candidate" and args.actions:
+            if (data["recall_receipts"] or not data["action"]["correct"] or any(not c["correct"] or c["errors"] or not c["inference_done"] for c in data["cases"])
+                    or any(r["tool"]!="sandbox_write" or r["outcome"]!="succeeded" for r in data["action"]["receipts"])):
+                raise RuntimeError("Candidate action qualification failed")
         return
     report={"fixture":"survey-recall-v1","platform":platform.platform(),"arms":{},
-            "scope":"Production chat with four synthetic text cases, no external accounts or grants. First request after model shutdown; later requests share the worker. OS file cache is uncontrolled."}
+            "scope":"Production chat with four synthetic text cases, no external accounts or grants. First request after model shutdown; later requests share the worker. OS file cache is uncontrolled." + (" Includes one synthetic scoped CSV artifact readback task." if args.actions else "")}
     with tempfile.TemporaryDirectory() as tmp:
         for arm in ("baseline","candidate"):
             part=Path(tmp)/f"{arm}.json"
             process = subprocess.run([sys.executable,__file__,"--arm",arm,"--baseline",str(args.baseline),
                 "--candidate",str(args.candidate),"--gguf",str(args.gguf),"--runtime",str(args.runtime),
-                "--report",str(part)],check=False,timeout=1800)
+                "--report",str(part)]+(["--actions"] if args.actions else []),check=False,timeout=1800)
             report["arms"][arm]=json.loads(part.read_text())
             args.report.write_text(json.dumps(report,indent=2))
             if process.returncode:
@@ -170,7 +206,7 @@ def main():
     left,right=report["arms"].values()
     if any(left[k]!=right[k] for k in ("model_sha256","binary_sha256")):
         raise RuntimeError("Benchmark arms used different model or runtime bytes")
-    if any(a["receipts"] or any(x["errors"] or not x["inference_done"] for x in a["cases"])
+    if any((a["receipts"] and not args.actions) or any(x["errors"] or not x["inference_done"] for x in a["cases"])
            for a in report["arms"].values()):
         raise RuntimeError("A benchmark arm produced an action receipt or failed to complete a chat")
 

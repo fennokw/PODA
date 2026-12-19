@@ -105,6 +105,36 @@ def source_language(name: str) -> str:
     return next((lang for lang, suffix in _LABELS.items() if suffix == ext), ext if ext in FORMATS else "base64")
 
 
+TABLE_FORMAT = {
+    "type":"object",
+    "properties":{
+        "columns":{"type":"array","minItems":2,"items":{"type":"string"}},
+        "rows":{"type":"array","items":{"type":"array","items":{"type":"string"}}}
+    },
+    "required":["columns","rows"],"additionalProperties":False
+}
+
+
+def table_source(reply: str, name: str) -> str | None:
+    """Serialize validated rectangular model output without guessing columns."""
+    try:
+        table=json.loads(reply)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(table,dict) or set(table)!={"columns","rows"}:
+        return None
+    columns, rows=table["columns"],table["rows"]
+    if (not isinstance(columns,list) or len(columns)<2 or not all(isinstance(v,str) for v in columns)
+            or not isinstance(rows,list) or any(not isinstance(r,list) or len(r)!=len(columns)
+            or not all(isinstance(v,str) for v in r) for r in rows)):
+        return None
+    output=io.StringIO(newline="")
+    writer=csv.writer(output,delimiter="," if name.lower().endswith(".csv") else "\t",lineterminator="\n")
+    writer.writerow(columns)
+    writer.writerows(rows)
+    return output.getvalue()
+
+
 def generated_source(reply: str, name: str, *, mermaid: bool = False) -> tuple[str, str] | None:
     ext = name.rsplit(".", 1)[-1].lower()
     if ext == "zip":
@@ -212,6 +242,7 @@ def file_body(content: str, filename: str) -> str | None:
     matched = next((block["body"] for block in blocks if block["language"].lower() in allowed), None)
     if matched is None and ext not in {"md", "txt"} and len(blocks) == 1 and not blocks[0]["language"]:
         matched = blocks[0]["body"]
+    explicit_block = matched is not None
     if matched is None:
         if ext in {"md", "txt", "json", "csv", "tsv"}:
             matched = content
@@ -226,7 +257,10 @@ def file_body(content: str, filename: str) -> str | None:
         try:
             reader = csv.reader(io.StringIO(matched), delimiter="," if ext == "csv" else "\t", strict=True)
             header = next(reader, [])
-            if len(header) < 2 or any(row and len(row) != len(header) for row in reader):
+            rows = [row for row in reader if row]
+            # Raw prose with a comma can otherwise look like a header-only CSV.
+            # A deliberately empty table is still supported via a CSV fence.
+            if len(header) < 2 or (not explicit_block and not rows) or any(len(row) != len(header) for row in rows):
                 return None
         except csv.Error:
             return None

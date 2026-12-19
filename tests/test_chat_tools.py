@@ -210,6 +210,31 @@ def test_chat_download_is_available_without_filesystem_grants(client, monkeypatc
     assert client.get(f"/chat/session/unrelated/messages/{download['message_id']}/download").status_code == 404
 
 
+def test_structured_table_serializes_escaped_cells_and_rejects_ragged_rows():
+    from poda_app.chat import artifacts
+    import json
+    table={"columns":["fruit","quantity"],"rows":[["apple, green","2"],["pear","5"]]}
+    assert artifacts.table_source(json.dumps(table),"table.csv") == 'fruit,quantity\n"apple, green",2\npear,5\n'
+    assert artifacts.table_source(json.dumps(table),"table.tsv") == "fruit\tquantity\napple, green\t2\npear\t5\n"
+    table["rows"].append(["incomplete"])
+    assert artifacts.table_source(json.dumps(table),"table.csv") is None
+
+
+def test_invalid_csv_reply_is_not_claimed_as_a_generated_file(client, monkeypatch):
+    from poda_app.chat import router as chat_router
+    async def fake_stream(messages, *args, **kwargs):
+        assert "produce file CONTENT" in messages[0]["content"]
+        yield {"message":{"content":"Sorry, I cannot create a file."},"done":True}
+    monkeypatch.setattr(chat_router.inference,"chat_stream",fake_stream)
+    monkeypatch.setattr(chat_router.models,"resolve",lambda *a,**k:{
+        "model":"test","profile":"fast","num_ctx":8192,"options":{}})
+    monkeypatch.setattr(chat_router.orchestrator,"tool_prerequisites_exist",lambda _:False)
+    sid=client.post("/chat/work").json()["session_id"]
+    response=client.post("/chat/stream",json={"session_id":sid,"message":"Create a CSV with name and count","use_memory":False})
+    result=dict(_events(response.text))["done"]["download"]
+    assert result["filename"]=="poda-response.md" and not result["sandbox_file"] and result["error"]
+
+
 def test_sandbox_pdf_from_chat_persists_and_can_be_revised(client, monkeypatch):
     import io
     from poda_app.agent import sandbox_files, tools

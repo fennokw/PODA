@@ -976,6 +976,29 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
             system += learning.INSTRUCTIONS
             if is_work and folder_context and folder_context.get("task_id") and input_files:
                 system += learning.CHECKLIST_INSTRUCTIONS
+        structured_table = False
+        if (attachment and attachment.rsplit(".",1)[-1].lower() in {"csv","tsv","json"}
+                and not any((prepared, previous_proposal, tool_results_block,
+                             proposal_note, schedule_report, selected_plugin, turn_sources,
+                             cognition.evidence, cognition.procedures, cognition.references,
+                             cognition.observations, cognition.branch_origin))
+                and not sandbox_write_proposed):
+            # The already-resolved, local-only structured export has no tools
+            # or external facts to act on. Keep unrelated capability disclaimers
+            # out of the small model's serialization prompt.
+            language = artifacts.source_language(attachment)
+            structured_table = language in {"csv","tsv"}
+            system = (f"The user requested a chat attachment named {attachment}. "
+                      "You produce file CONTENT; PODA validates and saves the actual file locally. "
+                      "Return only the file data, not a promise, apology or description. "
+                      "Do not invent unspecified facts. No external access is authorized.")
+            if structured_table:
+                system += (' Output a JSON object with "columns" '
+                           'as a list of column names and "rows" as a list of data rows. '
+                           'Each row must have exactly the same number of string values as columns. '
+                           'PODA serializes that object to the requested delimiter-separated file.')
+            else:
+                system += f" Put the complete file source in one fenced {language} code block."
         messages = [{"role": "system", "content": system}, user_turn]
         splitter = ThinkSplitter()
         # Show the actual Markdown document rather than a model's preamble about
@@ -988,7 +1011,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
         if study_mode and not attachment:
             # A guided step must not become a several-thousand-token answer key.
             options["num_predict"] = min(int(options.get("num_predict") or 1200), 750)
-        stream_options = {}
+        stream_options = {"format":artifacts.TABLE_FORMAT} if structured_table else {}
         progress_at = 0
         if show_document and not study_mode:
             options["num_predict"] = max(options.get("num_predict",0), min(12288,max(1200,int(profile["num_ctx"]*.50))))
@@ -1037,13 +1060,24 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                         yield frame("archive_progress", {"characters": progress_at})
                 if token or done:
                     for kind, piece in splitter.feed(token, done):
-                        if not (show_document or show_archive) or kind != "token":
+                        if not (show_document or show_archive or structured_table) or kind != "token":
                             yield frame(kind, {"token": piece})
                 if done:
                     if schedule_report:
                         yield frame("token", {"token": schedule_report})
                     final = "".join(splitter.final).strip() + schedule_report
                     source = None
+                    if structured_table and chunk.get("done_reason") == "length":
+                        await save_response(final,model,completed=False)
+                        yield frame("error",{"message":"Table generation reached the output limit. No complete file was published."})
+                        return
+                    if structured_table:
+                        table = artifacts.table_source(final, attachment)
+                        if table is not None:
+                            final=table
+                            source=(table,"auto")
+                        # Compatible with a locally generated valid CSV fence.
+                        yield frame("token", {"token":final})
                     if show_archive:
                         try:
                             generated = artifacts.generated_source(final, attachment)

@@ -773,7 +773,7 @@ def compare_brain_adapter_suite(model,record,prompts,*,reference=None,evidence=N
                     # Identical production formatting policy; no memory,
                     # example answers, tools, or benchmark-specific hints.
                     messages=response_policy.review_messages(prompt)
-                    if evidence is not None:
+                    if evidence is not None and evidence[len(results)]:
                         messages[0]["content"]+="\n"+evidence[len(results)]
                     payload=_payload(messages,model,{"temperature":0.,"num_predict":256,"seed":42,"cache_prompt":False},None,False,None,False)
                     count=_count_prompt(worker,payload)

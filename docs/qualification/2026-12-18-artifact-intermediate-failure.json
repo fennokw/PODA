@@ -1,0 +1,307 @@
+{
+  "commit": "ff58e523dc6c469f9266255045f07786934ea104",
+  "tree_dirty": true,
+  "model_sha256": "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
+  "binary_sha256": "4d1685e8bd5c0b8e5db2d2464cd2e90a35a947e1a1ede4a8820f2265fc25b9bc",
+  "cases": [
+    {
+      "case": "same-stream correction",
+      "expected": "WILLOW",
+      "observed": "WILLOW",
+      "brain_context": [
+        {
+          "selected": [],
+          "events": [
+            "b4205151-ea58-43f1-86e0-bc3d92a9d7f8",
+            "ad79dd5e-3ff2-4457-9bb4-89eb551b95cf"
+          ],
+          "classification": {
+            "intent": "answer",
+            "operation": "mutate",
+            "referents": [
+              "b4205151-ea58-43f1-86e0-bc3d92a9d7f8"
+            ],
+            "unresolved": false,
+            "elapsed_ms": 10193.38
+          }
+        },
+        {
+          "selected": [],
+          "events": [
+            "b4205151-ea58-43f1-86e0-bc3d92a9d7f8",
+            "ad79dd5e-3ff2-4457-9bb4-89eb551b95cf"
+          ],
+          "classification": {
+            "intent": "answer",
+            "operation": "mutate",
+            "referents": [
+              "b4205151-ea58-43f1-86e0-bc3d92a9d7f8"
+            ],
+            "unresolved": false,
+            "elapsed_ms": 10193.38
+          }
+        },
+        {
+          "selected": [
+            "b4205151-ea58-43f1-86e0-bc3d92a9d7f8"
+          ],
+          "events": [
+            "b4205151-ea58-43f1-86e0-bc3d92a9d7f8",
+            "ad79dd5e-3ff2-4457-9bb4-89eb551b95cf"
+          ],
+          "classification": {
+            "intent": "answer",
+            "operation": "mutate",
+            "referents": [
+              "b4205151-ea58-43f1-86e0-bc3d92a9d7f8"
+            ],
+            "unresolved": false,
+            "elapsed_ms": 10193.38
+          }
+        }
+      ],
+      "model_requests": [
+        {
+          "stream": false,
+          "sources_present": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "stream": false,
+          "sources_present": [
+            2
+          ]
+        }
+      ],
+      "correct": true,
+      "elapsed_s": 11.461,
+      "prompt_tokens": 0,
+      "output_tokens": 0,
+      "inference_done": true,
+      "errors": []
+    },
+    {
+      "case": "implicit follow-up",
+      "expected": "JUNIPER",
+      "observed": "JUNIPER",
+      "brain_context": [
+        {
+          "selected": [],
+          "events": [
+            "b4205151-ea58-43f1-86e0-bc3d92a9d7f8",
+            "6d9bc577-7c66-474f-b6df-b5ddfe801e65",
+            "ad79dd5e-3ff2-4457-9bb4-89eb551b95cf",
+            "df1b3932-0fd0-4877-9906-e3af8f0fedbc"
+          ],
+          "classification": {
+            "intent": "answer",
+            "operation": "answer",
+            "referents": [
+              "b4205151-ea58-43f1-86e0-bc3d92a9d7f8"
+            ],
+            "unresolved": false,
+            "elapsed_ms": 5758.61
+          }
+        },
+        {
+          "selected": [],
+          "events": [
+            "b4205151-ea58-43f1-86e0-bc3d92a9d7f8",
+            "6d9bc577-7c66-474f-b6df-b5ddfe801e65",
+            "ad79dd5e-3ff2-4457-9bb4-89eb551b95cf",
+            "df1b3932-0fd0-4877-9906-e3af8f0fedbc"
+          ],
+          "classification": {
+            "intent": "answer",
+            "operation": "answer",
+            "referents": [
+              "b4205151-ea58-43f1-86e0-bc3d92a9d7f8"
+            ],
+            "unresolved": false,
+            "elapsed_ms": 5758.61
+          }
+        },
+        {
+          "selected": [
+            "ad79dd5e-3ff2-4457-9bb4-89eb551b95cf"
+          ],
+          "events": [
+            "b4205151-ea58-43f1-86e0-bc3d92a9d7f8",
+            "6d9bc577-7c66-474f-b6df-b5ddfe801e65",
+            "ad79dd5e-3ff2-4457-9bb4-89eb551b95cf",
+            "df1b3932-0fd0-4877-9906-e3af8f0fedbc"
+          ],
+          "classification": {
+            "intent": "answer",
+            "operation": "answer",
+            "referents": [
+              "b4205151-ea58-43f1-86e0-bc3d92a9d7f8"
+            ],
+            "unresolved": false,
+            "elapsed_ms": 5758.61
+          }
+        }
+      ],
+      "model_requests": [
+        {
+          "stream": false,
+          "sources_present": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "stream": false,
+          "sources_present": [
+            2
+          ]
+        }
+      ],
+      "correct": true,
+      "elapsed_s": 7.214,
+      "prompt_tokens": 0,
+      "output_tokens": 0,
+      "inference_done": true,
+      "errors": []
+    },
+    {
+      "case": "cross-stream recall",
+      "expected": "PLUM",
+      "observed": "PLUM",
+      "brain_context": [
+        {
+          "selected": [],
+          "events": [
+            "dc9df3f6-d46c-4b12-9740-fa7dd346a4f0"
+          ],
+          "classification": {
+            "intent": "answer",
+            "operation": "answer",
+            "referents": [
+              "dc9df3f6-d46c-4b12-9740-fa7dd346a4f0"
+            ],
+            "unresolved": false,
+            "elapsed_ms": 5500.37
+          }
+        },
+        {
+          "selected": [],
+          "events": [
+            "dc9df3f6-d46c-4b12-9740-fa7dd346a4f0"
+          ],
+          "classification": {
+            "intent": "answer",
+            "operation": "answer",
+            "referents": [
+              "dc9df3f6-d46c-4b12-9740-fa7dd346a4f0"
+            ],
+            "unresolved": false,
+            "elapsed_ms": 5500.37
+          }
+        },
+        {
+          "selected": [
+            "dc9df3f6-d46c-4b12-9740-fa7dd346a4f0"
+          ],
+          "events": [
+            "dc9df3f6-d46c-4b12-9740-fa7dd346a4f0"
+          ],
+          "classification": {
+            "intent": "answer",
+            "operation": "answer",
+            "referents": [
+              "dc9df3f6-d46c-4b12-9740-fa7dd346a4f0"
+            ],
+            "unresolved": false,
+            "elapsed_ms": 5500.37
+          }
+        }
+      ],
+      "model_requests": [
+        {
+          "stream": false,
+          "sources_present": [
+            0,
+            1,
+            2
+          ]
+        },
+        {
+          "stream": false,
+          "sources_present": [
+            1
+          ]
+        }
+      ],
+      "correct": true,
+      "elapsed_s": 6.422,
+      "prompt_tokens": 0,
+      "output_tokens": 0,
+      "inference_done": true,
+      "errors": []
+    },
+    {
+      "case": "unrelated control",
+      "expected": "5",
+      "observed": "5",
+      "brain_context": [
+        {
+          "selected": [],
+          "events": [],
+          "classification": null
+        },
+        {
+          "selected": [],
+          "events": [],
+          "classification": null
+        },
+        {
+          "selected": [],
+          "events": [],
+          "classification": null
+        }
+      ],
+      "model_requests": [
+        {
+          "stream": true,
+          "sources_present": []
+        }
+      ],
+      "correct": true,
+      "elapsed_s": 25.727,
+      "prompt_tokens": 2309,
+      "output_tokens": 2,
+      "inference_done": true,
+      "errors": []
+    }
+  ],
+  "recall_receipts": 0,
+  "action": {
+    "case": "create scoped CSV download",
+    "readback": null,
+    "correct": false,
+    "receipts": [],
+    "elapsed_s": 98.179,
+    "model_requests": [
+      {
+        "stream": true,
+        "sources_present": []
+      },
+      {
+        "stream": true,
+        "sources_present": []
+      }
+    ],
+    "download_claimed": false,
+    "download_error": null,
+    "download_name": "poda-response.md"
+  },
+  "receipts": 0,
+  "profile_db_bytes": 1585152,
+  "peak_process_rss_bytes": 118906880,
+  "peak_child_rss_bytes": 2278322176
+}

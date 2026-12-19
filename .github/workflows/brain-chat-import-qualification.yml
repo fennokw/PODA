@@ -26,7 +26,7 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/poda-baseline" 48f104720a2bbcd2ba831ac134152c5e8b021b79
       - name: Paired ordinary chat against original baseline
         run: |
-          python tools/brain_paired_benchmark.py --baseline "$RUNNER_TEMP/poda-baseline" --candidate "$PWD" --gguf "$RUNNER_TEMP/qwen.gguf" --runtime "$RUNNER_TEMP/poda-runtime/llama-runtime" --report "$RUNNER_TEMP/paired-chat.json"
+          python tools/brain_paired_benchmark.py --actions --baseline "$RUNNER_TEMP/poda-baseline" --candidate "$PWD" --gguf "$RUNNER_TEMP/qwen.gguf" --runtime "$RUNNER_TEMP/poda-runtime/llama-runtime" --report "$RUNNER_TEMP/paired-chat.json"
       - name: Imported correction, history, cross-chat and unrelated control
         if: always()
         run: |

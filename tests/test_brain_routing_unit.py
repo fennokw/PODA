@@ -22,6 +22,18 @@ class RoutingTests(unittest.TestCase):
         self.assertIn("file_create",route.actions);self.assertTrue(route.plan_tools)
         self.assertIn("folder grant",gate.unsupported_action_response(action.original,{},intents=route.actions))
 
+    def test_local_structured_export_does_not_plan_unneeded_tools(self):
+        for text in ("Create a CSV with name and count", "Generate a JSON file named items.json"):
+            res=self.resolution(text)
+            route=routing.decide(res,text,discussion_mode="build")
+            self.assertTrue(route.direct)
+            self.assertFalse(route.plan_tools)
+        for text in ("Create a CSV on my Desktop", "Create a CSV of emails from my inbox"):
+            res=self.resolution(text)
+            route=routing.decide(res,text,discussion_mode="build")
+            self.assertFalse(route.direct)
+            self.assertTrue(route.plan_tools)
+
     def test_ambiguous_and_explicit_plugin(self):
         res=self.resolution("What about those?",unresolved_references=["two possible targets"])
         self.assertFalse(routing.decide(res,res.original,mail_history={"receipt_id":"old","args":{}}).mail_read)

@@ -1,0 +1,34 @@
+{
+  "commit": "b2dff955463f36856d282251db93e3a1071f18f2",
+  "tree_dirty": true,
+  "model_sha256": "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
+  "binary_sha256": "4d1685e8bd5c0b8e5db2d2464cd2e90a35a947e1a1ede4a8820f2265fc25b9bc",
+  "cases": [],
+  "recall_receipts": 0,
+  "action": {
+    "case": "create scoped CSV download",
+    "readback": "name,count\nalpha,3\n",
+    "correct": true,
+    "receipts": [
+      {
+        "tool": "sandbox_write",
+        "outcome": "succeeded"
+      }
+    ],
+    "elapsed_s": 7.6,
+    "model_requests": [
+      {
+        "stream": true,
+        "sources_present": []
+      }
+    ],
+    "download_claimed": true,
+    "download_error": null,
+    "download_name": "poda-output.csv",
+    "answer": "name,count\nalpha,3\n"
+  },
+  "receipts": 1,
+  "profile_db_bytes": 1527808,
+  "peak_process_rss_bytes": 101036032,
+  "peak_child_rss_bytes": 1951576064
+}
