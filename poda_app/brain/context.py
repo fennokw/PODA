@@ -548,8 +548,16 @@ def resolve(original,query,session_id,*, classify=True, **kwargs):
         result.observations=[]
         result.method+="+immediate_reply"
         from . import contract
-        with closing(connect()) as db:
-            return contract.finalize(db,result,allow_history=False)
+        # Immediate dialogue is not cross-session recall. Preserve its source
+        # while excluding unrelated historical candidates and executable state.
+        result.evidence=[{**prior,"activation":1.0}]
+        result.classifier_candidates=[]
+        result.referents=[prior["id"]]
+        result.operation_mode="answer"
+        result.resolved_intent="answer"
+        result.routing_hint="default"
+        result.history_allowed=False
+        return result
     if classify and kwargs.get("use_memory",True) and not kwargs.get("ephemeral") and not result.temporal_error and not independent_instruction(query,explicit_mode(query)):
         from .classifier import classify as semantic_classify
         result.classification=semantic_classify(result)
