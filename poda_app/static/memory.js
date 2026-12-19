@@ -568,7 +568,7 @@
 
   function setStatus(text, mode = '') { const node = $('#memoryDraftStatus'); node.textContent = text; node.dataset.mode = mode; }
   function markDirty(kind, node) { memoryDraftDirty = true; $('#commitMemoryChanges').disabled = false; setStatus(`PENDING DRAFT · ${kind.toUpperCase()}${node?.title ? ' · ' + String(node.title).slice(0, 34) : ''}`, 'dirty'); }
-  function domainOptions(selectedId = '') { return (memoryScene?.nodes || []).filter((n) => n.node_type === 'domain').map((n) => el('option', { value: n.id, selected: n.id === selectedId }, n.title)); }
+  function domainOptions(selectedId = '') { return [el('option',{value:'',selected:!selectedId},'No parent'), ...(memoryScene?.nodes || []).filter((n) => n.node_type === 'domain').map((n) => el('option', { value: n.id, selected: n.id === selectedId }, n.title))]; }
   function surfaceOptions(selectedId = '', cloudId = null) {
     const fromScene = (memoryScene?.nodes || []).filter((n) => n.node_type === 'surface');
     const list = fromScene.length ? fromScene : (surfaceList || []);
