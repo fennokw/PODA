@@ -42,3 +42,9 @@
 .pm-chat-search {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.55rem;margin-bottom:.65rem}
 .pm-picker-result {display:flex;align-items:center;justify-content:space-between;gap:.75rem;overflow-wrap:anywhere}
 .pm-picker-result .btn {flex-shrink:0}
+
+.pm-workspace>*,.pm-screen .card,.pm-fields>*{min-width:0;max-width:100%;}
+.pm-screen select,.pm-screen input:not([type=checkbox]):not([type=radio]),.pm-screen textarea{width:100%;box-sizing:border-box;min-width:0;}
+.pm-task,.pm-attachment,.pm-picker-result{flex-wrap:wrap;}
+.pm-task-rail{position:sticky;top:12px;max-height:calc(100dvh - 100px);overflow:auto;}
+@media(max-width:920px){.pm-task-rail{position:static;max-height:none;}.pm-workspace{gap:12px;}}
