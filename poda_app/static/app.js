@@ -226,11 +226,24 @@
     const [data, active] = await Promise.all([api('/chat/sessions').catch(() => null),api('/chat/runs').catch(() => null)]);
     if (!data) return;
     const running = new Set((active?.runs || []).map(run=>run.session_id));
-    links.replaceChildren(...(data.sessions || []).map(item => el('a', {
-      href: '#/ask?session=' + encodeURIComponent(item.session_id),
-      title: item.label,
-      'aria-current': item.session_id === askState.sessionId && askState.workDiscussion ? 'page' : 'false'
-    }, item.label + (running.has(item.session_id) ? ' · Running' : ''))));
+    const projects = (await api('/project-manager/projects').catch(()=>null))?.projects || [];
+    const groups = await Promise.all(projects.map(async p=>({p,detail:await api('/project-manager/projects/'+encodeURIComponent(p.id)).catch(()=>null)})));
+    const filed=new Set();
+    const link=item=>el('a',{href:'#/ask?session='+encodeURIComponent(item.session_id),title:item.title||item.label,'aria-current':item.session_id===askState.sessionId?'page':'false'},(item.title||item.label)+(running.has(item.session_id)?' · Running':''));
+    const sections=groups.map(({p,detail})=>{
+      const chats=[...(detail?.chats||[]),...(detail?.tasks||[]).flatMap(t=>t.chats||[])];
+      const unique=chats.filter(c=>{if(filed.has(c.session_id))return false;filed.add(c.session_id);return true;});
+      const create=el('button',{class:'btn btn-sm',type:'button',onclick:async()=>{
+        try{
+          const h=await api('/chat/work',{method:'POST'});
+          await api('/chat/session/'+encodeURIComponent(h.session_id)+'/filing',{method:'PUT',body:{project_id:p.id,task_id:null}});
+          location.hash='#/ask?session='+encodeURIComponent(h.session_id);
+          refreshWorkDiscussions();
+        }catch(e){toast(errorDetail(e).message,'danger');}
+      }},'+ New chat');
+      return el('details',{open:true,class:'sidebar-project'},el('summary',{},p.name),create,...unique.map(link));
+    });
+    links.replaceChildren(...sections,...(data.sessions||[]).filter(c=>!filed.has(c.session_id)).map(link));
   }
   refreshWorkDiscussions();
 
