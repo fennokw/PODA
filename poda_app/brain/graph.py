@@ -249,6 +249,8 @@ def lexical(db,text,session_id,exclude=None,scope=None,global_history=False,limi
     # retrieved for every unrelated request that contains "the" or "word".
     stop=set("""what that with from this please were have about your there thing doing would could
         the and for are was has had who when where which how why did does can may should
+        its his her him hers our ours their theirs them they yours myself yourself itself
+        themselves ourselves these those some any each every all both such
         reply return answer respond output only just give tell copy exact exactly one single
         word words number digit digits string punctuation lowercase uppercase without following
         other text explanation preserving case""".split())

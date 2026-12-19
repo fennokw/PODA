@@ -654,3 +654,13 @@ retrieval and artifact-generation corrections and is not their release build.
 The updated Brain/import local suite passed 270 tests (3 skipped); the new
 structured-export regression tests passed. The exact final reruns remain
 mandatory.
+
+A subsequent local retrieval-only diagnostic on the same pinned public Q4
+checkpoint found one remaining lexical match: the pronoun "its" linked a
+Python literal question to the unrelated lesson. Pronouns are now excluded
+from lexical subject evidence, together with the existing formatting terms.
+Across the frozen 16 transfer prompts, the canonical lexical candidate
+check retrieves the relevant lesson on all four target prompts and none
+of the twelve independent controls. The focused regression run passed
+24 tests. This is candidate-selection evidence, not a completed numerical
+transfer or model preservation run.

@@ -42,7 +42,9 @@ def test_output_format_words_do_not_retrieve_unrelated_learned_fact():
         f.msg("lesson","Remember that the fictional Orchid Station access label is COBALT. Reply only with its label when asked for the label.")
         from poda_app.brain import graph
         for question in ("A shelf holds three rows of four books. Give the total number as a digit string.",
-                         "Copy the following word without a greeting or punctuation: meadow"):
+                         "Copy the following word without a greeting or punctuation: meadow",
+                         "Which Python literal denotes a missing value? Return only the literal, preserving its case.",
+                         "What is its mass if the object has a density of 2 kg per liter?"):
             assert not graph.lexical(f.db,question,"fresh",global_history=True)
         assert [r["id"] for r in graph.lexical(f.db,"Which access label belongs to Orchid Station?","fresh",global_history=True)]==["lesson"]
     finally:
