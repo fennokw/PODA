@@ -204,7 +204,7 @@ def memory_title(content: str) -> str:
 
 
 def related_links(conn, node_id: str, parent_id: str, tags: list[str]) -> None:
-    tagset = {t.lower() for t in tags if t}
+    tagset = {t.lower() for t in tags if t} - {"durable","conversation","user","assistant","manual","summary","compaction"}
     linked = 0
     for row in rows(conn, "SELECT id, parent_id, tags_json FROM memory_nodes WHERE id != ? AND node_type='memory' ORDER BY updated_at DESC LIMIT 80", (node_id,)):
         try:
