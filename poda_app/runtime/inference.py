@@ -21,10 +21,10 @@ from typing import Any, AsyncIterator, Iterator
 
 import httpx
 
-from . import config, llama_install, model_catalog, response_policy
+from . import config, kv_cache, llama_install, model_catalog, response_policy
 from .db import get_setting
 
-_DEFAULTS = {"backend": "auto", "cache_k": "f16", "cache_v": "f16", "flash_attention": "auto",
+_DEFAULTS = {"backend": "auto", "cache_k": "auto", "cache_v": "auto", "flash_attention": "auto",
              "speculation": "ngram-simple", "context_limit": 32768, "gpu_layers": -1}
 
 
@@ -91,6 +91,7 @@ class Worker:
     token: str
     brain_adapter_id: str | None = None
     brain_adapter_sha256: str | None = None
+    cache: dict | None = None
 
     @property
     def headers(self) -> dict:
@@ -164,15 +165,25 @@ class Slot:
         binary = llama_install.executable(backend)
         if not binary:
             raise InferenceError("Install PODA’s llama.cpp runtime in System before using a model.")
-        try:
-            worker = self._spawn(binary, item, context, signature, spec, preferences, stop)
-        except InferenceError:
-            if spec == "none" or (stop and stop.is_set()):
-                raise
-            # Some GGUF architectures lack a compatible speculative path.
-            worker = self._spawn(binary, item, context, signature, "none", preferences, stop)
-        self.worker = worker
-        return worker
+        # Keep the requested signature even after a successful fallback, so
+        # subsequent requests reuse that worker rather than retrying a failed
+        # precision on every turn. Explicit cache choices are never downgraded.
+        policies = kv_cache.candidates(preferences, item, embedding=self.embedding)
+        last_error = None
+        for index, policy in enumerate(policies):
+            for candidate_spec in dict.fromkeys((spec, "none")):
+                if stop and stop.is_set():
+                    raise InferenceError("Inference stopped while the model was loading.")
+                try:
+                    worker = self._spawn(binary, item, context, signature, candidate_spec, policy, stop)
+                except InferenceError as exc:
+                    last_error = exc
+                    continue
+                worker.cache = (None if self.embedding else
+                                kv_cache.describe(policy, preferences) | {"fallback": index > 0})
+                self.worker = worker
+                return worker
+        raise last_error
 
     def _spawn(self, binary: Path, item: dict, context: int, signature: tuple, spec: str,
                preferences: dict, stop: Event | None) -> Worker:
@@ -271,7 +282,8 @@ _embed = Slot(embedding=True)
 
 
 def ps() -> list[dict]:
-    return [{"name": worker.model, "context_length": worker.context, "speculation": worker.speculation}
+    return [{"name": worker.model, "context_length": worker.context, "speculation": worker.speculation,
+             "kv_cache": worker.cache}
             for slot in (_chat, _embed) if (worker := slot.worker) and worker.process.poll() is None]
 
 
@@ -313,7 +325,7 @@ def _payload(messages: list[dict], model: str, options: dict, tools: list | None
     payload = {"messages": _messages(messages), "model": model, "stream": streaming,
                "temperature": options.get("temperature", .1), "max_tokens": options.get("num_predict", 1600)}
     if "seed" in options:payload["seed"]=int(options["seed"])
-    if "cache_prompt" in options:payload["cache_prompt"]=bool(options["cache_prompt"])
+    payload["cache_prompt"] = bool(options.get("cache_prompt", True))
     if tools:
         payload["tools"] = tools
     if think is not None:
@@ -561,7 +573,7 @@ async def chat_stream(messages: list[dict], model: str, options: dict | None = N
                             if not (part := _chunk(line)):
                                 continue
                             if part.get("done"):
-                                yield {**terminal, "message": {}, "done": True, "speculation": worker.speculation, "actual_context":worker.context}
+                                yield {**terminal, "message": {}, "done": True, "speculation": worker.speculation, "actual_context":worker.context, "kv_cache":getattr(worker,"cache",None)}
                                 return
                             if part.get("done_reason"):
                                 terminal["done_reason"] = part["done_reason"]
@@ -613,7 +625,7 @@ def _spec_metrics(worker: Worker) -> dict[str, int]:
 def benchmark(model: str, num_ctx: int, prompt: str | None = None, num_predict: int = 200) -> dict[str, Any]:
     began = time.perf_counter()
     payload = _payload([{"role": "user", "content": prompt or "Explain hash collisions in three bullets."}],
-                       model, {"num_predict": num_predict}, None, False, None, True)
+                       model, {"num_predict": num_predict, "cache_prompt": False}, None, False, None, True)
     with _chat.lease(model, num_ctx) as worker:
         loaded = time.perf_counter()
         before = _spec_metrics(worker)
@@ -633,7 +645,9 @@ def benchmark(model: str, num_ctx: int, prompt: str | None = None, num_predict: 
                 "gen_tok_s": round(count * 1e9 / ns, 1) if ns else None,
                 "prompt_tok_s": round(prompt_count * 1e9 / prompt_ns, 1) if prompt_ns else None,
                 "eval_tokens": count, "memory_bytes": None, "context_reported": worker.context,
-                "speculation": worker.speculation,
+                "speculation": worker.speculation, "kv_cache": getattr(worker, "cache", None),
+                "cached_prompt_tokens": final.get("cached_prompt_tokens", 0),
+                "prompt_tokens": prompt_count,
                 "speculative_tokens": {key: max(0, value - before.get(key, 0)) for key, value in after.items()}}
 
 
