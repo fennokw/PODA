@@ -177,13 +177,13 @@
       return field(name, input);
     }
     section.append(el('details', { class: 'stack-sm' }, el('summary', {}, 'Advanced llama.cpp settings'),
-      note('K and V cache types change memory use at runtime. Speculation is applied to compatible text models. Image and embedding workers use their own settings.'),
+      note('Automatic uses Q8 cache on supported text models and FP16 elsewhere, with an FP16 fallback if loading fails. Manual types are not changed. Cache precision is independent of weight quantization.'),
       selectSetting('backend', 'Compute backend', [['auto', 'Automatic'], ['cpu', 'CPU only'],
         ...(data.windows ? [['vulkan', 'Windows Vulkan']] : [])]),
       selectSetting('speculation', 'Speculative decoding', [['ngram-simple', 'N-gram lookup (default)'],
         ['ngram-cache', 'N-gram cache'], ['none', 'Off']]),
-      selectSetting('cache_k', 'K cache precision', data.cache_types.map((code) => [code, precision(data.cache_type_labels[code], code)])),
-      selectSetting('cache_v', 'V cache precision', data.cache_types.map((code) => [code, precision(data.cache_type_labels[code], code)])),
+      selectSetting('cache_k', 'K cache precision', data.cache_types.map((code) => [code, code === 'auto' ? 'Automatic (recommended)' : precision(data.cache_type_labels[code], code)])),
+      selectSetting('cache_v', 'V cache precision', data.cache_types.map((code) => [code, code === 'auto' ? 'Automatic (recommended)' : precision(data.cache_type_labels[code], code)])),
       selectSetting('flash_attention', 'Flash Attention', ['auto', 'on', 'off']),
       numberSetting('context_limit', 'Context token limit', 2048, 131072),
       numberSetting('gpu_layers', 'GPU layers (−1 for all)', -1, 256),
@@ -195,6 +195,11 @@
           toast('Engine settings saved for the next response.', 'ok');
         } catch (error) { toast(errorDetail(error).message, 'danger'); }
       })));
+    for (const worker of data.resident || []) {
+      if (!worker.kv_cache) continue;
+      const kv = worker.kv_cache;
+      section.append(note(`Resident ${worker.name}: K ${kv.cache_k}, V ${kv.cache_v}, Flash Attention ${kv.flash_attention}${kv.fallback ? ' (automatic fallback)' : ''}`));
+    }
     section.append(button('Refresh local inventory', () => mount(target, selections)));
     target.replaceChildren(section);
     if (data.active_job) track(data.active_job).catch((error) => { progress.textContent = errorDetail(error).message; });

@@ -51,7 +51,7 @@ class EngineSettings(BaseModel):
     @field_validator("cache_k", "cache_v")
     @classmethod
     def supported_type(cls, value: str) -> str:
-        if value not in model_catalog.CACHE_TYPES:
+        if value not in ("auto", *model_catalog.CACHE_TYPES):
             raise ValueError("Choose a supported llama.cpp cache type.")
         return value
 
@@ -93,8 +93,9 @@ def catalog() -> dict:
         active = next((dict(item) for item in _jobs.values() if item["state"] == "running"), None)
     return {"active_job": active,"catalog": model_catalog.catalog(hw), "installed": [model_catalog.summary(item) for item in model_catalog.inventory()],
             "selected": models.selected_profiles(), "roles": models.registry()["profiles"],
-            "engine": hw["inference"], "settings": inference.settings(), "cache_types": model_catalog.CACHE_TYPES,
-            "cache_type_labels": {code: model_catalog.quantization_label(code) for code in model_catalog.CACHE_TYPES},
+            "engine": hw["inference"], "settings": inference.settings(), "cache_types": ("auto", *model_catalog.CACHE_TYPES),
+            "cache_type_labels": {code: model_catalog.quantization_label(code) for code in model_catalog.CACHE_TYPES} | {"auto": "Automatic (Q8 on supported text models)"},
+            "resident": hw["inference_resident"],
             "vulkan_available": config.WINDOWS and llama_install.executable("vulkan") is not None,
             "windows": config.WINDOWS, "hardware": {key: hw.get(key) for key in
                 ("ram_total_gb", "gpu_memory_dedicated_gb", "unified_memory_gb", "disk_free_gb")}}
@@ -147,7 +148,7 @@ def assign(body: Role) -> dict:
 def configure(body: EngineSettings) -> dict:
     if body.backend == "vulkan" and (not config.WINDOWS or not llama_install.executable("vulkan")):
         raise HTTPException(422, "Install the Windows Vulkan runtime before selecting it.")
-    if body.flash_attention == "off" and body.cache_v not in {"f16", "bf16", "f32"}:
+    if body.flash_attention == "off" and body.cache_v not in {"auto", "f16", "bf16", "f32"}:
         raise HTTPException(422, "Quantized V cache requires Flash Attention. Select Auto or On.")
     settings = body.model_dump()
     set_setting("llama_settings", json.dumps(settings))
