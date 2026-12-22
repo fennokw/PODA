@@ -118,6 +118,13 @@ def registry(installed: list[str] | None = None, unified_memory_gb: float | None
     for role in defaults:
         if assignments[role] in vision:
             selected[role] = assignments[role]
+    # Keep the default general-purpose roles on a single capable text model.
+    # Explicit per-role assignments remain deliberate specialist switches.
+    primary = selected["balanced"]
+    if primary in language_models and inventory.get(primary, {}).get("tools"):
+        for role in ("fast", "deep"):
+            if not assignments[role]:
+                selected[role] = primary
     selected["vision"] = pick("vision", "", vision)
     selected["fast_coding"] = pick("fast_coding", "", coding) or (
         assignments["fast_coding"] if assignments["fast_coding"] in language_models else selected["fast"])
@@ -132,9 +139,10 @@ def registry(installed: list[str] | None = None, unified_memory_gb: float | None
     return {
         "installed": installed,
         "profiles": {role: {
-            "model": name, "num_ctx": min(limit, budget[levels[role]]), "num_predict": prediction[levels[role]],
+            "model": name, "num_ctx": min(limit, max(budget[levels[role]], budget["balanced"]) if name == primary and name in language_models else budget[levels[role]]), "num_predict": prediction[levels[role]],
             "temperature": .1, "think": bool(inventory.get(name, {}).get("thinking") and levels[role] != "fast"),
         } for role, name in selected.items()},
+        "primary_model": primary if primary in language_models else None,
         "embedding": config.EMBED_MODEL,
         "embedding_installed": config.EMBED_MODEL in installed,
         "unified_memory_gb": None if config.WINDOWS else mem,
