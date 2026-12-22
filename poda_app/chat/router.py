@@ -659,7 +659,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
             receipts_block = "\n" + await asyncio.to_thread(orchestrator.receipts_block, req.continuation_of, lineage or None) + "\n"
         if req.resume_workflow or (decision.plan_tools and orchestrator.tool_prerequisites_exist(snapshot)):
             yield frame("status", {"message": "planning_tools", "model": model})
-            recalled_ctx = cognition.prompt(max_chars=3500, recalled=recalled)
+            recalled_ctx = cognition.prompt(max_chars=3500, recalled=recalled,max_tokens=inference.settings()["context_limit"]//2)
             # Collect actual mail evidence for read-then-write workflows before
             # planning the remaining stages. A mail search is not the final answer.
             preflight_mail = ""
@@ -857,7 +857,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                     [{"goal":s["goal"],"state":s["state"],"blocked_by":s["blocked_by"]} for s in unfinished[:20]],ensure_ascii=False)[:4000]+(
                     "\nThese stages are not yet observed. Distinguish remaining work from actual receipts; do not claim overall completion.\n")
         compact=inference.settings()["context_limit"]<=8192
-        history=cognition.prompt(max_chars=3000 if compact else 6000,recalled=recalled)
+        history=cognition.prompt(max_chars=3000 if compact else 6000,recalled=recalled,max_tokens=inference.settings()["context_limit"]//2)
         focused = []
         if not any((direct, separate_tools, objective_id, prepared, attachment, previous_proposal,
                     selected_plugin, proposal_note, tool_results_block, study_mode,

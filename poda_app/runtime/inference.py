@@ -4,7 +4,8 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import hashlib
 import json
 import os
 import re
@@ -92,6 +93,7 @@ class Worker:
     brain_adapter_id: str | None = None
     brain_adapter_sha256: str | None = None
     cache: dict | None = None
+    prompt_counts: dict = field(default_factory=dict, repr=False)
 
     @property
     def headers(self) -> dict:
@@ -363,10 +365,15 @@ def _count_prompt(worker, payload):
     """
     if any(isinstance(m.get("content"), list) for m in payload["messages"]):
         return None
+    fields={k:v for k,v in payload.items() if k in {"messages","tools","chat_template_kwargs"}}
+    key=hashlib.sha256(json.dumps(fields,ensure_ascii=False,sort_keys=True).encode("utf-8")).hexdigest()
+    cache=getattr(worker,"prompt_counts",None)
+    if cache is not None and key in cache:
+        return cache[key]
     try:
         with httpx.Client(trust_env=False, timeout=10) as client:
             formatted = client.post(worker.url+"/apply-template",headers=worker.headers,
-                json={k:v for k,v in payload.items() if k in {"messages","tools","chat_template_kwargs"}})
+                json=fields)
             if not formatted.is_success: return None
             prompt = formatted.json().get("prompt")
             if not isinstance(prompt,str): return None
@@ -374,7 +381,11 @@ def _count_prompt(worker, payload):
                 json={"content":prompt,"add_special":True,"parse_special":True})
             if not counted.is_success: return None
             tokens=counted.json().get("tokens")
-            return len(tokens) if isinstance(tokens,list) else None
+            if not isinstance(tokens,list): return None
+            if cache is not None:
+                if len(cache)>=64: cache.pop(next(iter(cache)))
+                cache[key]=len(tokens)
+            return len(tokens)
     except (httpx.HTTPError, ValueError, AttributeError):
         return None
 
