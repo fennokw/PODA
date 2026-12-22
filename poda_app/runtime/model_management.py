@@ -44,7 +44,7 @@ class EngineSettings(BaseModel):
     cache_k: str
     cache_v: str
     flash_attention: Literal["auto", "on", "off"]
-    speculation: Literal["none", "ngram-simple", "ngram-cache"]
+    speculation: Literal["auto", "none", "ngram-simple", "ngram-cache"]
     context_limit: int = Field(ge=2048, le=131072)
     gpu_layers: int = Field(ge=-1, le=256)
 
