@@ -254,7 +254,7 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
         while True:
             try:
                 response = inference.chat(
-                    prompt, model, options={"temperature": 0.0, "num_ctx": 16384, "num_predict": 900},
+                    prompt, model, options={"temperature": 0.0, "num_ctx": 16384, "num_predict": 900, "cache_scope": None if unattended else session_id},
                     tools=specs, think=False,
                     timeout=75, streaming=True, max_elapsed=150, stop=stop)
                 break

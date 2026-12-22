@@ -45,7 +45,7 @@ def classify(resolution, *, infer=None):
         name=profile["model"]
         if not name:return None
         def infer(messages,schema):
-            return inference.chat(messages,name,options={"num_ctx":profile["num_ctx"],"num_predict":100,"temperature":0},
+            return inference.chat(messages,name,options={"num_ctx":profile["num_ctx"],"num_predict":100,"temperature":0,"cache_scope":getattr(resolution,"session_id",None)},
                                   think=False,format=schema,timeout=45)["message"]["content"]
     start=perf_counter()
     request=resolution.original[:1600]
