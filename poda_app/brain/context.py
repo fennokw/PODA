@@ -15,6 +15,7 @@ from time import perf_counter
 
 from . import graph
 
+RECALL_QUERY_VECTOR=ContextVar("brain_recall_query_vector",default=None)
 RECALL_EVIDENCE=ContextVar('brain_recall_evidence',default=None)
 
 
@@ -110,6 +111,7 @@ class Resolution:
     model_profile: dict = field(default_factory=dict)
     focused_answer_ids: list = field(default_factory=list)
     unattended: bool = False
+    query_vector: tuple | None = field(default=None,repr=False)
     temporal_error: str = ''
     temporal_stream_only: bool = False
     temporal_anchor_sequence: int | None = None
@@ -129,11 +131,13 @@ class Resolution:
             self.semantic={"results":[],"knowledge_facts":[],"mode":"temporal_scope_only"}
             return self.semantic
         token=RECALL_EVIDENCE.set({r['id']:r['activation'] for r in self.evidence})
+        vector_token=RECALL_QUERY_VECTOR.set(self.query_vector)
         try:
             self.semantic=provider(self.query,limit,**options)
             return self.semantic
         finally:
             RECALL_EVIDENCE.reset(token)
+            RECALL_QUERY_VECTOR.reset(vector_token)
 
     def handoff(self):
         from .handoff import TaskHandoff
@@ -505,11 +509,13 @@ def resolve(original,query,session_id,*, classify=True, **kwargs):
                 from ..runtime import inference,config
                 try:
                     if inference.status().get("reachable"):
-                        kwargs["vector"]=inference.embed([query[:4000]],model=config.EMBED_MODEL,purpose="search_query")[0]
+                        kwargs["vector"]=inference.embed([query[:7000]],model=config.EMBED_MODEL,purpose="search_query")[0]
                         kwargs["vector_model"]=config.EMBED_MODEL
                 except (OSError,ValueError,inference.InferenceError):pass
     with closing(connect()) as db:
         result=resolve_db(db,original,query,session_id,**kwargs)
+        if kwargs.get("vector") is not None:
+            result.query_vector=(kwargs.get("vector_model"),query[:7000],tuple(kwargs["vector"]))
         if classify and kwargs.get("use_memory",True) and not kwargs.get("ephemeral") and not (result.time_scope or result.temporal_error):
             # Global candidates are visible only to the local reference classifier.
             # They do not become response context or executable history unless selected.

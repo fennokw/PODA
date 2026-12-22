@@ -110,6 +110,15 @@ def _top_neighbors(vectors: dict[str, list[float]], ids: list[str], k: int = 8) 
     return {ids[i]: [ids[int(j)] for j in np.argpartition(-sims[i], kk)[:kk]] for i in range(len(ids))}
 
 
+def query_embedding(query):
+    from .context import RECALL_QUERY_VECTOR
+    cached=RECALL_QUERY_VECTOR.get()
+    text=query[:7000]
+    if cached and cached[:2]==(config.EMBED_MODEL,text):
+        return normalize(list(cached[2]))
+    return normalize(inference.embed([text],purpose="search_query")[0])
+
+
 def recall(query: str, limit: int = 18, conn=None, depth: str = "auto", thinking_level: str = "balanced") -> dict[str, Any]:
     """Canonical Brain retrieval. Surface tiers are output projections, not independent recall policies.
 
@@ -149,7 +158,7 @@ def recall(query: str, limit: int = 18, conn=None, depth: str = "auto", thinking
         lexical=lexical_scores(conn,query,limit=120 if bounded else 60)
         qvec=[]
         if bounded:
-            try:qvec=normalize(inference.embed([query[:7000]],purpose="search_query")[0])
+            try:qvec=query_embedding(query)
             except Exception:pass
             ids=memory_index.select_ids(conn,query,config.EMBED_MODEL,qvec,lexical,RECALL_EVIDENCE.get(),enhanced_ids)
             node_rows={r["id"]:r for r in rows(conn,"SELECT * FROM memory_nodes WHERE node_type IN ('memory','surface') AND id IN (SELECT value FROM json_each(?))",(json.dumps(ids),)) if r["id"] not in inactive}
@@ -174,7 +183,7 @@ def recall(query: str, limit: int = 18, conn=None, depth: str = "auto", thinking
             else:
                 vectors = ensure_embeddings(conn)
                 if own:conn.commit()
-                qvec = normalize(inference.embed([query[:7000]], purpose="search_query")[0])
+                qvec = query_embedding(query)
             direct = {nid: (cosine(qvec, vec) + 1.0) / 2.0 for nid, vec in vectors.items() if nid in node_rows}
         except Exception as exc:
             mode = f"lexical_only ({exc.__class__.__name__})"
