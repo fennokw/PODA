@@ -114,13 +114,20 @@ def add_example(db,procedure_id,input_text,target,split,group,consent):
     db.execute("INSERT INTO brain_training_examples VALUES(?,?,?,?,?,?,?,?)",(identifier,procedure_id,input_text,target,split,group,hashlib.sha256(row[0].encode()).hexdigest(),now()))
     return identifier
 
+def check_replay_group(groups,group,split):
+    """Keep independently reviewed evidence groups in one split across replay."""
+    prior=groups.setdefault(group,split)
+    if prior!=split:
+        raise ValueError("Evidence group crosses composite training/evaluation splits")
+
+
 def dataset(db,procedure_id,replay_procedures=()):
     """Canonical reviewed examples from the current and previously learned sources."""
     from .graph import query_rows
     from .adapter_quality import normalized
     sources=list(dict.fromkeys([procedure_id,*replay_procedures]))
     if len(sources)>12:raise ValueError("Replay is limited to 12 reviewed procedures")
-    rows=[];seen=set()
+    rows=[];seen=set();groups={}
     for pid in sources:
         from . import learning
         lesson=learning.approved(db,pid)
@@ -134,7 +141,9 @@ def dataset(db,procedure_id,replay_procedures=()):
             if r["source_hash"]!=hashlib.sha256(source[0].encode()).hexdigest():raise ValueError("Training source changed; review examples again")
             key=normalized(r["input"])
             if key in seen:raise ValueError("Duplicate or conflicting input across replay sources")
-            seen.add(key);rows.append(r)
+            seen.add(key)
+            check_replay_group(groups,r["group_id"],r["split"])
+            rows.append(r)
     if len(rows)>100:raise ValueError("Composite dataset exceeds 100 reviewed examples")
     return rows
 
