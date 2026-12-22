@@ -118,11 +118,15 @@ class Slot:
         self.embedding = embedding
         self.lock = Lock()
         self.worker: Worker | None = None
+        self.parked: Worker | None = None
 
     def stop(self) -> None:
         if self.worker:
             self.worker.close()
             self.worker = None
+        if self.parked:
+            self.parked.close()
+            self.parked = None
 
     def acquire(self, model: str, context: int, stop: Event | None = None, adapter=None) -> Worker:
         deadline = time.monotonic() + 240
@@ -163,7 +167,28 @@ class Slot:
         if (self.worker and self.worker.signature == signature and self.worker.context >= context
                 and self.worker.process.poll() is None):
             return self.worker
-        self.stop()
+        from . import residency
+        previous=self.worker
+        parked=self.parked
+        if (parked and not self.embedding and not adapter and parked.signature==signature
+                and parked.context>=context and parked.process.poll() is None):
+            self.worker=parked
+            self.parked=None
+            if previous and previous.process.poll() is None and previous.model!=model and not previous.brain_adapter_id:
+                self.parked=previous
+            elif previous:
+                previous.close()
+            return self.worker
+        if parked:
+            parked.close()
+            self.parked=None
+        if (previous and not self.embedding and not adapter and previous.model!=model
+                and previous.process.poll() is None and not previous.brain_adapter_id
+                and residency.can_park(item,context,preferences)):
+            self.parked=previous
+            self.worker=None
+        else:
+            self.stop()
         binary = llama_install.executable(backend)
         if not binary:
             raise InferenceError("Install PODA’s llama.cpp runtime in System before using a model.")
@@ -185,6 +210,12 @@ class Slot:
                                 kv_cache.describe(policy, preferences) | {"fallback": index > 0})
                 self.worker = worker
                 return worker
+        if self.parked and not (stop and stop.is_set()):
+            # Memory estimates are not guarantees. Retry with the parked
+            # worker released rather than repeatedly failing under pressure.
+            self.parked.close()
+            self.parked=None
+            return self._ready(model,context,stop,adapter=adapter)
         raise last_error
 
     def _spawn(self, binary: Path, item: dict, context: int, signature: tuple, spec: str,
@@ -286,7 +317,7 @@ _embed = Slot(embedding=True)
 def ps() -> list[dict]:
     return [{"name": worker.model, "context_length": worker.context, "speculation": worker.speculation,
              "kv_cache": worker.cache}
-            for slot in (_chat, _embed) if (worker := slot.worker) and worker.process.poll() is None]
+            for worker in (_chat.worker, _chat.parked, _embed.worker) if worker and worker.process.poll() is None]
 
 
 def shutdown() -> None:
