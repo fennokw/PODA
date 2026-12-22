@@ -9,7 +9,7 @@ from poda_app.runtime import inference, kv_cache
 
 class CachePolicyTests(unittest.TestCase):
     def setUp(self):
-        self.settings = dict(inference._DEFAULTS)
+        self.settings = {**inference._DEFAULTS, "backend": "vulkan"}
         self.item = {"id": "qwen3-8b-q4_k_m", "role": "general",
                      "repository": "Qwen/Qwen3-8B-GGUF", "path": Path("/fixture/model.gguf")}
 
@@ -27,10 +27,20 @@ class CachePolicyTests(unittest.TestCase):
             ({**self.item, "vision": True}, self.settings, False),
             (self.item, self.settings, True),
             (self.item, {**self.settings, "flash_attention": "off"}, False),
+            (self.item, {**self.settings, "backend": "cpu"}, False),
+            (self.item, {**self.settings, "gpu_layers": 0}, False),
         ]:
             with self.subTest(item=item, settings=settings, embedding=embedding):
                 [policy] = kv_cache.candidates(settings, item, embedding=embedding)
                 self.assertEqual((policy["cache_k"], policy["cache_v"]), ("f16", "f16"))
+
+    def test_platform_acceleration_policy(self):
+        self.assertTrue(kv_cache._accelerated(self.settings))
+        auto = {**self.settings, "backend": "auto"}
+        with patch.object(kv_cache.sys, "platform", "darwin"), patch.object(kv_cache.platform, "machine", return_value="arm64"):
+            self.assertTrue(kv_cache._accelerated(auto))
+        with patch.object(kv_cache.sys, "platform", "linux"):
+            self.assertFalse(kv_cache._accelerated(auto))
 
     def test_manual_precision_never_changed(self):
         manual = {**self.settings, "cache_k": "q4_0", "cache_v": "q5_1"}

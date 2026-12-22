@@ -177,7 +177,7 @@
       return field(name, input);
     }
     section.append(el('details', { class: 'stack-sm' }, el('summary', {}, 'Advanced llama.cpp settings'),
-      note('Automatic uses Q8 cache on supported text models and FP16 elsewhere, with an FP16 fallback if loading fails. Manual types are not changed. Cache precision is independent of weight quantization.'),
+      note('Automatic uses Q8 cache on supported GPU text models and FP16 on CPU or unrecognized models, with an FP16 fallback if loading fails. Manual types are not changed. Cache precision is independent of weight quantization.'),
       selectSetting('backend', 'Compute backend', [['auto', 'Automatic'], ['cpu', 'CPU only'],
         ...(data.windows ? [['vulkan', 'Windows Vulkan']] : [])]),
       selectSetting('speculation', 'Speculative decoding', [['ngram-simple', 'N-gram lookup (default)'],

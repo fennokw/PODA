@@ -94,7 +94,7 @@ def catalog() -> dict:
     return {"active_job": active,"catalog": model_catalog.catalog(hw), "installed": [model_catalog.summary(item) for item in model_catalog.inventory()],
             "selected": models.selected_profiles(), "roles": models.registry()["profiles"],
             "engine": hw["inference"], "settings": inference.settings(), "cache_types": ("auto", *model_catalog.CACHE_TYPES),
-            "cache_type_labels": {code: model_catalog.quantization_label(code) for code in model_catalog.CACHE_TYPES} | {"auto": "Automatic (Q8 on supported text models)"},
+            "cache_type_labels": {code: model_catalog.quantization_label(code) for code in model_catalog.CACHE_TYPES} | {"auto": "Automatic (Q8 on supported GPU text models)"},
             "resident": hw["inference_resident"],
             "vulkan_available": config.WINDOWS and llama_install.executable("vulkan") is not None,
             "windows": config.WINDOWS, "hardware": {key: hw.get(key) for key in
