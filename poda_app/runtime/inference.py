@@ -47,6 +47,13 @@ def settings() -> dict:
         return dict(_DEFAULTS)
 
 
+def _privacy_epoch():
+    try:
+        return get_setting("inference_privacy_epoch","0")
+    except (RuntimeError,OSError,sqlite3.Error):
+        return None
+
+
 def installed_models(timeout: float = 0) -> list[str]:
     return [item["id"] for item in model_catalog.inventory()]
 
@@ -163,7 +170,7 @@ class Slot:
             item={**item,"_brain_adapter":adaptation}
         signature = (model, backend, spec, preferences["cache_k"], preferences["cache_v"],
                      preferences["flash_attention"], preferences["gpu_layers"], preferences["context_limit"])
-        signature+=(inference_state.file_identity(item.get("path")),inference_state.file_identity(item.get("projector")),llama_install.RELEASE,get_setting("inference_privacy_epoch","0") if not self.embedding else "0")
+        signature+=(inference_state.file_identity(item.get("path")),inference_state.file_identity(item.get("projector")),llama_install.RELEASE,_privacy_epoch() if not self.embedding else "0")
         if adaptation:
             signature+=(adaptation["id"],adaptation["adapter_sha256"],adaptation["base_sha256"])
         if (self.worker and self.worker.signature == signature and self.worker.context >= context
@@ -186,7 +193,7 @@ class Slot:
             self.parked=None
         if (previous and not self.embedding and not adapter and previous.model!=model
                 and previous.process.poll() is None and not previous.brain_adapter_id
-                and residency.can_park(item,context,preferences)):
+                and previous.signature[-1]==signature[-1] and residency.can_park(item,context,preferences)):
             self.parked=previous
             self.worker=None
         else:
@@ -531,7 +538,7 @@ def chat(messages: list[dict], model: str, options: dict | None = None, tools=No
     payload = _payload(messages, model, options, tools, think, format, streaming)
     with _chat.lease(model, options.get("num_ctx", 8192), stop) as worker:
         worker=_fit_worker(worker,payload,model,stop)
-        scope=inference_state.prepare(worker,payload,options.get("cache_scope"),get_setting("inference_privacy_epoch","0")) if "cache_scope" in options else None
+        scope=inference_state.prepare(worker,payload,options.get("cache_scope"),_privacy_epoch()) if "cache_scope" in options else None
         def pieces_with_retry():
             nonlocal worker
             emitted=False
@@ -607,7 +614,7 @@ async def chat_stream(messages: list[dict], model: str, options: dict | None = N
     try:
         payload = _payload(messages, model, options, tools, think, format, True)
         worker=await _fit_async(_fit_worker,worker,payload,model,stop=stop)
-        scope=inference_state.prepare(worker,payload,options.get("cache_scope"),get_setting("inference_privacy_epoch","0")) if "cache_scope" in options else None
+        scope=inference_state.prepare(worker,payload,options.get("cache_scope"),_privacy_epoch()) if "cache_scope" in options else None
         terminal = {}
         if getattr(worker,"brain_adapter_id",None):
             yield {"brain_adapter":{"id":worker.brain_adapter_id,"sha256":worker.brain_adapter_sha256,"scale":1.0,"verified_loaded":True}}

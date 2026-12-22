@@ -10,7 +10,7 @@ def file_identity(path):
         return (str(path),)
 
 def scope_key(session,epoch):
-    if not session:return None
+    if not session or epoch is None:return None
     return hashlib.sha256((str(epoch)+"\0"+str(session)).encode()).hexdigest()
 
 def prepare(worker,payload,session,epoch):
