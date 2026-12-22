@@ -251,6 +251,19 @@ def require_training_identity(db,identifier):
             JOIN brain_training_examples e ON e.id=l.example_id JOIN brain_procedures p ON p.id=e.procedure_id
             WHERE j.adapter_id=? AND p.state!='approved' LIMIT 1""",(identifier,)).fetchone():
             raise ValueError("A source used for continual learning is no longer approved")
+        # A review can change without removing the procedure. Revalidate every
+        # training source against the exact reviewed content at each load/deploy.
+        from . import learning
+        sources=db.execute("""SELECT DISTINCT e.procedure_id,e.source_hash
+            FROM brain_training_jobs j JOIN brain_training_lineage l ON l.job_id=j.id
+            JOIN brain_training_examples e ON e.id=l.example_id
+            WHERE j.adapter_id=?""",(identifier,)).fetchall()
+        if not sources:
+            raise ValueError("Continual-learning lineage is missing")
+        for source_id,source_hash in sources:
+            lesson=learning.approved(db,source_id)
+            if not lesson or hashlib.sha256(lesson["content"].encode()).hexdigest()!=source_hash:
+                raise ValueError("Continual-learning source changed; review and retrain")
 
 def deploy(db,identifier,version,state):
     if state not in {"deployed","evaluated","retired"}:raise ValueError("Invalid state")

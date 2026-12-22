@@ -1125,7 +1125,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
                     yield frame("done", {"model": model, "download": download, "profile": profile["profile"], "learning_widgets": widgets, "source_excerpts": citations,
                                         "answer": final if not show_archive else None, "eval_count": chunk.get("eval_count"), "eval_duration_ms": round((chunk.get("eval_duration") or 0) / 1e6),
                                        "prompt_eval_count": chunk.get("prompt_eval_count"), "cached_prompt_tokens": chunk.get("cached_prompt_tokens", 0),
-                                       "prompt_eval_duration_ms": round((chunk.get("prompt_eval_duration") or 0) / 1e6), "kv_cache": chunk.get("kv_cache"), "actual_context":chunk.get("actual_context"), "speculation": chunk.get("speculation"),
+                                       "prompt_eval_duration_ms": round((chunk.get("prompt_eval_duration") or 0) / 1e6), "kv_cache": chunk.get("kv_cache"), "actual_context":chunk.get("actual_context"), "speculation": chunk.get("speculation"), "inference_stages":chunk.get("inference_stages"),
                                         "done_reason": chunk.get("done_reason")})
                     if not ephemeral and profile.get("profile") in {"fast_coding", "deep_coding"} and chunk.get("done_reason") != "length":
                         from ..connectors.messaging.notifications import coding_finished
