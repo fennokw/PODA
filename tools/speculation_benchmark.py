@@ -44,7 +44,7 @@ if __name__=="__main__":
     if args.record:
         from poda_app.runtime.db import get_setting,set_setting
         from poda_app.runtime.speculation import identity
-        key=identity(model_catalog.installed(args.model),inference.settings())
+        key=identity(model_catalog.installed(args.model),inference.settings(),args.context)
         records=json.loads(get_setting("speculation_qualification","{}"))
         records[key]=result["trials"]
         set_setting("speculation_qualification",json.dumps(dict(list(records.items())[-32:])))

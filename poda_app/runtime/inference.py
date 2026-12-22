@@ -49,7 +49,7 @@ def settings() -> dict:
 
 def _privacy_epoch():
     try:
-        return get_setting("inference_privacy_epoch","0")
+        return (get_setting("inference_privacy_epoch","0"),get_setting("offline_mode","0"))
     except (RuntimeError,OSError,sqlite3.Error):
         return None
 
@@ -81,6 +81,13 @@ def vision_model(preferred: str) -> str | None:
     return next((item for item in [assigned, preferred, *candidates] if item in candidates), None)
 
 
+def reported_slot_context(data):
+    if not isinstance(data,list) or len(data)!=1 or not isinstance(data[0],dict):
+        return None
+    context=data[0].get("n_ctx")
+    return context if type(context) is int and context>0 else None
+
+
 def _port() -> int:
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -102,6 +109,8 @@ class Worker:
     cache: dict | None = None
     prompt_counts: dict = field(default_factory=dict, repr=False)
     cache_scope: str | None = None
+    requested_context: int | None = None
+    native_context_reported: bool = False
 
     @property
     def headers(self) -> dict:
@@ -158,7 +167,7 @@ class Slot:
         preferences = settings() if not self.embedding else _DEFAULTS
         context = min(preferences["context_limit"], max(1024, int(context)))
         backend = preferences["backend"]
-        spec = "none" if self.embedding or item.get("vision") or adapter else speculation.select(item,preferences)
+        spec = "none" if self.embedding or item.get("vision") or adapter else speculation.select(item,preferences,context)
         adaptation=None
         if adapter:
             from ..brain import neural
@@ -173,14 +182,14 @@ class Slot:
         signature+=(inference_state.file_identity(item.get("path")),inference_state.file_identity(item.get("projector")),llama_install.RELEASE,_privacy_epoch() if not self.embedding else "0")
         if adaptation:
             signature+=(adaptation["id"],adaptation["adapter_sha256"],adaptation["base_sha256"])
-        if (self.worker and self.worker.signature == signature and self.worker.context >= context
+        if (self.worker and self.worker.signature == signature and (self.worker.context >= context or self.worker.requested_context == context)
                 and self.worker.process.poll() is None):
             return self.worker
         from . import residency
         previous=self.worker
         parked=self.parked
         if (parked and not self.embedding and not adapter and parked.signature==signature
-                and parked.context>=context and parked.process.poll() is None):
+                and (parked.context>=context or parked.requested_context==context) and parked.process.poll() is None):
             self.worker=parked
             self.parked=None
             if previous and previous.process.poll() is None and previous.model!=model and not previous.brain_adapter_id:
@@ -301,6 +310,18 @@ class Slot:
                                 worker.brain_adapter_sha256=adaptation["adapter_sha256"]
                                 # macOS retains open/mapped model data after unlink.
                                 adapter_path.unlink()
+                            # The model can clamp the requested allocation.
+                            # Treat only a positive native slot report as measured.
+                            worker.requested_context=context
+                            if not self.embedding:
+                                try:
+                                    slots=client.get(worker.url+"/slots",headers=worker.headers)
+                                    cap=reported_slot_context(slots.json()) if slots.is_success else None
+                                    if cap is not None:
+                                        worker.context=min(context,cap)
+                                        worker.native_context_reported=True
+                                except (httpx.HTTPError,ValueError,TypeError):
+                                    pass
                             return worker
                     except httpx.TransportError:
                         pass
@@ -325,6 +346,7 @@ _embed = Slot(embedding=True)
 
 def ps() -> list[dict]:
     return [{"name": worker.model, "context_length": worker.context, "speculation": worker.speculation,
+             "native_context_reported": worker.native_context_reported, "requested_context": worker.requested_context,
              "kv_cache": worker.cache}
             for worker in (_chat.worker, _chat.parked, _embed.worker) if worker and worker.process.poll() is None]
 
@@ -406,7 +428,7 @@ def _count_prompt(worker, payload):
     if any(isinstance(m.get("content"), list) for m in payload["messages"]):
         return None
     fields={k:v for k,v in payload.items() if k in {"messages","tools","chat_template_kwargs"}}
-    key=hashlib.sha256(json.dumps(fields,ensure_ascii=False,sort_keys=True).encode("utf-8")).hexdigest()
+    key=hashlib.sha256(json.dumps(fields,ensure_ascii=False).encode("utf-8")).hexdigest()
     cache=getattr(worker,"prompt_counts",None)
     if cache is not None and key in cache:
         return cache[key]
@@ -538,7 +560,7 @@ def chat(messages: list[dict], model: str, options: dict | None = None, tools=No
     payload = _payload(messages, model, options, tools, think, format, streaming)
     with _chat.lease(model, options.get("num_ctx", 8192), stop) as worker:
         worker=_fit_worker(worker,payload,model,stop)
-        scope=inference_state.prepare(worker,payload,options.get("cache_scope"),_privacy_epoch()) if "cache_scope" in options else None
+        scope=inference_state.prepare(worker,payload,options.get("cache_scope"),_privacy_epoch())
         def pieces_with_retry():
             nonlocal worker
             emitted=False
@@ -599,6 +621,7 @@ async def chat_stream(messages: list[dict], model: str, options: dict | None = N
                       think=None, timeout: float = 900, format=None, brain_adapter=None) -> AsyncIterator[dict]:
     options = options or {}
     stop = Event()
+    began=time.perf_counter()
     load = asyncio.create_task(asyncio.to_thread(_chat.acquire, model, options.get("num_ctx", 8192), stop, **({"adapter":brain_adapter} if brain_adapter else {})))
     try:
         worker = await asyncio.shield(load)
@@ -612,9 +635,11 @@ async def chat_stream(messages: list[dict], model: str, options: dict | None = N
         load.add_done_callback(release_if_acquired)
         raise
     try:
+        acquired=time.perf_counter()
         payload = _payload(messages, model, options, tools, think, format, True)
         worker=await _fit_async(_fit_worker,worker,payload,model,stop=stop)
-        scope=inference_state.prepare(worker,payload,options.get("cache_scope"),_privacy_epoch()) if "cache_scope" in options else None
+        scope=inference_state.prepare(worker,payload,options.get("cache_scope"),_privacy_epoch())
+        fitted=time.perf_counter()
         terminal = {}
         if getattr(worker,"brain_adapter_id",None):
             yield {"brain_adapter":{"id":worker.brain_adapter_id,"sha256":worker.brain_adapter_sha256,"scale":1.0,"verified_loaded":True}}
@@ -630,6 +655,7 @@ async def chat_stream(messages: list[dict], model: str, options: dict | None = N
                                 continue
                             if part.get("done"):
                                 worker.cache_scope=scope
+                                terminal["inference_stages"]={"acquire_ms":round((acquired-began)*1000,2),"fit_ms":round((fitted-acquired)*1000,2),"total_ms":round((time.perf_counter()-began)*1000,2)}
                                 yield {**terminal, "message": {}, "done": True, "speculation": worker.speculation, "actual_context":worker.context, "kv_cache":getattr(worker,"cache",None)}
                                 return
                             if part.get("done_reason"):

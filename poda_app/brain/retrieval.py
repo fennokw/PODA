@@ -127,12 +127,6 @@ def recall(query: str, limit: int = 18, conn=None, depth: str = "auto", thinking
     """
     depth = "deep" if (depth == "deep" or (depth == "auto" and thinking_level == "deep")) else ("surface" if depth == "surface" else "auto")
     own = conn is None
-    if own:
-        try:
-            from ..memory.embedding_jobs import refresh_pending
-            refresh_pending(limit=8)
-        except Exception:
-            pass  # Offline embedding should never prevent lexical memory retrieval.
     conn = conn or connect()
     try:
         def setting(key: str, default: float) -> float:
@@ -181,8 +175,8 @@ def recall(query: str, limit: int = 18, conn=None, depth: str = "auto", thinking
                         vectors[e["node_id"]]=normalize(json.loads(e["vector_json"]))
                 if not qvec:raise ValueError("Embedding runtime unavailable")
             else:
-                vectors = ensure_embeddings(conn)
-                if own:conn.commit()
+                vectors = ensure_embeddings(conn,allow_network=False)
+                if not vectors:raise ValueError("No cached memory vectors")
                 qvec = query_embedding(query)
             direct = {nid: (cosine(qvec, vec) + 1.0) / 2.0 for nid, vec in vectors.items() if nid in node_rows}
         except Exception as exc:
@@ -195,7 +189,7 @@ def recall(query: str, limit: int = 18, conn=None, depth: str = "auto", thinking
             for l in links:
                 if l["source_id"] in sset and l["target_id"] in sset:
                     neighbor_map.setdefault(l["source_id"], []).append(l["target_id"])
-            if not neighbor_map:
+            if not neighbor_map and len(surface_ids)<=128:
                 neighbor_map = _top_neighbors(vectors, [i for i in surface_ids if i in vectors])
         surface_prop = _surface_propagation(direct, vectors, [i for i in surface_ids if i in direct], neighbor_map) if direct else {}
         in_depth_rows = {i: node_rows[i] for i in member_ids}

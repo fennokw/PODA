@@ -492,7 +492,7 @@ async def scheduler():
     from ..runtime import inference
     from ..chat import runs
     from ..daily_updates import service as daily
-    from ..memory import surface
+    from ..memory import surface,embedding_jobs
     last_surface=0.
     while True:
         await asyncio.sleep(120)
@@ -500,6 +500,12 @@ async def scheduler():
             clock=time.monotonic()
             active=any(run.state=="running" or (run.finished_at and clock-run.finished_at<90) for run in list(runs._runs.values()))
             if active or daily._RUNNING or inference._chat.lock.locked():continue
+            # Pending vectors are maintenance, not interactive retrieval.
+            # Avoid pulling the embedding runtime into a foreground turn.
+            if (not inference._embed.lock.locked() and
+                    await asyncio.to_thread(get_setting,"automatic_memory_distill","true")=="true" and
+                    await asyncio.to_thread(embedding_jobs.pending_count)):
+                await asyncio.to_thread(embedding_jobs.refresh_pending,limit=8)
             if await asyncio.to_thread(get_setting,"brain_sleep_enabled","0")=="1":
                 await asyncio.to_thread(execute_sleep,100,mode="scheduled")
             if os.getenv("PODA_BACKGROUND_SURFACES","1")!="0" and clock-last_surface>=600 and await asyncio.to_thread(get_setting,"automatic_memory_distill","true")=="true" and not surface._STATUS["running"]:
