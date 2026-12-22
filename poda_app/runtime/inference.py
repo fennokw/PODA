@@ -22,7 +22,7 @@ from typing import Any, AsyncIterator, Iterator
 
 import httpx
 
-from . import config, kv_cache, llama_install, model_catalog, response_policy, speculation
+from . import config, kv_cache, llama_install, model_catalog, response_policy, speculation, inference_state
 from .db import get_setting
 
 _DEFAULTS = {"backend": "auto", "cache_k": "auto", "cache_v": "auto", "flash_attention": "auto",
@@ -45,6 +45,13 @@ def settings() -> dict:
         return _DEFAULTS | saved if isinstance(saved, dict) else dict(_DEFAULTS)
     except (OSError, ValueError, sqlite3.Error):
         return dict(_DEFAULTS)
+
+
+def _privacy_epoch():
+    try:
+        return get_setting("inference_privacy_epoch","0")
+    except (RuntimeError,OSError,sqlite3.Error):
+        return None
 
 
 def installed_models(timeout: float = 0) -> list[str]:
@@ -94,6 +101,7 @@ class Worker:
     brain_adapter_sha256: str | None = None
     cache: dict | None = None
     prompt_counts: dict = field(default_factory=dict, repr=False)
+    cache_scope: str | None = None
 
     @property
     def headers(self) -> dict:
@@ -162,6 +170,7 @@ class Slot:
             item={**item,"_brain_adapter":adaptation}
         signature = (model, backend, spec, preferences["cache_k"], preferences["cache_v"],
                      preferences["flash_attention"], preferences["gpu_layers"], preferences["context_limit"])
+        signature+=(inference_state.file_identity(item.get("path")),inference_state.file_identity(item.get("projector")),llama_install.RELEASE,_privacy_epoch() if not self.embedding else "0")
         if adaptation:
             signature+=(adaptation["id"],adaptation["adapter_sha256"],adaptation["base_sha256"])
         if (self.worker and self.worker.signature == signature and self.worker.context >= context
@@ -184,7 +193,7 @@ class Slot:
             self.parked=None
         if (previous and not self.embedding and not adapter and previous.model!=model
                 and previous.process.poll() is None and not previous.brain_adapter_id
-                and residency.can_park(item,context,preferences)):
+                and previous.signature[-1]==signature[-1] and residency.can_park(item,context,preferences)):
             self.parked=previous
             self.worker=None
         else:
@@ -330,7 +339,7 @@ def shutdown() -> None:
 def _messages(messages: list[dict]) -> list[dict]:
     pending = deque()
     output = []
-    for message in messages:
+    for message_index,message in enumerate(messages):
         current = dict(message)
         if images := current.pop("images", None):
             current["content"] = [{"type": "text", "text": current.get("content") or ""},
@@ -338,11 +347,11 @@ def _messages(messages: list[dict]) -> list[dict]:
                                     for image in images)]
         if calls := current.get("tool_calls"):
             converted = []
-            for call in calls:
+            for call_index,call in enumerate(calls):
                 function = dict(call.get("function") or {})
                 args = function.get("arguments")
                 function["arguments"] = args if isinstance(args, str) else json.dumps(args or {})
-                identifier = call.get("id") or "call_" + secrets.token_hex(6)
+                identifier = call.get("id") or "call_" + hashlib.sha256(f"{message_index}:{call_index}:{function.get('name')}".encode()).hexdigest()[:12]
                 pending.append(identifier)
                 converted.append({"id": identifier, "type": "function", "function": function})
             current["tool_calls"] = converted
@@ -529,6 +538,7 @@ def chat(messages: list[dict], model: str, options: dict | None = None, tools=No
     payload = _payload(messages, model, options, tools, think, format, streaming)
     with _chat.lease(model, options.get("num_ctx", 8192), stop) as worker:
         worker=_fit_worker(worker,payload,model,stop)
+        scope=inference_state.prepare(worker,payload,options.get("cache_scope"),_privacy_epoch()) if "cache_scope" in options else None
         def pieces_with_retry():
             nonlocal worker
             emitted=False
@@ -542,7 +552,9 @@ def chat(messages: list[dict], model: str, options: dict | None = None, tools=No
                 yield from _complete_sync(payload,worker,timeout,max_elapsed,stop)
         pieces=pieces_with_retry()
         if not streaming:
-            return next(pieces)
+            result=next(pieces)
+            worker.cache_scope=scope
+            return result
         text = []
         calls: dict[int, dict] = {}
         final = {}
@@ -564,6 +576,7 @@ def chat(messages: list[dict], model: str, options: dict | None = None, tools=No
                 call["function"]["arguments"] = json.loads(args) if args else {}
             except ValueError:
                 pass
+        worker.cache_scope=scope
         return {**final, "message": {"role": "assistant", "content": "".join(text), "tool_calls": list(calls.values())}}
 
 
@@ -601,6 +614,7 @@ async def chat_stream(messages: list[dict], model: str, options: dict | None = N
     try:
         payload = _payload(messages, model, options, tools, think, format, True)
         worker=await _fit_async(_fit_worker,worker,payload,model,stop=stop)
+        scope=inference_state.prepare(worker,payload,options.get("cache_scope"),_privacy_epoch()) if "cache_scope" in options else None
         terminal = {}
         if getattr(worker,"brain_adapter_id",None):
             yield {"brain_adapter":{"id":worker.brain_adapter_id,"sha256":worker.brain_adapter_sha256,"scale":1.0,"verified_loaded":True}}
@@ -615,6 +629,7 @@ async def chat_stream(messages: list[dict], model: str, options: dict | None = N
                             if not (part := _chunk(line)):
                                 continue
                             if part.get("done"):
+                                worker.cache_scope=scope
                                 yield {**terminal, "message": {}, "done": True, "speculation": worker.speculation, "actual_context":worker.context, "kv_cache":getattr(worker,"cache",None)}
                                 return
                             if part.get("done_reason"):

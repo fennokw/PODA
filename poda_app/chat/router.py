@@ -1008,6 +1008,7 @@ async def run_chat(req: ChatRequest, request: Request, *, ephemeral: bool = Fals
         show_archive = archive_export and not sandbox_write_proposed
         think_flag = False if prepared and prepared.images else profile.get("think", False)
         options = dict(profile["options"])
+        options["cache_scope"] = None if ephemeral else session_id
         if ephemeral:
             options["cache_prompt"] = False
         if study_mode and not attachment:

@@ -20,6 +20,14 @@ def compact_search_indexes(db):
             db.execute(f"INSERT INTO {name}({name}) VALUES ('optimize')")
 
 def install(db):
+    # Version cache ownership on explicit source/receipt removal. Changes
+    # invalidate native reuse on the next lease; no personal KV goes to disk.
+    for table in ("messages","memory_nodes","action_receipts"):
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS inference_epoch_{table} AFTER DELETE ON {table} BEGIN
+              INSERT INTO settings(key,value,updated_at) VALUES ('inference_privacy_epoch','1',strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+              ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(value AS INTEGER)+1 AS TEXT),updated_at=excluded.updated_at;
+              END""")
     db.execute("""CREATE TRIGGER IF NOT EXISTS brain_memory_purge AFTER DELETE ON memory_nodes BEGIN
       DELETE FROM memory_embeddings WHERE node_id=OLD.id;
       DELETE FROM memory_embedding_jobs WHERE node_id=OLD.id;
