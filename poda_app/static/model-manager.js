@@ -180,7 +180,7 @@
       note('Automatic uses Q8 cache on supported GPU text models and FP16 on CPU or unrecognized models, with an FP16 fallback if loading fails. Manual types are not changed. Cache precision is independent of weight quantization.'),
       selectSetting('backend', 'Compute backend', [['auto', 'Automatic'], ['cpu', 'CPU only'],
         ...(data.windows ? [['vulkan', 'Windows Vulkan']] : [])]),
-      selectSetting('speculation', 'Speculative decoding', [['ngram-simple', 'N-gram lookup (default)'],
+      selectSetting('speculation', 'Speculative decoding', [['auto', 'Automatic (qualified only)'], ['ngram-simple', 'N-gram lookup (default)'],
         ['ngram-cache', 'N-gram cache'], ['none', 'Off']]),
       selectSetting('cache_k', 'K cache precision', data.cache_types.map((code) => [code, code === 'auto' ? 'Automatic (recommended)' : precision(data.cache_type_labels[code], code)])),
       selectSetting('cache_v', 'V cache precision', data.cache_types.map((code) => [code, code === 'auto' ? 'Automatic (recommended)' : precision(data.cache_type_labels[code], code)])),

@@ -22,7 +22,7 @@ from typing import Any, AsyncIterator, Iterator
 
 import httpx
 
-from . import config, kv_cache, llama_install, model_catalog, response_policy
+from . import config, kv_cache, llama_install, model_catalog, response_policy, speculation
 from .db import get_setting
 
 _DEFAULTS = {"backend": "auto", "cache_k": "auto", "cache_v": "auto", "flash_attention": "auto",
@@ -150,7 +150,7 @@ class Slot:
         preferences = settings() if not self.embedding else _DEFAULTS
         context = min(preferences["context_limit"], max(1024, int(context)))
         backend = preferences["backend"]
-        spec = "none" if self.embedding or item.get("vision") or adapter else preferences["speculation"]
+        spec = "none" if self.embedding or item.get("vision") or adapter else speculation.select(item,preferences)
         adaptation=None
         if adapter:
             from ..brain import neural
