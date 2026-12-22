@@ -135,6 +135,10 @@ class Resolution:
         finally:
             RECALL_EVIDENCE.reset(token)
 
+    def handoff(self):
+        from .handoff import TaskHandoff
+        return TaskHandoff.capture(self)
+
     def trace(self):
         return {"request_id":self.request_id,"intent":self.intent,"time_scope":self.time_scope,
                 "method":self.method,"temporal_error":self.temporal_error,"temporal_stream_only":self.temporal_stream_only,"temporal_anchor_sequence":self.temporal_anchor_sequence,"classification":self.classification,"observation_ids":[o["id"] for o in self.observations or []],"focused_answer_ids":self.focused_answer_ids,"event_ids":[r["id"] for r in self.evidence],
@@ -301,8 +305,8 @@ class Resolution:
                 self.prompt_budget={"character_limit":max_chars,"characters":0,"entries_included":0,"entries_omitted":0}
                 return ""
         entries=[]
-        if self.referents or self.selected_objective_ids or self.target_label or self.unresolved_references:
-            entries.append(json.dumps({"resolved_intent":self.resolved_intent,"mode":self.operation_mode,"referents":self.referents,"objectives":self.selected_objective_ids,"constraints":self.constraints,"lookup_label":self.target_label,"unresolved":self.unresolved_references,"refresh":self.required_state_refresh},ensure_ascii=False))
+        if self.referents or self.selected_objective_ids or self.target_label or self.unresolved_references or self.objective_id:
+            entries.append(json.dumps({"task_handoff":self.handoff().as_dict(),"resolved_intent":self.resolved_intent,"mode":self.operation_mode,"referents":self.referents,"objectives":self.selected_objective_ids,"constraints":self.constraints,"lookup_label":self.target_label,"unresolved":self.unresolved_references,"refresh":self.required_state_refresh},ensure_ascii=False))
         if self.route:
             entries.append(json.dumps({"resolved_route":{k:v for k,v in vars(self.route).items() if k!="message"},"rule":"Use this routing and selected scope; never reinterpret history as a new command."},ensure_ascii=False))
         if self.goal_policy:
