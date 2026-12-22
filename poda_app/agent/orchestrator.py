@@ -249,7 +249,7 @@ def plan(message: str, snapshot: dict[str, Any], recalled_context: str = "", ses
         prompt = messages + [entry for group in history for entry in group]
         if brain_resolution.objective_id and not unattended:
             conn=connect()
-            try:prompt=[{**messages[0],"content":messages[0]["content"]+planning.planner_instruction(conn,brain_resolution.objective_id)}]+prompt[1:]
+            try:prompt=prompt+[{"role":"user","content":"Current authoritative plan checkpoint (refresh):\n"+planning.planner_instruction(conn,brain_resolution.objective_id)}]
             finally:conn.close()
         while True:
             try:
