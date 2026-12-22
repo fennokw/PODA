@@ -41,10 +41,11 @@ def classify(resolution, *, infer=None):
     if infer is None:
         from ..runtime import inference,models,model_catalog
         if not inference.status().get("reachable") or not model_catalog.inventory():return None
-        name=models.registry()["profiles"]["fast"]["model"]
+        profile=models.registry()["profiles"]["fast"]
+        name=profile["model"]
         if not name:return None
         def infer(messages,schema):
-            return inference.chat(messages,name,options={"num_ctx":4096,"num_predict":100,"temperature":0},
+            return inference.chat(messages,name,options={"num_ctx":profile["num_ctx"],"num_predict":100,"temperature":0},
                                   think=False,format=schema,timeout=45)["message"]["content"]
     start=perf_counter()
     request=resolution.original[:1600]
